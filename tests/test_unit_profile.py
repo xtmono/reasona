@@ -130,7 +130,7 @@ _RESOLVED_PLAN = _MIXED_PLAN.replace(
 def _repo_with_map(tmp_path):
     repo = tmp_path / "repo"
     (repo / ".reasona").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text(
+    (repo / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "dev-profile-map:\n"
         '  "crates/**": rust\n'

@@ -343,7 +343,7 @@ def _provider_or_none(adapter: str):
     is not this function's job to reject one either: a caller injecting
     `run_role_fn`/`run_process_fn` legitimately names a double that no
     registry entry backs, and a genuinely misconfigured
-    `.reasona/reasona.yaml` still fails loudly one frame down in
+    `.reasona/reasona.yml` still fails loudly one frame down in
     `agent_dispatch.run_role()`, which looks the same name up for real.
     `None` therefore means "assume the defaults", and the default
     (`reads_paths = True`) is the path every provider but `ocr` takes.
@@ -1168,7 +1168,7 @@ def run_role(
     )
 
     # `log_workdir`, not `workdir` -- `workdir` here is this unit's own
-    # worktree, and `.reasona/reasona.yaml` inside it is only a synced
+    # worktree, and `.reasona/reasona.yml` inside it is only a synced
     # COPY of the top-level repo's (`worktree._sync_reasona_config()`),
     # same split every other live `dev-limits` read in this project makes.
     log_workdir = repo_workdir if repo_workdir is not None else workdir
@@ -1319,7 +1319,7 @@ def run_role(
 
     # `provider is None`: no registered adapter to extract from -- a test
     # double naming one nobody registered (`_provider_or_none()`'s own
-    # docstring; a real, misconfigured `.reasona/reasona.yaml` already
+    # docstring; a real, misconfigured `.reasona/reasona.yml` already
     # fails loudly one frame up, in `agent_dispatch.run_role()`, which
     # looks the same name up for real). Falls back to waiting on
     # `raw_output_path` as a plain file the double's own `run_process_fn`
@@ -1718,7 +1718,7 @@ def _pr_unit_context_block(
 
     **The list carries a scope-note exception for a routine merge.** A
     second real incident (01-4-review-ship-hardening, 2026-08-27): a file
-    with no relation to any of this plan's units (`.reasona/reasona.yaml`)
+    with no relation to any of this plan's units (`.reasona/reasona.yml`)
     was edited on `origin/main` while several units were still in flight.
     Every unit's own sync step merges `origin/main` in, so that file
     appeared in EVERY unit's diff even though no unit's own commits ever
@@ -3072,7 +3072,7 @@ def run_pr_cycle(
     # when given, is called fresh at the top of every review/scan cycle
     # below (same place `dev_limits` is already re-resolved) and its
     # result used for that cycle's dispatches instead -- a `dev-models:`
-    # edit in `reasona.yaml` then reaches the very next cycle, not just a
+    # edit in `reasona.yml` then reaches the very next cycle, not just a
     # fresh process launch. `None` (every pre-existing caller) keeps every
     # dispatch on the `resolved` snapshot, unchanged.
     resolve_models_fn=None,
@@ -3100,7 +3100,7 @@ def run_pr_cycle(
     history, across every PR unit that ever ran, not reset per unit, and
     `orchestrate.py` deletes a unit's worktree outright on a successful
     merge -- `worktree.remove_unit_worktree()`) AND for `resolve_prompt()`/
-    `config_file.load_project()`: `.reasona/reasona.yaml`/`.reasona/
+    `config_file.load_project()`: `.reasona/reasona.yml`/`.reasona/
     prompts/` inside a unit's own worktree are only a synced COPY
     (`worktree._sync_reasona_config()`) of the top-level repo's own, not
     the source of truth, so reading the copy made correctness depend on
@@ -3254,7 +3254,7 @@ def run_pr_cycle(
     # re-resolving it per dispatch would only be waste, not a correctness
     # concern either way. Read from `log_workdir` (the top-level repo), not
     # `workdir` (this unit's own worktree) -- `ci: fast:` is a repo-wide
-    # operator setting, and `.reasona/reasona.yaml` inside the worktree is
+    # operator setting, and `.reasona/reasona.yml` inside the worktree is
     # only a synced COPY of it (`worktree._sync_reasona_config()`), not the
     # source of truth. `ci.doc` substitutes for `ci.fast` on a markdown-only
     # unit, never falling back to `ci_fast_command` when `ci.doc` itself is
@@ -3820,7 +3820,7 @@ def run_pr_cycle(
             # Re-resolved every cycle, not once before the loop (unlike
             # `ci_fast_command`/`ci_doc_command` above) -- these are the
             # values `evaluate()` weighs to decide whether THIS cycle even
-            # gets to run, so an operator editing `reasona.yaml`'s
+            # gets to run, so an operator editing `reasona.yml`'s
             # `dev-limits:` mid-run (raising a stage cap on a PR about to
             # hit it, say) must take effect on the very next cycle, not
             # only on a fresh process launch.

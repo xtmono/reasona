@@ -66,7 +66,7 @@ def repo(tmp_path) -> Path:
     _git(work, "config", "user.email", "t@example.com")
     _git(work, "config", "user.name", "Test")
     (work / "README.md").write_text("hello\n", encoding="utf-8")
-    (work / ".gitignore").write_text(".reasona/*\n!.reasona/reasona.yaml\n", encoding="utf-8")
+    (work / ".gitignore").write_text(".reasona/*\n!.reasona/reasona.yml\n", encoding="utf-8")
     _git(work, "add", "README.md", ".gitignore")
     _git(work, "commit", "-m", "init")
     _git(work, "push", "-u", "origin", "main")
@@ -557,7 +557,7 @@ def test_a_merge_race_that_never_clears_is_bounded_by_final_phase_rounds(repo, m
     plan = _write_plan(repo)
     cfg_dir = Path(repo) / ".reasona"
     cfg_dir.mkdir(parents=True, exist_ok=True)
-    (cfg_dir / "reasona.yaml").write_text("ship_plan:\n  final_phase_rounds: 2\n", encoding="utf-8")
+    (cfg_dir / "reasona.yml").write_text("ship_plan:\n  final_phase_rounds: 2\n", encoding="utf-8")
     calls: list[str] = []
     _stub_gh(monkeypatch, calls=calls)
 
@@ -662,12 +662,12 @@ def test_merge_when_ready_still_merges_after_the_readiness_wait_exhausts(monkeyp
 def test_merge_when_ready_resolves_its_wait_budget_against_repo_root(monkeypatch, tmp_path):
     """`ship_plan` already keeps `repo_root` and the ship worktree apart
     deliberately (`_dispatch_doc_fix()`'s own `config_root`/`workdir`
-    split) -- a worktree carries no `.reasona/reasona.yaml`, so resolving
+    split) -- a worktree carries no `.reasona/reasona.yml`, so resolving
     the wait's budget there would silently return the default whatever the
     operator configured in `repo_root`'s own checkout."""
     repo_root = tmp_path / "repo"
     (repo_root / ".reasona").mkdir(parents=True)
-    (repo_root / ".reasona" / "reasona.yaml").write_text("ship_plan:\n  merge_readiness_wait_s: 5\n")
+    (repo_root / ".reasona" / "reasona.yml").write_text("ship_plan:\n  merge_readiness_wait_s: 5\n")
     worktree_dir = tmp_path / "worktree"
     worktree_dir.mkdir()
 
@@ -1264,7 +1264,7 @@ def test_a_fix_left_unpushed_every_round_ends_the_run_unmerged(repo, monkeypatch
     plan = _write_plan(repo)
     cfg_dir = Path(repo) / ".reasona"
     cfg_dir.mkdir(parents=True, exist_ok=True)
-    (cfg_dir / "reasona.yaml").write_text("ship_plan:\n  final_phase_rounds: 2\n", encoding="utf-8")
+    (cfg_dir / "reasona.yml").write_text("ship_plan:\n  final_phase_rounds: 2\n", encoding="utf-8")
     calls: list[str] = []
     _stub_gh(monkeypatch, calls=calls)
 
@@ -2509,13 +2509,13 @@ def test_up_to_date_gate_reads_final_phase_rounds_after_the_watch_not_before(rep
     the operator was even watching, so the gate below resolves it fresh --
     the same liveness every other `ship_plan` read in this project has.
 
-    Written as a LOWERED bound: the run's own `reasona.yaml` edit lands
+    Written as a LOWERED bound: the run's own `reasona.yml` edit lands
     while `run_gh_review()` is running, and the gate must honour it."""
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
     cfg_dir = Path(repo) / ".reasona"
     cfg_dir.mkdir(parents=True, exist_ok=True)
-    (cfg_dir / "reasona.yaml").write_text("ship_plan:\n  final_phase_rounds: 16\n", encoding="utf-8")
+    (cfg_dir / "reasona.yml").write_text("ship_plan:\n  final_phase_rounds: 16\n", encoding="utf-8")
 
     calls: list[str] = []
     _stub_gh(monkeypatch, calls=calls)
@@ -2523,7 +2523,7 @@ def test_up_to_date_gate_reads_final_phase_rounds_after_the_watch_not_before(rep
 
     def _gh_review_then_lower(**kw):
         # The edit an operator makes while the watch is polling.
-        (cfg_dir / "reasona.yaml").write_text(
+        (cfg_dir / "reasona.yml").write_text(
             "ship_plan:\n  final_phase_rounds: 1\n", encoding="utf-8"
         )
         return real_gh_review(**kw)
@@ -3090,7 +3090,7 @@ def test_run_ship_plan_hands_the_adapter_the_worktrees_own_path(repo, monkeypatc
 
 def test_dev_limits_resolve_from_repo_root_not_the_worktree(repo, monkeypatch, tmp_path):
     """`_dispatch_doc_fix()`'s own `config_root` is `repo_root` -- a
-    `reasona.yaml` present under `repo_root` only (never synced into the
+    `reasona.yml` present under `repo_root` only (never synced into the
     disposable ship worktree) is what dev-limits resolution reads, even
     though the dispatch itself runs with the worktree as its cwd."""
     from reasona.agent import dispatch as agent_dispatch
@@ -3098,10 +3098,10 @@ def test_dev_limits_resolve_from_repo_root_not_the_worktree(repo, monkeypatch, t
     from reasona.model_config import ResolvedModel
 
     (repo / ".reasona").mkdir(parents=True, exist_ok=True)
-    (repo / ".reasona" / "reasona.yaml").write_text(
+    (repo / ".reasona" / "reasona.yml").write_text(
         "ship_plan:\n  dev_dispatch_timeout_s: 4242\n", encoding="utf-8",
     )
-    worktree_only = tmp_path / "worktree_only"  # never gets a reasona.yaml of its own
+    worktree_only = tmp_path / "worktree_only"  # never gets a reasona.yml of its own
     worktree_only.mkdir()
 
     seen: dict = {}
@@ -3125,7 +3125,7 @@ def test_dev_limits_resolve_from_repo_root_not_the_worktree(repo, monkeypatch, t
 
     assert seen["role"] == "doc"
     assert seen["workdir"] == worktree_only  # dispatch cwd IS the worktree
-    assert seen["timeout"] == 4242  # resolved from repo_root's own reasona.yaml
+    assert seen["timeout"] == 4242  # resolved from repo_root's own reasona.yml
 
 
 def test_cycles_log_stays_readable_under_repo_root_after_the_worktree_is_removed(repo, monkeypatch):

@@ -1,7 +1,7 @@
 # reasona settings for this repository.
 #
 # Every key resolves through the same five layers:
-#   --flag  >  REASONA_<COMMAND>_<KEY>  >  this file  >  ~/.reasona/reasona.yaml  >  default
+#   --flag  >  REASONA_<COMMAND>_<KEY>  >  this file  >  ~/.reasona/reasona.yml  >  default
 #
 # Caps are re-read at every judgment, so editing one reaches a run already in
 # flight. Options are resolved a single time at startup -- `gh_unresolved` and

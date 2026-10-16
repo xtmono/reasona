@@ -31,7 +31,7 @@ _PROVIDERS: dict[str, Provider] = {
 
 def get(name: str) -> Provider:
     """Look up a provider by name. Raises `UnknownProviderError` -- a
-    misconfigured `.reasona/reasona.yaml` should fail loudly at dispatch
+    misconfigured `.reasona/reasona.yml` should fail loudly at dispatch
     time, not fall back to a guessed default.
     """
     try:

@@ -149,7 +149,7 @@ def _limit(paths: "RunPaths", name: str) -> int:
     reconciles against (`paths.workdir`, the same root every other config
     read anchors to) -- never reasona's own install location, and never
     cached. Every caller reads it at the judgment it bounds, so editing
-    `reasona.yaml` mid-run changes the very next decision.
+    `reasona.yml` mid-run changes the very next decision.
 
     `make-plan` reads its OWN section, not `run-plan`'s: the two share key
     names (`inconclusive_attempts`, both dispatch timeouts) for rules that
@@ -704,7 +704,7 @@ def dispatch_role(
             time.sleep(agent_dispatch.RETRY_BACKOFF_SECONDS)
         run_artifacts.rotate(*group.paths())
         # Re-resolved every attempt, same reasoning as every other live
-        # `make_plan` read in this module -- a `reasona.yaml` edit
+        # `make_plan` read in this module -- a `reasona.yml` edit
         # changes the very next attempt, not just the next process launch.
         limit_key = "dev_dispatch_timeout_s" if role == "dev" else "review_dispatch_timeout_s"
         timeout = _limit(paths, limit_key)
@@ -1053,7 +1053,7 @@ def _require_conclusive_dev(
     spent all of them -- retrying again here would silently double that
     bound. `attempts` names how many that was, so the message reports the
     budget the dispatch ACTUALLY ran under (`_dispatch_attempts()`, resolved
-    from `reasona.yaml`).
+    from `reasona.yml`).
     """
     if dr.role_status is roles.RoleStatus.INCONCLUSIVE:
         raise AbortRun(f"dev INCONCLUSIVE after {attempts} attempts at {_spec(dev_model)}: {what} -- {text}")
@@ -2078,7 +2078,7 @@ def run(
     `--max-cycles`, given explicitly. Left `None` (the flag omitted, the
     ordinary case), the cap is `make_plan.cycles` re-resolved at the
     top of EVERY cycle, so an operator watching a run that is converging
-    but about to run out raises it in `reasona.yaml` and the run keeps
+    but about to run out raises it in `reasona.yml` and the run keeps
     going, instead of the raise reaching only the next launch. That is the
     same liveness every other `make_plan` key has. A flag is fixed for the
     life of the process, so it can only ever be the pin, never the live

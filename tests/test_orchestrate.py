@@ -97,7 +97,7 @@ pr_units:
 def _repo(tmp_path):
     repo = tmp_path / "repo"
     (repo / ".reasona").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text(
+    (repo / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "dev-profile-map:\n"
         '  "crates/**": rust\n'
@@ -118,7 +118,7 @@ def test_each_unit_gets_the_profile_its_own_files_resolve_to(tmp_path):
 def test_repo_default_used_when_nothing_maps(tmp_path):
     repo = tmp_path / "repo"
     (repo / ".reasona").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text("dev-profile: house-style\n")
+    (repo / ".reasona" / "reasona.yml").write_text("dev-profile: house-style\n")
     plan = "---\npr_units:\n  - index: 1\n    title: x\n    files: [README.md]\n---\n\n## PR 1: x\n"
     assert resolve_plan_units(plan, repo)[0].profile == "house-style"
 
@@ -130,7 +130,7 @@ def _go_repo(tmp_path, fragments: str):
     repo = tmp_path / "repo"
     profile_dir = repo / ".reasona" / "prompts" / "go-dev"
     profile_dir.mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text("dev-profile: go-dev\n")
+    (repo / ".reasona" / "reasona.yml").write_text("dev-profile: go-dev\n")
     (profile_dir / "fragments.yaml").write_text(fragments)
     return repo
 
@@ -783,7 +783,7 @@ def test_a_resumed_prs_own_worktree_widening_is_not_read_as_a_changed_contract(t
 
     _origin, repo = _repo_with_bare_origin(tmp_path)
     (repo / ".reasona").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text(
+    (repo / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "dev-profile-map:\n"
         '  "crates/**": rust\n'
@@ -1200,7 +1200,7 @@ def test_job_one_keeps_units_strictly_sequential(tmp_path):
 
 def test_job_one_ignores_a_wider_live_value(tmp_path, monkeypatch):
     """Fixed-int branch (§3.108): an explicit `job=1` is a cap the
-    scheduler never re-reads, whatever `reasona.yaml`, an env var or a pin
+    scheduler never re-reads, whatever `reasona.yml`, an env var or a pin
     says -- `run_plan()`'s own docstring's promise. `_live_job()` stands in
     for all three layers at once by answering `resolve_option()` directly;
     the widened `3` it returns must never reach `_run_units_concurrently()`,
@@ -1917,7 +1917,7 @@ def test_a_failing_cycle0_ci_check_blocks_the_unit_without_running_review(tmp_pa
     bounded fix rounds run first (the shared budget's `cycle0` stage); what
     this pins is that they do not turn the abort into a fall-through."""
     workdir = _repo(tmp_path)
-    (workdir / ".reasona" / "reasona.yaml").write_text(
+    (workdir / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "dev-profile-map:\n"
         '  "crates/**": rust\n'
@@ -1942,7 +1942,7 @@ def test_ci_checks_pr_skips_the_cycle0_ci_check(tmp_path):
     """The same failing `ci.fast` that blocks a unit under the default
     runs no check at all under `ci.checks: pr`, so review starts."""
     workdir = _repo(tmp_path)
-    (workdir / ".reasona" / "reasona.yaml").write_text(
+    (workdir / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "dev-profile-map:\n"
         '  "crates/**": rust\n'
@@ -1964,7 +1964,7 @@ def test_every_cycle0_ci_fix_round_is_recorded_in_cycles_log(tmp_path, monkeypat
     unanswerable. A gate that prints nothing never repeats, so the rounds
     run to the cap."""
     workdir = _repo(tmp_path)
-    (workdir / ".reasona" / "reasona.yaml").write_text(
+    (workdir / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "dev-profile-map:\n"
         '  "crates/**": rust\n'
@@ -1988,7 +1988,7 @@ def test_cycle0_dev_report_reaches_every_ci_fix_round(tmp_path):
     fix rounds never saw that, and found the pins one failing layer at a
     time."""
     workdir = _repo(tmp_path)
-    (workdir / ".reasona" / "reasona.yaml").write_text(
+    (workdir / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "dev-profile-map:\n"
         '  "crates/**": rust\n'
@@ -2015,7 +2015,7 @@ def test_cycle0_dev_report_reaches_every_ci_fix_round(tmp_path):
 def test_cycle0_ci_fix_round_without_a_dev_report_adds_none(tmp_path):
     """음성 -- a blank report adds no empty report block."""
     workdir = _repo(tmp_path)
-    (workdir / ".reasona" / "reasona.yaml").write_text(
+    (workdir / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "dev-profile-map:\n"
         '  "crates/**": rust\n'
@@ -2064,7 +2064,7 @@ def test_cycle0_uses_ci_doc_instead_of_ci_fast_when_the_skeleton_is_markdown_onl
     "not a real git worktree" docstring; `classify_change()` itself is
     unit-tested against real git in test_ci_gate.py)."""
     workdir = _repo(tmp_path)
-    (workdir / ".reasona" / "reasona.yaml").write_text(
+    (workdir / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "dev-profile-map:\n"
         '  "crates/**": rust\n'
@@ -2084,7 +2084,7 @@ def test_cycle0_uses_ci_doc_instead_of_ci_fast_when_the_skeleton_is_markdown_onl
 
 def test_cycle0_skips_the_gate_entirely_when_the_skeleton_is_neither_source_nor_markdown(tmp_path, monkeypatch):
     workdir = _repo(tmp_path)
-    (workdir / ".reasona" / "reasona.yaml").write_text(
+    (workdir / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "dev-profile-map:\n"
         '  "crates/**": rust\n'
@@ -2107,7 +2107,7 @@ def test_a_cycle0_ci_failure_is_retried_on_the_next_resumed_run(tmp_path):
     from reasona import ledger
 
     workdir = _repo(tmp_path)
-    (workdir / ".reasona" / "reasona.yaml").write_text(
+    (workdir / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "dev-profile-map:\n"
         '  "crates/**": rust\n'
@@ -2859,7 +2859,7 @@ def _cycle0_prompt_and_answer(tmp_path, monkeypatch, config: str) -> tuple[str, 
     from reasona.agent import dispatch as agent_dispatch
 
     repo = _repo(tmp_path)
-    (repo / ".reasona" / "reasona.yaml").write_text(config)
+    (repo / ".reasona" / "reasona.yml").write_text(config)
     captured = {}
 
     def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
@@ -2902,7 +2902,7 @@ def test_dispatch_unit_cycle0_returns_dev_report_on_success(tmp_path, monkeypatc
 def test_dispatch_unit_cycle0_resolves_the_dev_model_from_the_repo_not_the_worktree(tmp_path, monkeypatch):
     """The bug this closes: `dispatch_unit_cycle0()` used to resolve the
     dev role's model against `worktree_path` (this unit's own git
-    worktree), reading whatever `.reasona/reasona.yaml`
+    worktree), reading whatever `.reasona/reasona.yml`
     `worktree._sync_reasona_config()` happened to have already copied
     there. A worktree with no synced config yet (or a target repo where
     `.reasona/` is gitignored and the sync has not run for some other
@@ -2921,7 +2921,7 @@ def test_dispatch_unit_cycle0_resolves_the_dev_model_from_the_repo_not_the_workt
     # of also triggering a real warmup subprocess for a different adapter.
     repo = tmp_path / "repo"
     (repo / ".reasona").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text(
+    (repo / ".reasona" / "reasona.yml").write_text(
         "dev-models:\n  dev: claude:claude-opus-5:high\n"
     )
     worktree = tmp_path / "worktree-with-no-reasona-dir"
@@ -2950,14 +2950,14 @@ def test_dispatch_unit_cycle0_reads_dev_dispatch_timeout_from_the_repo(tmp_path,
     """target-repo plan 52 PR 1: this exact dispatch -- cycle-0's
     dev role -- ran the hardcoded 3600s out with the compile clean and
     every test green, purely for lack of time. `run_plan:
-    dev_dispatch_timeout_s` in the TOP-LEVEL repo's `reasona.yaml` (never
+    dev_dispatch_timeout_s` in the TOP-LEVEL repo's `reasona.yml` (never
     the worktree's, same split the model-resolution test above pins) must
     reach the actual dispatch as `limits`."""
     from reasona.agent import dispatch as agent_dispatch
 
     repo = tmp_path / "repo"
     (repo / ".reasona").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text("run_plan:\n  dev_dispatch_timeout_s: 9000\n")
+    (repo / ".reasona" / "reasona.yml").write_text("run_plan:\n  dev_dispatch_timeout_s: 9000\n")
     worktree = tmp_path / "worktree-with-no-reasona-dir"
     worktree.mkdir()
 
@@ -3412,7 +3412,7 @@ def test_a_red_cycle0_check_is_fixed_and_the_unit_proceeds_to_review(tmp_path):
     workdir = _repo(tmp_path)
     marker = workdir / "fixed.flag"
     # Red until the fix dispatch writes the marker, green afterwards.
-    (workdir / ".reasona" / "reasona.yaml").write_text(
+    (workdir / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "ci:\n"
         f'  fast: "test -f {marker}"\n'
@@ -3437,7 +3437,7 @@ def test_a_cycle0_check_that_never_goes_green_still_blocks(tmp_path):
     """The negative case: the budget is bounded, and a skeleton that
     cannot be fixed still hands the unit back rather than looping."""
     workdir = _repo(tmp_path)
-    (workdir / ".reasona" / "reasona.yaml").write_text(
+    (workdir / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "ci:\n"
         '  fast: "false"\n'
@@ -3466,11 +3466,11 @@ def test_a_cycle0_check_that_never_goes_green_still_blocks(tmp_path):
 def test_the_cycle0_ci_budget_is_the_operators_to_widen(tmp_path):
     """Measured on project-e plan 55 §PR 7: a unit blocked here with every
     configured cap at 0% used, because this loop counted its rounds in a
-    module constant no `reasona.yaml` could reach. The two rounds it did
+    module constant no `reasona.yml` could reach. The two rounds it did
     spend each closed a REAL defect and surfaced the next -- a converging
     loop cut off at a number the operator had no way to raise."""
     workdir = _repo(tmp_path)
-    (workdir / ".reasona" / "reasona.yaml").write_text(
+    (workdir / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "ci:\n"
         '  fast: "false"\n'
@@ -3500,7 +3500,7 @@ def test_a_cycle0_failure_that_never_changes_stops_before_the_budget_is_gone(tmp
     same round again. Stop there rather than spending the rest of the
     allowance reproducing it."""
     workdir = _repo(tmp_path)
-    (workdir / ".reasona" / "reasona.yaml").write_text(
+    (workdir / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "ci:\n"
         '  fast: "echo the-same-failure-every-time && false"\n'
@@ -3532,7 +3532,7 @@ def test_the_cycle0_ci_budget_is_bounded_by_the_shared_total(tmp_path):
     shared total must not let this one loop spend more than the unit's
     whole allowance."""
     workdir = _repo(tmp_path)
-    (workdir / ".reasona" / "reasona.yaml").write_text(
+    (workdir / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "ci:\n"
         '  fast: "false"\n'
@@ -3562,7 +3562,7 @@ def test_the_cycle0_fix_dispatch_is_told_what_failed(tmp_path):
     the failing output has to reach the role that can act on it, the way
     later stages already feed findings into a fix dispatch."""
     workdir = _repo(tmp_path)
-    (workdir / ".reasona" / "reasona.yaml").write_text(
+    (workdir / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "ci:\n"
         '  fast: "echo assertion-failed-here && false"\n'
@@ -3626,7 +3626,7 @@ pr_units:
 
 def _live_job(monkeypatch, cell):
     """`config_file.resolve_option` with `job` answered from `cell` -- the
-    operator's `reasona.yaml` edit, without a file to write."""
+    operator's `reasona.yml` edit, without a file to write."""
     from reasona import config_file
 
     real = config_file.resolve_option
@@ -3657,7 +3657,7 @@ def test_raising_job_mid_run_widens_concurrency(tmp_path, monkeypatch):
 
     def cycle_fn(**kw):
         if kw["stage_name"] == "pr-1":
-            cell["value"] = 3  # the operator edits reasona.yaml here
+            cell["value"] = 3  # the operator edits reasona.yml here
         if kw["stage_name"] in ("pr-2", "pr-3", "pr-4"):
             barrier.wait()
         return _pass_cycle()
@@ -4028,7 +4028,7 @@ def _cycle0_gate_calls(tmp_path, monkeypatch, ci_yaml):
     itself is unit-tested against real git in test_ci_gate.py; what matters
     here is what this module hands it."""
     workdir = _repo(tmp_path)
-    (workdir / ".reasona" / "reasona.yaml").write_text(
+    (workdir / ".reasona" / "reasona.yml").write_text(
         "dev-profile: rust-dev\n"
         "dev-profile-map:\n"
         '  "crates/**": rust\n'

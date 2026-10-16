@@ -78,7 +78,7 @@ def test_ensure_unit_worktree_never_copies_reasona_config_into_the_worktree(tmp_
     a unit worktree, and this must not put it there."""
     repo = _repo(tmp_path)
     (repo / ".reasona" / "prompts" / "rust-dev").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text("dev-models:\n  dev: claude:sonnet:high\n")
+    (repo / ".reasona" / "reasona.yml").write_text("dev-models:\n  dev: claude:sonnet:high\n")
     (repo / ".reasona" / "prompts" / "rust-dev" / "review.md").write_text("review this\n")
 
     path, _ = worktree.ensure_unit_worktree(repo, "plan", "pr-1", base="main")
@@ -232,7 +232,7 @@ def test_ensure_run_worktree_never_copies_reasona_config_into_the_worktree(tmp_p
     """a GitHub issue -- same reasoning as the unit-worktree sibling test."""
     repo = _repo(tmp_path)
     (repo / ".reasona" / "prompts" / "rust-dev").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text("dev-models:\n  dev: claude:sonnet:high\n")
+    (repo / ".reasona" / "reasona.yml").write_text("dev-models:\n  dev: claude:sonnet:high\n")
     (repo / ".reasona" / "prompts" / "rust-dev" / "review.md").write_text("review this\n")
 
     path, _ = worktree.ensure_run_worktree(repo, "my-plan", base="main")

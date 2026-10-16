@@ -589,7 +589,7 @@ def _watch_with_unresolved_ci(
     """Drive `run_gh_review()` against a PR whose only failing check keeps
     crashing, with the reruns spent after one attempt.
 
-    Caps come from `reasona.yaml`, re-read on every poll -- so the test
+    Caps come from `reasona.yml`, re-read on every poll -- so the test
     writes the file rather than injecting a dict, exercising the same
     resolution path an operator's edit takes.
 
@@ -619,7 +619,7 @@ def _watch_with_unresolved_ci(
 
     cfg = tmp_path / ".reasona"
     cfg.mkdir(parents=True, exist_ok=True)
-    (cfg / "reasona.yaml").write_text(
+    (cfg / "reasona.yml").write_text(
         _yaml.safe_dump({"run_plan": {
             "gh_rerun_attempts": 1, "gh_review_max_wait_s": 1, "gh_unresolved": policy,
         }}),

@@ -182,13 +182,13 @@ splits three ways:
 
 ```bash
 mkdir -p ~/.reasona
-cp    <reasona-repo>/reasona.yaml.example ~/.reasona/reasona.yaml
+cp    <reasona-repo>/reasona.yml.example ~/.reasona/reasona.yml
 ```
 No prompts copy step -- `python-dev`, `rust-dev` and `go-dev` ship packaged with the
 install. Put a `<profile>/<role>.md` here only to override the packaged
 default globally.
 
-### 2.1 `reasona.yaml` — per-role models
+### 2.1 `reasona.yml` — per-role models
 
 ```yaml
 dev-models:
@@ -424,14 +424,14 @@ Overrides the global layer **per file**.
 
 | Path | Purpose |
 |---|---|
-| `<repo>/.reasona/reasona.yaml` | model / profile / profile mapping |
+| `<repo>/.reasona/reasona.yml` | model / profile / profile mapping |
 | `<repo>/.reasona/prompts/<profile>/*.md` | repo-specific prompts (overrides the global layer, which overrides the packaged default) |
 | `<repo>/.reasona/prompts/<profile>/fragments.yaml` | rules ADDED to a packaged prompt, which otherwise stays the packaged one: `review_rules`, `bugbot_rules`, `compliance_rules`, `final_audit_rules` |
 
 ### 3.1 Mixed-language repos — per-unit profiles
 
 ```yaml
-# <repo>/.reasona/reasona.yaml
+# <repo>/.reasona/reasona.yml
 dev-profile: rust-dev
 dev-profile-map:
   "crates/**": rust
@@ -461,7 +461,7 @@ profiles is refused at compile time** — split it or set `profile:`.
 ## 5. Priority chain
 
 ```
-flag  >  env var  >  <repo>/.reasona/reasona.yaml  >  ~/.reasona/reasona.yaml  >  default
+flag  >  env var  >  <repo>/.reasona/reasona.yml  >  ~/.reasona/reasona.yml  >  default
 ```
 
 | Env var | Target |

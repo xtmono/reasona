@@ -9,7 +9,7 @@ packaged) exactly, save for the default profile name (below).
 **The default profile is `default-plan`, not `generic`.** Both reasona
 and reasona-plan share ONE `.reasona/prompts/` tree per repo (and one
 `~/.reasona/prompts/` globally) -- `config_file.py`'s own docstring
-documents the same sharing for `reasona.yaml` itself -- and both ship a
+documents the same sharing for `reasona.yml` itself -- and both ship a
 role called `review`. A shared filesystem path plus a shared profile name
 is a real, observed collision: on any machine that already ran
 reasona's own setup instructions, `~/.reasona/prompts/generic/review.md`

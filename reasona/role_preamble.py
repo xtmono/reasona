@@ -6,7 +6,7 @@ want -- but only `claude` documents one. `codex`, `agy`, `cursor`, `opencode`,
 `omp`, `ocr` and `muse` do not (dev-ralf `reference/dispatch.md` lists every
 flag each of them takes, and a system-prompt flag is not among them), and this
 project's
-own `.reasona/reasona.yaml` already runs `make-plan`'s reviewer on `codex`.
+own `.reasona/reasona.yml` already runs `make-plan`'s reviewer on `codex`.
 Putting the rules in a channel only one adapter has would mean the guarantee
 silently weakens the moment a role moves to another tool -- and nothing would
 say so. Carrying them in the prompt body is uniform across every adapter, which

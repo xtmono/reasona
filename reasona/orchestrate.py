@@ -1147,7 +1147,7 @@ def dispatch_unit_cycle0(
     try:
         # `profile_cfg_workdir=workdir`: profile validation reads
         # `dev-profile`/`dev-profile-map` from the TOP-LEVEL repo, not this
-        # unit's own worktree -- `.reasona/reasona.yaml` there is a synced
+        # unit's own worktree -- `.reasona/reasona.yml` there is a synced
         # COPY (`worktree._sync_reasona_config()`), not the source of
         # truth, and reading the copy makes correctness depend on the sync
         # having already run. No acceptance file: `_process_unit()` writes
@@ -1301,7 +1301,7 @@ def _process_unit(
     # cycle-0's dev model) -- `resolve_models_fn`, when given, is called
     # FRESH at every review/scan/final-audit/ship/gh-review cycle inside
     # `run_pr_cycle_fn`/`final_stage_fn` instead, so a `dev-models:` edit
-    # in `reasona.yaml` reaches the very next dispatch, the same live-
+    # in `reasona.yml` reaches the very next dispatch, the same live-
     # tuning property `resolve_dev_limits()` already has (§3.46). `None`
     # (every pre-existing caller) keeps every dispatch on the one-time
     # `resolved` snapshot -- unchanged prior behavior.
@@ -1619,7 +1619,7 @@ def _process_unit(
         # Spent from `unit_budget` -- the one the resume sync and review/scan
         # share, never a private counter. A unit blocked here used to leave
         # every configured cap at 0% used: the ceiling meant to bound exactly
-        # this kind of spend could not see these rounds, and no `reasona.yaml`
+        # this kind of spend could not see these rounds, and no `reasona.yml`
         # could widen them (project-e plan 55 §PR 7, issue #21).
         cycle0_pre_fix: str | None = None
 
@@ -2031,7 +2031,7 @@ def _run_units_concurrently(
     """Bounded-concurrency topological scheduler: up to `job` units run at
     once via `_process_unit()`. Fixed-int / live-resolver, same rule
     `run_plan()`'s own docstring states: `job=None` (the live-resolver
-    branch, what `cli.py` passes) re-reads `reasona.yaml` at the top of
+    branch, what `cli.py` passes) re-reads `reasona.yml` at the top of
     every round so an operator can retune a run already in flight; an
     explicit `job=N` (the fixed-int branch) is the cap this loop uses
     verbatim and never re-reads (a value below `1` is floored to `1`).
@@ -2360,14 +2360,14 @@ def run_plan(
       re-resolves nothing (a value below `1` is floored to `1`). This
       function's own default (`1`, a conservative default for a bare
       Python call) therefore keeps its promise: a bare `run_plan(job=1)`
-      runs one unit at a time whatever a `reasona.yaml`, an env var or a
+      runs one unit at a time whatever a `reasona.yml`, an env var or a
       pin says.
     - **`None`** re-resolves the cap from `config_file.resolve_option()`
       at the top of every scheduling round, so an operator can retune a
       run already in flight. `cli.py` passes `None` -- its own `--job`
       flag (default 12, `config_file.RUN_PLAN_OPTIONS`) still wins, through
       the `config_file.pin_options()` pin `cli._pin_option_flags()` already
-      sets, and an unpinned run still picks up a `reasona.yaml` edit
+      sets, and an unpinned run still picks up a `reasona.yml` edit
       mid-run.
 
     Either way, a unit is dispatched the moment its dependencies are

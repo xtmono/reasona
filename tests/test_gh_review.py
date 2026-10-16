@@ -1156,7 +1156,7 @@ def test_run_gh_review_passes_the_resolved_timeout_and_stripped_branch(tmp_path,
     monkeypatch.setattr(watch, "fetch_required_checks", _fake_required)
     cfg = tmp_path / ".reasona"
     cfg.mkdir(parents=True, exist_ok=True)
-    cfg_file = cfg / "reasona.yaml"
+    cfg_file = cfg / "reasona.yml"
     cfg_file.write_text("run_plan:\n  gh_timeout_s: 77\n")
 
     result = _run(tmp_path, monkeypatch, [_snap()], base="origin/main")
@@ -1230,7 +1230,7 @@ def test_run_gh_review_budget_exhausted_reports_blocked(tmp_path, monkeypatch):
 
 def test_run_gh_review_reads_dev_limits_from_repo_workdir_not_the_unit_worktree(tmp_path, monkeypatch):
     """`repo_workdir` is the top-level target repo -- `workdir`'s own
-    `.reasona/reasona.yaml` is only a synced COPY (`worktree.
+    `.reasona/reasona.yml` is only a synced COPY (`worktree.
     _sync_reasona_config()`), not the source of truth. A `gh_review_max_
     cycle` override that lives ONLY in `repo_workdir` must still be
     honored -- proves the fix for the gap this module used to have (no
@@ -1239,7 +1239,7 @@ def test_run_gh_review_reads_dev_limits_from_repo_workdir_not_the_unit_worktree(
     unit_worktree.mkdir()
     repo = tmp_path / "repo"
     (repo / ".reasona").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text("run_plan:\n  gh_review_max_cycle: 1\n")
+    (repo / ".reasona" / "reasona.yml").write_text("run_plan:\n  gh_review_max_cycle: 1\n")
 
     snapshots = [_snap(ci="failing") for _ in range(GH_REVIEW_MAX_CYCLE + 1)]
     result = _run(unit_worktree, monkeypatch, snapshots, repo_workdir=repo)
@@ -2848,7 +2848,7 @@ def test_stall_budget_comes_from_reasona_yaml_when_no_flag_pinned_one(tmp_path, 
     `run_plan.gh_review_max_wait_s` instead -- `ship-plan`'s only
     operator-facing timeout."""
     (tmp_path / ".reasona").mkdir(parents=True)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+    (tmp_path / ".reasona" / "reasona.yml").write_text(
         "run_plan:\n  gh_review_max_wait_s: 100\n", encoding="utf-8"
     )
 
@@ -2884,7 +2884,7 @@ def test_raising_the_stall_budget_mid_watch_rescues_the_run(tmp_path, monkeypatc
     stalled against a slow CI queue is exactly when an operator raises
     this, and a budget read at entry could only help the NEXT run."""
     (tmp_path / ".reasona").mkdir(parents=True)
-    cfg = tmp_path / ".reasona" / "reasona.yaml"
+    cfg = tmp_path / ".reasona" / "reasona.yml"
     cfg.write_text("run_plan:\n  gh_review_max_wait_s: 100\n", encoding="utf-8")
 
     # Advanced only where a real watch would burn time -- inside the poll --
@@ -2925,10 +2925,10 @@ def test_raising_the_stall_budget_mid_watch_rescues_the_run(tmp_path, monkeypatc
 
 def test_an_explicit_max_wait_pins_the_watch_against_the_config(tmp_path, monkeypatch):
     """The flag still wins where a caller gave one -- an operator who
-    pinned a budget is not overridden by a `reasona.yaml` they did not
+    pinned a budget is not overridden by a `reasona.yml` they did not
     edit."""
     (tmp_path / ".reasona").mkdir(parents=True)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+    (tmp_path / ".reasona" / "reasona.yml").write_text(
         "run_plan:\n  gh_review_max_wait_s: 100000\n", encoding="utf-8"
     )
 

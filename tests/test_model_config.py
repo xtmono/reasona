@@ -322,7 +322,7 @@ def test_a_bugbot_list_resolves_from_the_config_file(tmp_path, monkeypatch, valu
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(yaml.safe_dump({"dev-models": {"bugbot": value}}))
+    (tmp_path / ".reasona" / "reasona.yml").write_text(yaml.safe_dump({"dev-models": {"bugbot": value}}))
 
     resolved = resolve_all(workdir=tmp_path, env={})
 

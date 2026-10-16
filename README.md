@@ -21,22 +21,22 @@ loop, before `run-plan` ever touches it.
 ```bash
 uv pip install -e .                                # this repo
 mkdir -p ~/.reasona
-cp    reasona.yaml.example ~/.reasona/reasona.yaml
+cp    reasona.yml.example ~/.reasona/reasona.yml
 ```
 Prompts need no copying step -- `python-dev`, `rust-dev` and `go-dev` ship packaged with
 the install; see *Prompt profiles* below for how to override one.
 
 **Setup, once per target repo:** nothing -- no seed file, no config, is
 required before the first dispatch. Each CLI tool a role's `.reasona/
-reasona.yaml` (or `~/.reasona/reasona.yaml`) resolves to must itself be
+reasona.yml` (or `~/.reasona/reasona.yml`) resolves to must itself be
 installed and authenticated (`claude`, `codex`, etc.), the same as running
 it by hand. To override a value for one repo only, copy the same template
 into it instead:
 ```bash
 mkdir -p .reasona
-cp    <reasona-repo>/reasona.yaml.example .reasona/reasona.yaml
+cp    <reasona-repo>/reasona.yml.example .reasona/reasona.yml
 ```
-`.reasona/reasona.yaml` is per-repo and gitignored by default (see
+`.reasona/reasona.yml` is per-repo and gitignored by default (see
 `~/.gitignore_global`) -- track it in a target repo's own git history only
 if that repo wants its tuned values committed.
 
@@ -91,7 +91,7 @@ To stop a running (or future) `run-plan` gracefully -- instead of watching
 its logs and killing the process, which can cut a dispatch off mid-turn --
 run `reasona stop docs/plans/<plan>.md --workdir .` from another
 terminal. It only leaves a marker every cycle/unit boundary already checks
-(the same points that re-read `reasona.yaml` live), so the in-flight
+(the same points that re-read `reasona.yml` live), so the in-flight
 dispatch always finishes and checkpoints normally; nothing is killed. A
 plain re-run of `run-plan` afterward resumes exactly where it stopped, the
 same as any other interruption. `--clear` cancels a pending request instead
@@ -134,7 +134,7 @@ uv run --extra test pytest -n auto tests/
 ```
 docs/ARCHITECTURE.md       design rationale, incl. the self-provider migration and its history
 docs/INSTALL.md             setup, configuration, running
-reasona.yaml.example        tracked template for `.reasona/reasona.yaml` (gitignored, per-repo)
+reasona.yml.example        tracked template for `.reasona/reasona.yml` (gitignored, per-repo)
 reasona/reference/templates/           packaged role prompts, one body per role
 reasona/reference/prompts/<profile>/   what a packaged profile fills them with (python-dev, rust-dev, go-dev)
 reasona/
@@ -224,7 +224,7 @@ implemented — every call site supplies the fields above and never spells a fil
 
 Every place a model is configured -- a `--dev`/`--review`/`--recheck`/...
 flag, a `REASONA_DEV_*_MODEL` env var (or `REASONA_PLAN_*_MODEL` for the
-`make-plan` half), or a `.reasona/reasona.yaml` entry -- shares one grammar
+`make-plan` half), or a `.reasona/reasona.yml` entry -- shares one grammar
 (`reasona/model_spec.py`, the single parser both the `run-plan` half
 and the `make-plan` half consume):
 
@@ -254,8 +254,8 @@ Every role-model env var this project reads, by half -- also printed by
 | `make-plan` | `REASONA_PLAN_DEV_MODEL`, `REASONA_PLAN_REVIEW_MODEL` (comma-separated -- one entry per reviewer), `REASONA_PLAN_FINAL_AUDIT_MODEL` |
 
 Each value is the same `agent[:model[:effort]]` grammar above. Priority is
-`--flag > env var > project .reasona/reasona.yaml > global
-~/.reasona/reasona.yaml > hardcoded default`, resolved independently per
+`--flag > env var > project .reasona/reasona.yml > global
+~/.reasona/reasona.yml > hardcoded default`, resolved independently per
 role -- `reasona/model_config.py` for the `run-plan` half,
 `reasona/plan/model_config.py` for `make-plan` (two separate env
 namespaces on purpose, `REASONA_DEV_*` vs `REASONA_PLAN_*`, so the same-
@@ -342,7 +342,7 @@ of being ignored.
 it declares:
 
 ```yaml
-# <repo>/.reasona/reasona.yaml
+# <repo>/.reasona/reasona.yml
 dev-profile: rust-dev
 dev-profile-map:
   "crates/**": rust
@@ -356,7 +356,7 @@ refused at compile time — split it or set `profile:` explicitly.
 ## Local CI gate (opt-in)
 
 ```yaml
-# <repo>/.reasona/reasona.yaml
+# <repo>/.reasona/reasona.yml
 ci:
   fast: "cargo check --workspace --all-targets"   # after every dev fix -- revert on failure
   full: "make ci"                                  # once, right before /gh-pr creates anything
@@ -386,7 +386,7 @@ Every stage cap, retry ceiling and timeout the pipeline runs under is a key
 under a section named after the command it belongs to:
 
 ```yaml
-# <repo>/.reasona/reasona.yaml
+# <repo>/.reasona/reasona.yml
 run_plan:
   review_cycles: 10
   ci_full_timeout_s: 1200
@@ -460,7 +460,7 @@ cannot be answered the run stops rather than proceeding with no gates.
 proceeds without them and names them in the result — unless the merge
 requires one of them, which blocks the unit instead
 (`docs/ARCHITECTURE.md` §3.109). Unlike every other option, this one is
-re-read at every poll, so flipping it in `reasona.yaml` reaches a watch
+re-read at every poll, so flipping it in `reasona.yml` reaches a watch
 already stalled rather than only the next run.
 
 ### Putting a person before the merge
@@ -487,8 +487,8 @@ human merging past every gate at once, which skips strictly more.
 Each key resolves through the same five layers every role model uses:
 
 ```text
---flag > REASONA_<COMMAND>_<KEY> > project .reasona/reasona.yaml
-       > global ~/.reasona/reasona.yaml > hardcoded default
+--flag > REASONA_<COMMAND>_<KEY> > project .reasona/reasona.yml
+       > global ~/.reasona/reasona.yml > hardcoded default
 ```
 
 The env layer is named after the command too, so the two spellings
@@ -499,7 +499,7 @@ a silent fall-through to the next one.
 
 **The two file layers are read live.** Every key is re-resolved at the
 judgment it bounds — each cycle, each poll, each dispatch — so editing
-`reasona.yaml` changes the very next decision of a run already in flight,
+`reasona.yml` changes the very next decision of a run already in flight,
 not just the next launch. Raising `make_plan: cycles` on a run that is
 converging but about to run out keeps it going; raising
 `ship_plan: gh_review_max_wait_s` rescues a watch already stalled against a
@@ -674,7 +674,7 @@ The same section, the same env prefix, the same five layers — for the
 values that are not caps:
 
 ```yaml
-# <repo>/.reasona/reasona.yaml
+# <repo>/.reasona/reasona.yml
 run_plan:
   base: origin/main
   job: 12               # max PR units at once
@@ -710,7 +710,7 @@ permission `docs/plans/07-contract-gate.md` PR 4's design refuses.
 `no_ship` and `no_merge` are options by that same test: how far a
 repository's runs go is a standing property of the repository, not a choice
 about one invocation. Both are generated as `store_true` flags, so a
-`no_merge: true` in `reasona.yaml` is switched off for a single run through
+`no_merge: true` in `reasona.yml` is switched off for a single run through
 the env layer (`REASONA_RUN_PLAN_NO_MERGE=off`), which outranks the file.
 
 ## Everything else in the chain
@@ -759,7 +759,7 @@ cycle-0 even runs. Progress is recorded in a ledger (`reasona/
 ledger.py`) as each unit ships, so a re-run after an interruption resumes
 at the first not-yet-shipped unit automatically -- no flags needed for the
 common case. `--no-ship`/`--no-merge` -- or `no_ship`/`no_merge` under
-`run_plan:` in `reasona.yaml` -- opt OUT of PR creation and squash-merge
+`run_plan:` in `reasona.yml` -- opt OUT of PR creation and squash-merge
 (both on by default -- see the PR caveat above); `--until-pr`/`--skip-dev`
 manually override the ledger, and `--restart` discards it for the units
 that have not shipped. Design rationale
@@ -832,7 +832,7 @@ committing it.
 throwaway git worktree (removed after the dispatch completes). Role flags
 follow `flag > env var (REASONA_PLAN_*) > project config > global config >
 default`, the same priority chain `run-plan` uses, resolved against
-`plan-models:` in `.reasona/reasona.yaml` (`run-plan`'s own roles use
+`plan-models:` in `.reasona/reasona.yml` (`run-plan`'s own roles use
 `dev-models:` -- see Config file below). **Independence matters**: keep at
 least one reviewer on a different vendor than `--dev`; a same-vendor run
 prints a one-line WARNING rather than failing.
@@ -849,7 +849,7 @@ reasona/plan/reference/prompts/<profile>/<role>.md packaged default
 ```
 
 The profile is `--profile NAME` > `REASONA_PLAN_PROFILE` > `plan-profile:`
-in `.reasona/reasona.yaml` > the global file > `default-plan`, for
+in `.reasona/reasona.yml` > the global file > `default-plan`, for
 `make-plan` and `make-prd` alike. `default-plan` is the only one packaged
 and assumes no language. A profile of your own is a directory in either
 writable layer holding all six `make-plan` prompts (the four above plus
@@ -863,7 +863,7 @@ aborts at startup naming the paths it searched.
 Config file:
 
 ```yaml
-# <target-repo>/.reasona/reasona.yaml
+# <target-repo>/.reasona/reasona.yml
 plan-models:
   dev: claude:opus:high
   review: claude:opus:high
@@ -922,7 +922,7 @@ reasona ship-plan docs/plans/<plan>.md --workdir <target-repo> --no-merge  # ope
 ```
 
 Merging runs by default, matching `run-plan`'s own convention -- `--no-merge`,
-or `ship_plan: no_merge: true` in `reasona.yaml`, opts out and stops at the
+or `ship_plan: no_merge: true` in `reasona.yml`, opts out and stops at the
 open PR. The CI/bot-watch stall budget comes from
 `ship_plan: gh_review_max_wait_s` and is re-read on every poll, so it can
 be raised on a watch already stalled; `--gh-review-max-wait` pins it for the
@@ -932,7 +932,7 @@ the one role `ship-plan` ever dispatches: fixing a CI/bot finding
 one named document, commit nothing itself outside it). Omitting `--dev`
 falls through the same priority chain as every other role -- env var
 (`REASONA_DEV_DEV_MODEL`, see "Environment variables" above) > project
-`.reasona/reasona.yaml` > global `~/.reasona/reasona.yaml` > hardcoded
+`.reasona/reasona.yml` > global `~/.reasona/reasona.yml` > hardcoded
 default.
 
 The branch is `issue/<N>-<slug>`, the same shape `run-plan` uses — a repo

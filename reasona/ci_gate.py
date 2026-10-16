@@ -11,7 +11,7 @@ already public, and after paying a full CI round trip for a defect a local
 **Configured, not assumed** -- `acceptance.py`'s own reason for not doing
 this (reasona cannot know a target repo's build command the way
 dev-ralf's worker reads it from that repo's own `Makefile`) no longer holds
-once the command is just another `.reasona/reasona.yaml` setting, the same
+once the command is just another `.reasona/reasona.yml` setting, the same
 two-layer cascade every other role/model value already uses:
 
     ci:

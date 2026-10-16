@@ -206,7 +206,7 @@ VERDICT: FAIL
 
 def test_a_must_fix_demanding_the_forbidden_ci_full_command_never_blocks_the_audit(tmp_path, rust_dev_prompts):
     (tmp_path / ".reasona").mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+    (tmp_path / ".reasona" / "reasona.yml").write_text(
         "ci:\n  fast: cargo check\n  full: make ci\n", encoding="utf-8",
     )
 
@@ -3155,7 +3155,7 @@ def _ship_fix_reports(tmp_path, monkeypatch, fix_path: str | None, *, checks: st
     (tmp_path / ".gitignore").write_text(".reasona/\n")
     _init_repo(tmp_path)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+    (tmp_path / ".reasona" / "reasona.yml").write_text(
         f"ci:\n  fast: 'true'\n  doc: 'true'\n  checks: {checks}\n"
     )
     reports: list[str] = []
@@ -4294,7 +4294,7 @@ def _one_clean_audit_pass(monkeypatch, workdir):
     """For a test about sync and ship: one whole-PR pass, always clean, so
     the audit adds no round of its own."""
     (workdir / ".reasona").mkdir(exist_ok=True)
-    (workdir / ".reasona" / "reasona.yaml").write_text("run_plan:\n  final_audit_passes: 1\n")
+    (workdir / ".reasona" / "reasona.yml").write_text("run_plan:\n  final_audit_passes: 1\n")
     monkeypatch.setattr(final_phase, "run_final_audit", lambda **kw: (True, "clean", []))
 
 
@@ -4719,7 +4719,7 @@ def test_a_fix_in_the_last_audit_is_verified_not_hunted_again(tmp_path, monkeypa
 def test_the_audit_count_comes_from_reasona_yaml(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     (repo / ".reasona").mkdir()
-    (repo / ".reasona" / "reasona.yaml").write_text("run_plan:\n  final_audit_passes: 3\n")
+    (repo / ".reasona" / "reasona.yml").write_text("run_plan:\n  final_audit_passes: 3\n")
     calls = []
     monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
     monkeypatch.setattr(final_phase, "run_final_audit", _counting_audit(calls))
@@ -5113,7 +5113,7 @@ def test_sync_cycle_captures_a_substantive_self_report(tmp_path):
 
 def test_sync_cycle_resolves_ci_fast_from_repo_workdir_not_the_worktree(tmp_path, monkeypatch):
     """`ci: fast:` is a repo-wide operator setting -- `.reasona/
-    reasona.yaml` inside this unit's own worktree (`workdir` here) is only
+    reasona.yml` inside this unit's own worktree (`workdir` here) is only
     a synced COPY of the top-level repo's (`worktree._sync_reasona_
     config()`), not the source of truth. `repo_workdir`, when given, must
     be what actually gets read."""
@@ -5547,7 +5547,7 @@ def test_the_audit_fix_loop_uses_ci_doc_for_a_markdown_only_change(tmp_path, mon
     `ci.fast` -- a markdown-only unit's LAST fix running the source build
     command its earlier fixes were spared."""
     (tmp_path / ".reasona").mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: exit 1\n  doc: exit 0\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  fast: exit 1\n  doc: exit 0\n")
     monkeypatch.setattr(
         final_phase.ci_gate, "classify_change", lambda workdir, base: "doc",
     )
@@ -5580,7 +5580,7 @@ def test_the_audit_fix_loop_uses_ci_doc_for_a_markdown_only_change(tmp_path, mon
 
 def _audit_fix_ci_commands(tmp_path, monkeypatch, checks: str) -> list[str | None]:
     (tmp_path / ".reasona").mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(f"ci:\n  fast: exit 0\n  checks: {checks}\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text(f"ci:\n  fast: exit 0\n  checks: {checks}\n")
     monkeypatch.setattr(final_phase.ci_gate, "classify_change", lambda workdir, base: "source")
     ran: list[str | None] = []
     monkeypatch.setattr(
@@ -6648,7 +6648,7 @@ def test_sync_ci_formats_the_resolution_and_never_reverts_it(tmp_path, monkeypat
     nothing here calls `ci_gate.discard()`."""
     work = _repo_with_conflicting_origin(tmp_path)
     (work / ".reasona").mkdir(exist_ok=True)
-    (work / ".reasona" / "reasona.yaml").write_text('ci:\n  fast: "true"\n  format: "make fmt"\n')
+    (work / ".reasona" / "reasona.yml").write_text('ci:\n  fast: "true"\n  format: "make fmt"\n')
 
     def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         (workdir / "a.txt").write_text("resolved\n")
@@ -6716,7 +6716,7 @@ def test_the_audit_fix_loop_formats_before_its_gate_too(tmp_path, monkeypatch, r
     it. This one did not, which is the same defect in the stage whose cap
     is shared with the audit rounds themselves."""
     (tmp_path / ".reasona").mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+    (tmp_path / ".reasona" / "reasona.yml").write_text(
         'ci:\n  fast: "true"\n  format: "make fmt"\n'
     )
     seen = []
@@ -9430,7 +9430,7 @@ def test_widened_files_trailer_treats_a_weakened_check_as_no_fix():
 def test_the_audit_warmup_waits_by_the_repo_root_s_run_plan_limits(tmp_path, monkeypatch, rust_dev_prompts):
     repo = tmp_path / "repo"
     (repo / ".reasona").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text("run_plan:\n  exhausted_retry_wait_s: 30\n")
+    (repo / ".reasona" / "reasona.yml").write_text("run_plan:\n  exhausted_retry_wait_s: 30\n")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     seen = []
 

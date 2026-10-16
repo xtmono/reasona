@@ -10,7 +10,7 @@ own hardcoded ones -- so these live as plain files under `.reasona/prompts/
 <profile>/`, selected by NAME through the same flag > env var > project cfg
 > global cfg > default chain as every other setting in this project.
 
-Profile name resolution reads `dev-profile:` from the same `reasona.yaml`
+Profile name resolution reads `dev-profile:` from the same `reasona.yml`
 `reasona.config_file` already reads `dev-models:` from ("dev-profile"
 for symmetry with "dev-models" -- both namespaced under this project's
 `dev-` prefix in that shared, product-namespaced file; see config_file.py).
@@ -73,7 +73,7 @@ it costs nothing new):
     dev-profile:                 repo-wide default
     "python-dev"                 built-in default name
 
-    # <repo>/.reasona/reasona.yaml
+    # <repo>/.reasona/reasona.yml
     dev-profile: rust-dev
     dev-profile-map:
       "crates/**": rust
@@ -285,7 +285,7 @@ def resolve_profile_name(
 ) -> str:
     """flag > REASONA_DEV_PROFILE env var > project `dev-profile:` > global > "python-dev".
 
-    `project_cfg`/`global_cfg` are the same loaded `reasona.yaml` dicts
+    `project_cfg`/`global_cfg` are the same loaded `reasona.yml` dicts
     `reasona.model_config.resolve()` takes -- callers that already
     loaded them once (e.g. `resolve_all`'s caller) pass the same dicts
     through instead of re-reading the file.

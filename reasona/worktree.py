@@ -36,10 +36,10 @@ config/prompt read this project actually makes (`config_file.load_project()`,
 (`repo_workdir`/`log_workdir`), never against `workdir=<worktree>`, even
 from a dispatch that runs INSIDE the worktree -- confirmed project-wide, see
 A GitHub issue's audit. Earlier versions of this module physically copied
-`.reasona/reasona.yaml`/`.reasona/prompts/` into every unit worktree so a
+`.reasona/reasona.yml`/`.reasona/prompts/` into every unit worktree so a
 call site that read `workdir=<worktree>` would still find them there; that
 copy turned out to be vestigial, since no live call site ever did. Worse,
-a target repository free to COMMIT `.reasona/reasona.yaml` (this repository
+a target repository free to COMMIT `.reasona/reasona.yml` (this repository
 does, as a live example) meant the copy could itself become an uncommitted
 change to a git-tracked path, which blocked `final_phase.sync_main()`'s own
 merge outright the moment the top-level file changed after a unit's worktree

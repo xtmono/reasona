@@ -1455,13 +1455,13 @@ def test_gh_unresolved_help_names_the_required_check_exception():
 
 
 def test_a_limit_flag_reaches_the_resolver(tmp_path, monkeypatch):
-    """End to end: the flag outranks a project reasona.yaml that sets the
+    """End to end: the flag outranks a project reasona.yml that sets the
     same key."""
     from reasona import config_file, orchestrate
 
     plan, workdir = _plan(tmp_path)
     (workdir / ".reasona").mkdir(parents=True, exist_ok=True)
-    (workdir / ".reasona" / "reasona.yaml").write_text("run_plan:\n  review_cycles: 9\n")
+    (workdir / ".reasona" / "reasona.yml").write_text("run_plan:\n  review_cycles: 9\n")
     seen = {}
 
     def _fake_run_plan(**kw):
@@ -1506,7 +1506,7 @@ def _ship_merge(tmp_path, monkeypatch, argv_extra, *, cfg=None, env=None):
     plan, workdir = _plan(tmp_path)
     if cfg is not None:
         (workdir / ".reasona").mkdir(parents=True, exist_ok=True)
-        (workdir / ".reasona" / "reasona.yaml").write_text(cfg, encoding="utf-8")
+        (workdir / ".reasona" / "reasona.yml").write_text(cfg, encoding="utf-8")
     for name, value in (env or {}).items():
         monkeypatch.setenv(name, value)
     seen = {}
@@ -1552,7 +1552,7 @@ def test_a_non_boolean_no_merge_is_a_config_error(tmp_path, monkeypatch):
 
     plan, workdir = _plan(tmp_path)
     (workdir / ".reasona").mkdir(parents=True, exist_ok=True)
-    (workdir / ".reasona" / "reasona.yaml").write_text("run_plan:\n  no_merge: maybe\n", encoding="utf-8")
+    (workdir / ".reasona" / "reasona.yml").write_text("run_plan:\n  no_merge: maybe\n", encoding="utf-8")
     monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: _shipped_result())
     with pytest.raises(config_file.ConfigError, match="no_merge"):
         main(["run-plan", str(plan), "--workdir", str(workdir)])
@@ -1565,7 +1565,7 @@ def test_ship_plan_reads_no_merge_from_the_config(tmp_path, monkeypatch):
     plan.write_text("# irrelevant\n")
     workdir = tmp_path / "target-repo"
     (workdir / ".reasona").mkdir(parents=True)
-    (workdir / ".reasona" / "reasona.yaml").write_text("ship_plan:\n  no_merge: true\n", encoding="utf-8")
+    (workdir / ".reasona" / "reasona.yml").write_text("ship_plan:\n  no_merge: true\n", encoding="utf-8")
     seen = {}
 
     def _fake_run_ship_plan(*, plan_file, workdir, merge, **kw):
@@ -1609,7 +1609,7 @@ def test_prompts_show_follows_the_configured_profile_and_the_project_layer(tmp_p
     monkeypatch.delenv("REASONA_DEV_PROFILE", raising=False)
     (tmp_path / ".reasona" / "prompts" / "house").mkdir(parents=True)
     (tmp_path / ".reasona" / "prompts" / "house" / "bugbot.md").write_text("house bugbot\n", encoding="utf-8")
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("dev-profile: house\n", encoding="utf-8")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("dev-profile: house\n", encoding="utf-8")
 
     rc = main(["prompts", "--workdir", str(tmp_path), "--show", "bugbot"])
 

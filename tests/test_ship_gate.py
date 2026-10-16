@@ -12,7 +12,7 @@ def _repo(tmp_path, *, files=None, cfg=None):
         p.write_text(content)
     if cfg:
         (tmp_path / ".reasona").mkdir(exist_ok=True)
-        (tmp_path / ".reasona" / "reasona.yaml").write_text(cfg)
+        (tmp_path / ".reasona" / "reasona.yml").write_text(cfg)
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
     subprocess.run(

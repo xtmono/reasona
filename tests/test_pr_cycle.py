@@ -153,7 +153,7 @@ def test_run_pr_cycle_resolves_prompts_from_repo_workdir_not_the_worktree(tmp_pa
     """The bug this closes: `run_pr_cycle()` used to resolve every
     prompt (review, recheck, bugbot, compliance) and the `ci: fast:`
     command against `workdir` -- this unit's own worktree -- reading
-    whatever `.reasona/reasona.yaml`/`.reasona/prompts/`
+    whatever `.reasona/reasona.yml`/`.reasona/prompts/`
     `worktree._sync_reasona_config()` had already copied there, instead of
     the top-level repo's own. Spies on `resolve_prompt` directly (no real
     prompt files needed) to prove every call now names `repo_workdir`."""
@@ -987,7 +987,7 @@ def test_dev_limits_edited_mid_run_take_effect_on_the_very_next_cycle(tmp_path, 
     """The whole point of `config_file.resolve_dev_limits()` being called
     fresh at the top of every review cycle (`pr_cycle.py`'s loop), rather
     than resolved once and cached: an operator editing `run_plan:` in
-    `.reasona/reasona.yaml` partway through an in-progress run must change
+    `.reasona/reasona.yml` partway through an in-progress run must change
     the very next cycle's decision, not require a process restart. Proven
     here by writing the config file DURING cycle 1's own review dispatch
     (a live edit, not a pre-set one) and observing cycle 3 fail on the
@@ -1004,7 +1004,7 @@ def test_dev_limits_edited_mid_run_take_effect_on_the_very_next_cycle(tmp_path, 
             # dispatch -- `pr_cycle.py` already captured cycle 1's own
             # `dev_limits` before this call started, so this can only be
             # observed starting cycle 2.
-            (reasona_dir / "reasona.yaml").write_text("run_plan:\n  review_cycles: 2\n")
+            (reasona_dir / "reasona.yml").write_text("run_plan:\n  review_cycles: 2\n")
             result = parse_text_contract(_must_fix_text(0))
         elif role == "backend":
             result = parse_text_contract(PASS_TEXT)  # dev-fix dispatches -- content unused
@@ -2234,7 +2234,7 @@ def test_current_unit_manifest_trusts_its_own_entry_despite_a_sibling_units_defe
 
 def test_manifest_files_scope_note_exempts_a_routine_merge_from_origin_main():
     """Real incident (01-4-review-ship-hardening, live run 2026-08-27): a
-    file totally unrelated to this plan (`.reasona/reasona.yaml`) was
+    file totally unrelated to this plan (`.reasona/reasona.yml`) was
     edited on `origin/main` while several PR units were still in flight.
     Every unit's own sync step merges `origin/main` in, so that file shows
     up in EVERY unit's diff even though no unit's own commits ever touched
@@ -2293,7 +2293,7 @@ def _git_repo(tmp_path, *, mark_base=False):
     # OWN bookkeeping (`.reasona/log/cycles.jsonl`, written by every dispatch)
     # would show up as an untracked non-markdown file and corrupt
     # `ci_gate.classify_change()`'s live-diff classification in this test.
-    (tmp_path / ".gitignore").write_text(".reasona/*\n!.reasona/reasona.yaml\n")
+    (tmp_path / ".gitignore").write_text(".reasona/*\n!.reasona/reasona.yml\n")
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
     subprocess.run(
         ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"],
@@ -2312,7 +2312,7 @@ def test_ci_fast_failure_reverts_the_fix_and_records_it(tmp_path, rust_dev_promp
     not survive into the recheck route's diff -- once the repair rounds its
     stage pays for stop changing the failure."""
     _git_repo(tmp_path)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: 'echo same-failure; exit 1'\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  fast: 'echo same-failure; exit 1'\n")
 
     def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if role == "backend":
@@ -2360,7 +2360,7 @@ def test_ci_fast_check_reports_via_console_before_running(tmp_path, rust_dev_pro
     from reasona import console
 
     _git_repo(tmp_path)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: 'true'\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  fast: 'true'\n")
     reports: list[tuple[str, str]] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
 
@@ -2411,7 +2411,7 @@ def test_ci_doc_runs_instead_of_ci_fast_when_the_live_diff_is_markdown_only(tmp_
     source to build -- `ci.doc` runs in its place, never `ci.fast`
     (target-dev-plugins parity: `ci_gate.classify_change()`)."""
     _git_repo(tmp_path, mark_base=True)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+    (tmp_path / ".reasona" / "reasona.yml").write_text(
         "ci:\n  fast: exit 1\n  doc: 'echo same-failure; exit 1'\n"
     )
 
@@ -2469,7 +2469,7 @@ def _ci_kind_for_a_fix_on_a_source_branch(
         ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "cycle-0"],
         cwd=tmp_path, check=True,
     )
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+    (tmp_path / ".reasona" / "reasona.yml").write_text(
         f"ci:\n  fast: 'true'\n  doc: 'true'\n  checks: {checks}\n"
     )
     reports: list[str] = []
@@ -2527,7 +2527,7 @@ def test_ci_doc_unconfigured_does_not_fall_back_to_ci_fast_when_the_live_diff_is
     -- it must never fall back to `ci.fast` (that command may try to build
     source a markdown-only diff does not have)."""
     _git_repo(tmp_path, mark_base=True)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: exit 1\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  fast: exit 1\n")
 
     def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if role == "backend":
@@ -2569,7 +2569,7 @@ def test_ci_gate_skips_entirely_when_the_live_diff_is_neither_source_nor_markdow
     here) runs neither `ci.fast` nor `ci.doc` -- both are configured for
     source/doc, and this change is neither (target-dev-plugins parity)."""
     _git_repo(tmp_path, mark_base=True)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: exit 1\n  doc: exit 1\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  fast: exit 1\n  doc: exit 1\n")
 
     def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if role == "backend":
@@ -2623,7 +2623,7 @@ def test_orchestrate_converts_a_final_stage_model_unavailable_abort_to_a_blocked
 
     repo = tmp_path / "repo"
     (repo / ".reasona").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text("dev-profile: rust-dev\n")
+    (repo / ".reasona" / "reasona.yml").write_text("dev-profile: rust-dev\n")
 
     plan = (
         "---\n"
@@ -3306,7 +3306,7 @@ def test_run_role_reads_dispatch_timeout_limits_from_repo_workdir_not_the_worktr
     """`pr_cycle.run_role()` resolves `run_plan:` fresh every dispatch and
     passes it through to `agent_dispatch.run_role()` as `limits` -- read
     from `repo_workdir` (the top-level repo), never `workdir` (this unit's
-    own worktree, whose `.reasona/reasona.yaml` is only a synced copy),
+    own worktree, whose `.reasona/reasona.yml` is only a synced copy),
     same split every other live `run_plan` read in this project makes."""
     captured = {}
 
@@ -3321,7 +3321,7 @@ def test_run_role_reads_dispatch_timeout_limits_from_repo_workdir_not_the_worktr
     unit_worktree.mkdir()
     top_level_repo = tmp_path / "repo"
     (top_level_repo / ".reasona").mkdir(parents=True)
-    (top_level_repo / ".reasona" / "reasona.yaml").write_text(
+    (top_level_repo / ".reasona" / "reasona.yml").write_text(
         "run_plan:\n  dev_dispatch_timeout_s: 9000\n"
     )
 
@@ -4440,7 +4440,7 @@ def test_repair_rounds_stop_when_the_units_total_is_spent(tmp_path):
 
 def test_the_review_loop_records_a_ci_round_as_its_own_dispatch(tmp_path, rust_dev_prompts):
     _git_repo(tmp_path)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(f"ci:\n  fast: '{_BROKEN_GATE}'\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text(f"ci:\n  fast: '{_BROKEN_GATE}'\n")
     spy = _CiRepairSpy(tmp_path, repairs=True)
 
     def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **kw):
@@ -5570,7 +5570,7 @@ def test_a_unit_warmup_waits_by_the_repo_root_s_run_plan_limits(tmp_path, monkey
     repo_workdir = tmp_path / "repo"
     unit_workdir.mkdir()
     (repo_workdir / ".reasona").mkdir(parents=True)
-    (repo_workdir / ".reasona" / "reasona.yaml").write_text(configured)
+    (repo_workdir / ".reasona" / "reasona.yml").write_text(configured)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     seen = []
 

@@ -2,14 +2,14 @@
 (`~/.legacy/legacy.yaml` -> `<workdir>/.legacy/legacy.yaml`) but
 scoped to exactly two layers, as decided for this project:
 
-    ~/.reasona/reasona.yaml           -- global (user-wide defaults)
-    <workdir>/.reasona/reasona.yaml   -- project/local (overrides global)
+    ~/.reasona/reasona.yml           -- global (user-wide defaults)
+    <workdir>/.reasona/reasona.yml   -- project/local (overrides global)
 
-The filename is `reasona.yaml`, not a generic `config.yaml` -- `.reasona/`
+The filename is `reasona.yml`, not a generic `config.yaml` -- `.reasona/`
 is the shared namespace this whole product family lives under, and this
 one FILE is shared too: `reasona make-plan` (the former `reasona-plan`,
 merged into this package -- `reasona/plan/`) reads/writes the same
-`reasona.yaml`, under its own top-level key (`plan-models:`) next to this
+`reasona.yml`, under its own top-level key (`plan-models:`) next to this
 module's `dev-models:`. Namespacing by KEY, not by a separate file per
 product, is deliberate -- see `model_for()`.
 
@@ -87,7 +87,7 @@ import yaml
 
 from reasona import model_spec
 
-GLOBAL_CONFIG_PATH = Path.home() / ".reasona" / "reasona.yaml"
+GLOBAL_CONFIG_PATH = Path.home() / ".reasona" / "reasona.yml"
 
 
 def _load_yaml(path: Path) -> dict:
@@ -114,12 +114,12 @@ def load_global() -> dict:
 
 
 def load_project(workdir: str | Path) -> dict:
-    """`<workdir>/.reasona/reasona.yaml` -- same `workdir` that
+    """`<workdir>/.reasona/reasona.yml` -- same `workdir` that
     `reasona.plan_compile.compile_to_legacy_plan()` anchors the audit
     trail to (docs/ARCHITECTURE.md §0.1), never reasona's own install
     location.
     """
-    return _load_yaml(Path(workdir) / ".reasona" / "reasona.yaml")
+    return _load_yaml(Path(workdir) / ".reasona" / "reasona.yml")
 
 
 def model_for(role: str, cfg: dict, *, models_key: str = "dev-models") -> str | None:
@@ -285,9 +285,9 @@ def resolve_ci_checks(project_cfg: dict, global_cfg: dict, *, env: dict | None =
     for raw, source in (
         (env.get("REASONA_DEV_CI_CHECKS") or None, "REASONA_DEV_CI_CHECKS"),
         ((project_cfg.get("ci") or {}).get("checks") if isinstance(project_cfg.get("ci"), dict) else None,
-         "project .reasona/reasona.yaml"),
+         "project .reasona/reasona.yml"),
         ((global_cfg.get("ci") or {}).get("checks") if isinstance(global_cfg.get("ci"), dict) else None,
-         "global reasona.yaml"),
+         "global reasona.yml"),
     ):
         value = _ci_checks_value(raw, source)
         if value is not None:
@@ -360,7 +360,7 @@ def resolve_pre_pr_ci(project_cfg: dict, global_cfg: dict) -> tuple[str | None, 
 # a 3-attempt retry loop in `plan.orchestrate`. One number for two of those
 # is a number that fits neither.
 #
-# So each command gets its own `reasona.yaml` section, its own env-var
+# So each command gets its own `reasona.yml` section, its own env-var
 # prefix and its own default set, and the three line up exactly:
 #
 #     run_plan:  { review_cycles: 8 }   REASONA_RUN_PLAN_REVIEW_CYCLES=8
@@ -376,9 +376,9 @@ def resolve_pre_pr_ci(project_cfg: dict, global_cfg: dict) -> tuple[str | None, 
 #: and `merge_readiness_wait_s` (the pre-merge check, `final_phase.py` and
 #: `ship_plan.py`) are both remote and both unprefixed.
 #:
-#: Written here because `reasona.yaml.example` used to state the rule as
+#: Written here because `reasona.yml.example` used to state the rule as
 #: "`gh_` is GitHub", which reads every unprefixed remote key as an oversight
-#: and invites a rename that would break every existing `reasona.yaml`.
+#: and invites a rename that would break every existing `reasona.yml`.
 #:
 #: `run-plan`: plan compile -> per-unit dev/review/recheck cycles -> final
 #: phase -> gh-pr -> gh-review -> squash-merge.
@@ -413,7 +413,7 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     "ship_cycles": 6,
     # cycle-0's own CI gate, which runs before review exists to catch
     # anything. Was `orchestrate.CYCLE0_CI_FIX_ROUNDS`, a module constant no
-    # `reasona.yaml` could reach and no `FixBudget` counted -- so a unit
+    # `reasona.yml` could reach and no `FixBudget` counted -- so a unit
     # blocked here left every other cap on this list at 0% used, and an
     # operator who had deliberately widened all of them could not widen the
     # one that actually bound (project-e plan 55 §PR 7, issue #21).
@@ -598,7 +598,7 @@ SHIP_PLAN_DEFAULTS: dict[str, int] = {
 
 
 #: Run OPTIONS -- the per-command values that are not caps: where to run,
-#: what to run against, how much to run at once. Same `reasona.yaml`
+#: what to run against, how much to run at once. Same `reasona.yml`
 #: sections and env prefixes as the caps above, so an operator sets
 #: everything about one command in one place.
 #:
@@ -675,13 +675,13 @@ LIVE_OPTIONS: frozenset[str] = frozenset({"gh_unresolved", "job"})
 
 @dataclass(frozen=True)
 class LimitScope:
-    """One command's caps: which `reasona.yaml` section holds them, which
+    """One command's caps: which `reasona.yml` section holds them, which
     env-var prefix overrides them, and what each defaults to. The three
     constants below are the only instances -- a `LimitScope` is an identity,
     not a configuration."""
 
     command: str  # the subcommand's own name, for error messages
-    section: str  # the `reasona.yaml` top-level key
+    section: str  # the `reasona.yml` top-level key
     env_prefix: str
     defaults: dict[str, int]  # caps: re-read at every judgment
     options: dict[str, object]  # run options: resolved a single time at startup, except `LIVE_OPTIONS`
@@ -872,7 +872,7 @@ def resolve_limit(
 ) -> int:
     """One cap, through the whole chain:
 
-        flag > env var > project reasona.yaml > global reasona.yaml > default
+        flag > env var > project reasona.yml > global reasona.yml > default
 
     the same five layers `model_config.resolve()` applies to every role
     model. Each layer is skipped when it does not set the key; an
@@ -880,7 +880,7 @@ def resolve_limit(
 
     The two file layers are re-read by every caller at the judgment the cap
     bounds -- `load_project()`/`load_global()` are uncached -- so editing
-    `reasona.yaml` changes the very next decision of a run already in
+    `reasona.yml` changes the very next decision of a run already in
     flight, not just the next launch. `flag` and `env` cannot participate in
     that: both are fixed the moment the process starts. That is what they
     are FOR here -- pinning one run against a file other runs are tracking.
@@ -901,7 +901,7 @@ def resolve_limit(
     if from_env is not None:
         return from_env
 
-    for cfg, source in ((project_cfg or {}, "project reasona.yaml"), (global_cfg or {}, "global reasona.yaml")):
+    for cfg, source in ((project_cfg or {}, "project reasona.yml"), (global_cfg or {}, "global reasona.yml")):
         found = limit_from_cfg(scope, name, cfg, source=source)
         if found is not None:
             return found
@@ -952,9 +952,9 @@ def resolve_option(
 ):
     """One run OPTION, through the same five layers a cap uses:
 
-        flag > env var > project reasona.yaml > global reasona.yaml > default
+        flag > env var > project reasona.yml > global reasona.yml > default
 
-    Options share their command's `reasona.yaml` section and env prefix, so
+    Options share their command's `reasona.yml` section and env prefix, so
     `run_plan: base` is `REASONA_RUN_PLAN_BASE`, next to `run_plan:
     review_cycles` and `REASONA_RUN_PLAN_REVIEW_CYCLES`.
 
@@ -981,7 +981,7 @@ def resolve_option(
     if isinstance(raw, str) and raw.strip():
         return _coerce_option(raw, where=f"${scope.env_var(name)}", key=name, default=default)
 
-    for cfg, source in ((project_cfg or {}, "project reasona.yaml"), (global_cfg or {}, "global reasona.yaml")):
+    for cfg, source in ((project_cfg or {}, "project reasona.yml"), (global_cfg or {}, "global reasona.yml")):
         section = cfg.get(scope.section)
         if isinstance(section, dict) and name in section:
             return _coerce_option(

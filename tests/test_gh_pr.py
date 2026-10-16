@@ -2184,14 +2184,14 @@ def test_run_gh_pr_leaves_body_lines_none_without_a_summary(tmp_path, monkeypatc
 
 def test_run_gh_pr_reads_ci_full_from_repo_workdir_not_the_worktree(tmp_path, monkeypatch):
     """`ci: full:` is a repo-wide operator setting -- `.reasona/
-    reasona.yaml` inside this unit's own worktree (`workdir` here) is only
+    reasona.yml` inside this unit's own worktree (`workdir` here) is only
     a synced COPY of the top-level repo's (`worktree._sync_reasona_
     config()`), not the source of truth. `repo_workdir`, when given, must
     be what actually gets read."""
     _stub_shell(monkeypatch)
     repo = tmp_path / "top-level-repo"
     (repo / ".reasona").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    (repo / ".reasona" / "reasona.yml").write_text("ci:\n  full: whatever\n")
     monkeypatch.setattr(gh_pr.ci_gate, "run_full", lambda workdir, command, **kw: ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "build failed"))
 
     result = gh_pr.run_gh_pr(workdir=tmp_path, repo_workdir=repo, stage_name="pr-1", unit=UNIT, plan_name=None)
@@ -2203,7 +2203,7 @@ def _full_ci_result(tmp_path, monkeypatch, checks: str):
     _stub_shell(monkeypatch)
     repo = tmp_path / "top-level-repo"
     (repo / ".reasona").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text(f"ci:\n  full: whatever\n  checks: {checks}\n")
+    (repo / ".reasona" / "reasona.yml").write_text(f"ci:\n  full: whatever\n  checks: {checks}\n")
     monkeypatch.setattr(
         gh_pr.ci_gate, "run_full",
         # `run_full()` runs nothing, and passes, for an unset command.
@@ -2232,7 +2232,7 @@ def _pre_pr_runs(tmp_path, monkeypatch, ci_yaml: str, outcome=ci_gate.CiOutcome.
     result, and each `(command, timeout)` handed to the gate."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(ci_yaml)
+    (tmp_path / ".reasona" / "reasona.yml").write_text(ci_yaml)
     runs: list[tuple] = []
 
     def _run_full(workdir, command, *, timeout):
@@ -2294,7 +2294,7 @@ def test_the_full_ci_failure_that_refuses_a_pr_is_kept_whole(tmp_path, monkeypat
 
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  full: whatever\n")
     monkeypatch.setattr(
         gh_pr.ci_gate, "run_full",
         lambda workdir, command, **kw: ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "failed", output="build failed in full"),
@@ -2311,7 +2311,7 @@ def test_run_gh_pr_refuses_to_create_a_pr_when_full_ci_fails(tmp_path, monkeypat
     never opening a PR whose accumulated commits do not build/test clean."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  full: whatever\n")
     monkeypatch.setattr(gh_pr.ci_gate, "run_full", lambda workdir, command, **kw: ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "build failed"))
 
     create_pr_calls = []
@@ -2370,7 +2370,7 @@ def test_a_failing_full_ci_gets_a_budgeted_fix_round_before_it_blocks(tmp_path, 
     spends from the same `FixBudget` the sync gate already does."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  full: whatever\n")
 
     runs = {"n": 0}
 
@@ -2430,7 +2430,7 @@ def _base_check(tmp_path, monkeypatch, *, base_run):
     and the base runs asked for."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  full: whatever\n")
     red = ci_gate.CiRun(
         ci_gate.CiOutcome.FAIL, "", output="error: 4 vulnerabilities found!\nmake: *** [Makefile:346: audit] Error 1\n",
     )
@@ -2497,7 +2497,7 @@ def test_a_full_ci_failure_the_base_does_not_share_is_fixed_as_before(tmp_path, 
 def test_a_passing_full_ci_runs_nothing_on_the_base(tmp_path, monkeypatch):
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  full: whatever\n")
     asked = []
     monkeypatch.setattr(gh_pr.ci_gate, "run_full", lambda workdir, command, **kw: ci_gate.CiRun(ci_gate.CiOutcome.PASS, "ok"))
     monkeypatch.setattr(gh_pr.base_ci, "run_on_base", lambda workdir, **kw: asked.append(kw))
@@ -2517,7 +2517,7 @@ def _ship_rows(tmp_path, monkeypatch, *, first_run_passes):
     its full CI failing once (or never)."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  full: whatever\n")
     runs = {"n": 0}
 
     def _gate(workdir, command, **kw):
@@ -2568,7 +2568,7 @@ def test_a_full_ci_that_never_goes_green_still_blocks_once_the_budget_is_gone(tm
     that is `is_repeat_failure()`'s own case above."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+    (tmp_path / ".reasona" / "reasona.yml").write_text(
         "ci:\n  full: whatever\n"
         "run_plan:\n  ship_cycles: 2\n"
     )
@@ -2612,7 +2612,7 @@ def test_a_full_ci_failure_that_never_changes_stops_before_the_budget_is_gone(tm
     no dev edit changes."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+    (tmp_path / ".reasona" / "reasona.yml").write_text(
         "ci:\n  full: whatever\n"
         "run_plan:\n  ship_cycles: 6\n"
     )
@@ -2648,7 +2648,7 @@ def test_a_full_ci_failure_with_no_budget_left_blocks_without_dispatching(tmp_pa
     the gate blocks, and nothing is dispatched it cannot pay for."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+    (tmp_path / ".reasona" / "reasona.yml").write_text(
         "ci:\n  full: whatever\n"
         "run_plan:\n  ship_cycles: 1\n"
     )
@@ -2684,7 +2684,7 @@ def test_a_full_ci_failure_with_no_budget_object_blocks_as_before(tmp_path, monk
     block. The fix loop is opt-in with the budget that pays for it."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  full: whatever\n")
     runs = {"n": 0}
 
     def _always_red(workdir, command, **kw):
@@ -2707,7 +2707,7 @@ def test_run_gh_pr_uses_ci_doc_instead_of_ci_full_when_the_live_diff_is_markdown
     `ci_gate.run_full`) since `tmp_path` is not a real git repo."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n  doc: markdownlint\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  full: whatever\n  doc: markdownlint\n")
     monkeypatch.setattr(gh_pr.ci_gate, "classify_change", lambda workdir, base: "doc")
     seen_kinds = []
 
@@ -2729,7 +2729,7 @@ def test_run_gh_pr_ci_doc_unconfigured_does_not_fall_back_to_ci_full(tmp_path, m
     to build source a markdown-only diff does not have)."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  full: whatever\n")
     monkeypatch.setattr(gh_pr.ci_gate, "classify_change", lambda workdir, base: "doc")
     run_full_calls = []
     monkeypatch.setattr(
@@ -2751,7 +2751,7 @@ def test_run_gh_pr_skips_the_gate_entirely_when_the_live_diff_is_neither_source_
     doc, and this change is neither."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n  doc: markdownlint\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  full: whatever\n  doc: markdownlint\n")
     monkeypatch.setattr(gh_pr.ci_gate, "classify_change", lambda workdir, base: "neither")
     run_full_calls = []
     monkeypatch.setattr(

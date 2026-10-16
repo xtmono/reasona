@@ -47,7 +47,7 @@ from reasona.plan_compile import covers, is_source
 # These five, and every other `MAX_*`/`*_WINDOW`/`*_TIMEOUT` constant below,
 # are now just this module's DEFAULT reading of `config_file.DEFAULT_LIMITS`
 # -- an operator overrides any of them per-project or globally via
-# `dev-limits:` in `reasona.yaml` (`config_file.resolve_dev_limit()`), and a
+# `dev-limits:` in `reasona.yml` (`config_file.resolve_dev_limit()`), and a
 # caller that resolves fresh at every judgment (rather than once, cached)
 # can have that edit take effect mid-run. The module-level names below stay
 # as the hardcoded fallback and as every function's own default argument,
@@ -832,7 +832,7 @@ def evaluate(
     `limits`, when given, overrides this module's own hardcoded defaults
     for any keys it carries (`config_file.DEFAULT_LIMITS`'s keys) --
     resolve it fresh (`config_file.resolve_dev_limits()`) at every call so
-    a `reasona.yaml` edit changes the very next decision rather than only
+    a `reasona.yml` edit changes the very next decision rather than only
     the next process launch. `convergence_window` stays `evaluate()`'s own
     explicit parameter (unaffected -- a caller that passes a concrete int,
     e.g. `final_phase.py`'s `FINAL_CONVERGENCE_WINDOW`, keeps meaning

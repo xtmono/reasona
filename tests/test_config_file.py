@@ -40,7 +40,7 @@ def test_model_for_handles_missing_or_malformed_config():
 def test_load_project_reads_dot_reasona_reasona_yaml(tmp_path):
     repo = tmp_path / "target-repo"
     (repo / ".reasona").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text("dev-models:\n  dev: opus\n")
+    (repo / ".reasona" / "reasona.yml").write_text("dev-models:\n  dev: opus\n")
 
     cfg = config_file.load_project(repo)
     assert cfg == {"dev-models": {"dev": "opus"}}
@@ -53,7 +53,7 @@ def test_load_project_missing_file_returns_empty_dict(tmp_path):
 def test_load_project_a_corrupt_yaml_file_loads_as_empty_dict(tmp_path):
     d = tmp_path / ".reasona"
     d.mkdir()
-    (d / "reasona.yaml").write_text("plan-models: [unterminated\n", encoding="utf-8")
+    (d / "reasona.yml").write_text("plan-models: [unterminated\n", encoding="utf-8")
     assert config_file.load_project(tmp_path) == {}
 
 
@@ -340,7 +340,7 @@ def test_a_retired_section_is_reported_rather_than_ignored(tmp_path):
     """Silence here reverts every cap in the file to its default and the run
     that does it reports success."""
     (tmp_path / ".reasona").mkdir(parents=True)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("dev-limits:\n  review_cycles: 12\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("dev-limits:\n  review_cycles: 12\n")
     with pytest.raises(config_file.LimitError) as e:
         config_file.load_project(tmp_path)
     assert "dev-limits" in str(e.value)
@@ -349,7 +349,7 @@ def test_a_retired_section_is_reported_rather_than_ignored(tmp_path):
 
 def test_every_scopes_keys_are_actually_read_by_that_command():
     """A key nothing resolves is a line an operator can put in
-    `reasona.yaml` that does nothing at all -- which is what
+    `reasona.yml` that does nothing at all -- which is what
     `acceptance_timeout_s` and `gh_timeout_s` were before they were wired
     up. Guarded here rather than by reading the source: each scope's
     defaults must at least be non-empty and disjoint from the others'
@@ -530,7 +530,7 @@ def test_both_pipelines_that_watch_github_carry_the_ci_rerun_cap():
 
 def test_the_rerun_cap_is_a_cap_so_raising_it_reaches_a_running_watch():
     """A cap is re-resolved at every judgment. An operator watching a run
-    stall on a flaky action can raise this in `reasona.yaml` and have the
+    stall on a flaky action can raise this in `reasona.yml` and have the
     very next poll see it."""
     cfg = {"run_plan": {"gh_rerun_attempts": 5}}
     assert config_file.resolve_limit(
@@ -618,7 +618,7 @@ def test_a_config_still_carrying_a_retired_key_is_reported_not_ignored(tmp_path)
     for a whole section."""
     cfg = tmp_path / ".reasona"
     cfg.mkdir()
-    (cfg / "reasona.yaml").write_text("run_plan:\n  ci_rerun_attempts: 5\n")
+    (cfg / "reasona.yml").write_text("run_plan:\n  ci_rerun_attempts: 5\n")
     with pytest.raises(config_file.ConfigError) as e:
         config_file.load_project(tmp_path)
     msg = str(e.value)
@@ -628,7 +628,7 @@ def test_a_config_still_carrying_a_retired_key_is_reported_not_ignored(tmp_path)
 def test_the_retired_key_report_names_every_one_it_found(tmp_path):
     cfg = tmp_path / ".reasona"
     cfg.mkdir()
-    (cfg / "reasona.yaml").write_text(
+    (cfg / "reasona.yml").write_text(
         "run_plan:\n  ci_unresolved: skip\nship_plan:\n  ci_rerun_interval_s: 60\n")
     with pytest.raises(config_file.ConfigError) as e:
         config_file.load_project(tmp_path)
@@ -695,25 +695,25 @@ def test_a_startup_only_option_is_not_listed_as_live():
 
 
 def test_every_tunable_key_is_spelled_out_in_the_example():
-    """`reasona.yaml.example` states that every value is written out so the
+    """`reasona.yml.example` states that every value is written out so the
     tunable surface is visible in one place. Nothing enforced that, so a
     key added to a defaults or options dict could reach a release without
     appearing in the file an operator reads to find it.
 
     Caps AND options. Every option resolves through the same five layers a
-    cap does, so one absent from this file is tunable from `reasona.yaml`
+    cap does, so one absent from this file is tunable from `reasona.yml`
     and discoverable only by reading `config_file.py` -- `ship_plan.base`
     was exactly that, settable and unlisted.
     """
     import yaml
 
     example = yaml.safe_load(
-        (Path(__file__).resolve().parents[1] / "reasona.yaml.example").read_text(encoding="utf-8")
+        (Path(__file__).resolve().parents[1] / "reasona.yml.example").read_text(encoding="utf-8")
     )
     for scope in (config_file.RUN_PLAN, config_file.MAKE_PLAN, config_file.SHIP_PLAN):
         section = example.get(scope.section) or {}
         missing = sorted((set(scope.defaults) | set(scope.options)) - set(section))
-        assert not missing, f"{scope.section}: {missing} not spelled out in reasona.yaml.example"
+        assert not missing, f"{scope.section}: {missing} not spelled out in reasona.yml.example"
 
 
 def test_the_example_states_each_shipped_default_value():
@@ -724,7 +724,7 @@ def test_the_example_states_each_shipped_default_value():
     import yaml
 
     example = yaml.safe_load(
-        (Path(__file__).resolve().parents[1] / "reasona.yaml.example").read_text(encoding="utf-8")
+        (Path(__file__).resolve().parents[1] / "reasona.yml.example").read_text(encoding="utf-8")
     )
     for scope in (config_file.RUN_PLAN, config_file.MAKE_PLAN, config_file.SHIP_PLAN):
         section = example.get(scope.section) or {}
@@ -744,7 +744,7 @@ def test_the_example_states_each_shipped_default_model():
     from reasona.plan import model_config as plan_model_config
 
     example = yaml.safe_load(
-        (Path(__file__).resolve().parents[1] / "reasona.yaml.example").read_text(encoding="utf-8")
+        (Path(__file__).resolve().parents[1] / "reasona.yml.example").read_text(encoding="utf-8")
     )
     dev = model_config.resolve_all(load_config_files=False, env={})
     plan = plan_model_config.resolve_all(load_config_files=False, env={})
@@ -831,7 +831,7 @@ def test_ci_checks_pr_with_no_check_to_run_before_the_pr_warns_at_startup(tmp_pa
     from reasona import cli
 
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  doc: x\n  checks: pr\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  doc: x\n  checks: pr\n")
     cli._warn_ci_checks(tmp_path)
     assert "no local check runs before" in capsys.readouterr().err
 
@@ -841,7 +841,7 @@ def test_ci_checks_pr_with_only_ci_fast_does_not_warn(tmp_path, capsys):
     from reasona import cli
 
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: x\n  checks: pr\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  fast: x\n  checks: pr\n")
     cli._warn_ci_checks(tmp_path)
     assert capsys.readouterr().err == ""
 
@@ -850,6 +850,6 @@ def test_ci_checks_pr_with_ci_full_does_not_warn(tmp_path, capsys):
     from reasona import cli
 
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: make ci\n  checks: pr\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  full: make ci\n  checks: pr\n")
     cli._warn_ci_checks(tmp_path)
     assert capsys.readouterr().err == ""

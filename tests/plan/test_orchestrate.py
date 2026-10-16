@@ -1628,11 +1628,11 @@ def test_dispatch_role_reads_dev_dispatch_timeout_from_reasona_yaml(tmp_path, mo
     this project's own `reasona.agent.dispatch.role_dispatch_timeout()`
     closed with a `limits` parameter -- `dispatch_role()` resolves
     `make_plan: dev_dispatch_timeout_s`/`review_dispatch_timeout_s` fresh
-    from `paths.workdir`'s `reasona.yaml` and passes the result through."""
+    from `paths.workdir`'s `reasona.yml` and passes the result through."""
     from reasona.agent import dispatch as agent_dispatch
 
     (tmp_path / ".reasona").mkdir(parents=True)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+    (tmp_path / ".reasona" / "reasona.yml").write_text(
         "make_plan:\n  dev_dispatch_timeout_s: 9000\n"
     )
     plan = tmp_path / "plan.md"
@@ -2134,7 +2134,7 @@ def test_make_plan_hands_its_exhausted_retry_limits_to_the_dispatch(tmp_path, mo
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
     (tmp_path / ".reasona").mkdir(exist_ok=True)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(configured)
+    (tmp_path / ".reasona" / "reasona.yml").write_text(configured)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     paths = orchestrate.paths_for(str(plan), tmp_path)
     orchestrate.setup(paths)
@@ -4473,11 +4473,11 @@ def test_worktree_creation_failure_fallback_guard_never_resets_the_operator_chec
 
 
 def _write_limits(root, **limits):
-    """`<root>/.reasona/reasona.yaml` with a `make_plan:` block -- the file
+    """`<root>/.reasona/reasona.yml` with a `make_plan:` block -- the file
     `_limit()` re-reads at every judgment."""
     (root / ".reasona").mkdir(parents=True, exist_ok=True)
     body = "make_plan:\n" + "".join(f"  {k}: {v}\n" for k, v in limits.items())
-    (root / ".reasona" / "reasona.yaml").write_text(body, encoding="utf-8")
+    (root / ".reasona" / "reasona.yml").write_text(body, encoding="utf-8")
 
 
 def test_cycles_from_reasona_yaml_caps_the_loop(tmp_path, monkeypatch):
@@ -4530,7 +4530,7 @@ def test_raising_cycles_mid_run_keeps_the_loop_going(tmp_path, monkeypatch):
 def test_an_explicit_max_cycles_pins_the_run_against_the_config(tmp_path, monkeypatch):
     """The flag still wins where it is given -- and keeps winning for the
     whole run, so an operator who pinned a cap is not overridden by a
-    `reasona.yaml` edit they did not make."""
+    `reasona.yml` edit they did not make."""
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
@@ -4944,7 +4944,7 @@ def test_make_plan_hands_its_exhausted_retry_limits_to_the_warmup(tmp_path, monk
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
     (tmp_path / ".reasona").mkdir(exist_ok=True)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("make_plan:\n  exhausted_retries: 3\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("make_plan:\n  exhausted_retries: 3\n")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     paths = orchestrate.paths_for(str(plan), tmp_path)
     orchestrate.setup(paths)
@@ -5067,7 +5067,7 @@ def test_run_dispatches_the_prompts_of_the_profile_reasona_yaml_names(tmp_path, 
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
     _house_profile(tmp_path, prompt_profile.ROLES)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("plan-profile: house-plan\n", encoding="utf-8")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("plan-profile: house-plan\n", encoding="utf-8")
     prompts = _capture_prompts(monkeypatch)
 
     result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
@@ -5100,7 +5100,7 @@ def test_the_profile_flag_beats_the_env_var_and_reasona_yaml(tmp_path, monkeypat
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
     _house_profile(tmp_path, prompt_profile.ROLES)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("plan-profile: from-yaml\n", encoding="utf-8")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("plan-profile: from-yaml\n", encoding="utf-8")
     monkeypatch.setenv("REASONA_PLAN_PROFILE", "from-env")
     prompts = _capture_prompts(monkeypatch)
 

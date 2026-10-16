@@ -241,7 +241,7 @@ def sync_main(workdir: Path, *, base: str = "origin/main") -> tuple[bool, str]:
     failed, no conflict markers to point to) is not something dev editing
     files can fix, so that case still aborts and returns a plain failure.
 
-    Used to also discard a synced `.reasona/reasona.yaml` copy here first
+    Used to also discard a synced `.reasona/reasona.yml` copy here first
     (`worktree.discard_synced_config()`, a GitHub issue) -- that copy no
     longer exists at all (`worktree.py` no longer writes one into a unit
     worktree; every config/prompt read this project makes already resolves
@@ -396,7 +396,7 @@ def run_sync_cycle(
     `repo_workdir`, when given, is the top-level target repo -- used only
     for the post-fix `ci: fast:` command lookup below, same reasoning as
     `run_pr_cycle()`'s own `workdir` vs `repo_workdir` split: `workdir`
-    here is this unit's own worktree, and `.reasona/reasona.yaml` inside
+    here is this unit's own worktree, and `.reasona/reasona.yml` inside
     it is only a synced COPY of the top-level repo's, not the source of
     truth. Defaults to `workdir` when not given.
 
@@ -3630,7 +3630,7 @@ def run_final_phase(
         # Re-resolved every round -- `final_phase_rounds` itself is read
         # fresh here too (a `for round_ in range(...)` cannot do that, the
         # range is fixed once at loop entry), so raising the round cap in
-        # `reasona.yaml` mid-phase takes effect on the very next round.
+        # `reasona.yml` mid-phase takes effect on the very next round.
         final_phase_rounds = config_file.resolve_limit(
             config_file.RUN_PLAN, "final_phase_rounds", project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
         )

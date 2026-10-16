@@ -74,7 +74,7 @@ FINAL_AUDIT_ROLE = "final_audit"
 # `["review_dispatch_timeout_s"]` -- these two module constants are only
 # the fallback `role_dispatch_timeout()` uses when no caller-resolved
 # `limits` dict is given (every test, and any caller that genuinely has no
-# project to read `reasona.yaml` from). Production callers resolve
+# project to read `reasona.yml` from). Production callers resolve
 # `config_file.resolve_dev_limits()` fresh and pass it through instead, so
 # a large PR whose dev role needs longer than the stock hour does not have
 # to edit installed source (target-repo plan 52 PR 1).
@@ -100,7 +100,7 @@ def role_dispatch_timeout(role: str, limits: dict | None = None) -> int:
     convention as `cycle_gate.FixBudget.can_spend()`), overrides the two
     module-constant fallbacks below with `dev_dispatch_timeout_s`/
     `review_dispatch_timeout_s` for exactly the keys it carries. Omitted
-    (every test, and a caller with no project to resolve `reasona.yaml`
+    (every test, and a caller with no project to resolve `reasona.yml`
     from), the module constants apply unchanged."""
     limits = limits or {}
     if role in DEV_SHAPED_ROLES:

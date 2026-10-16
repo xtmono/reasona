@@ -76,7 +76,7 @@ def _add_limit_flags(parser: argparse.ArgumentParser, scope) -> None:
             f"--{name.replace('_', '-')}", dest=f"limit_{name}", type=int, default=None, metavar="N",
             help=(
                 f"Pin {scope.section}.{name} for this run (default {default}). "
-                f"Omitted, it tracks {scope.env_var(name)} then .reasona/reasona.yaml, "
+                f"Omitted, it tracks {scope.env_var(name)} then .reasona/reasona.yml, "
                 f"re-read at every decision."
             ),
         )
@@ -129,7 +129,7 @@ def _add_option_flags(parser: argparse.ArgumentParser, scope) -> None:
             help=(
                 f"{_OPTION_HELP.get(name, '')} "
                 f"Default {default!r}; omitted, it reads {scope.env_var(name)} then "
-                f"`{scope.section}: {name}:` in .reasona/reasona.yaml."
+                f"`{scope.section}: {name}:` in .reasona/reasona.yml."
             ).strip(),
         )
         if isinstance(default, bool):
@@ -183,7 +183,7 @@ def _add_ci_flags(parser: argparse.ArgumentParser) -> None:
             f"--ci-{kind}", dest=f"ci_{kind}", default=None, metavar="COMMAND",
             help=(
                 f"Shell command for the `{kind}` CI gate, for this run. Omitted, it reads "
-                f"REASONA_DEV_CI_{kind.upper()} then `ci: {kind}:` in .reasona/reasona.yaml; "
+                f"REASONA_DEV_CI_{kind.upper()} then `ci: {kind}:` in .reasona/reasona.yml; "
                 "unset anywhere, the gate does not run."
             ),
         )
@@ -194,7 +194,7 @@ def _add_ci_flags(parser: argparse.ArgumentParser) -> None:
             "from the PR on (the full check, a final-round sync, final-audit and ship "
             "fixes); `gh` none, leaving the PR's GitHub CI as the only check. GitHub CI "
             "and the merge wait run under every value. Omitted, it reads "
-            "REASONA_DEV_CI_CHECKS then `ci: checks:` in .reasona/reasona.yaml; "
+            "REASONA_DEV_CI_CHECKS then `ci: checks:` in .reasona/reasona.yml; "
             "unset anywhere, `all`."
         ),
     )
@@ -206,7 +206,7 @@ def _add_profile_map_flag(parser: argparse.ArgumentParser) -> None:
         help=(
             "Map a path glob to a prompt profile, for this run. Repeatable. "
             "Omitted, it reads REASONA_DEV_PROFILE_MAP (comma-separated) then "
-            "`dev-profile-map:` in .reasona/reasona.yaml. Whole-block: the first "
+            "`dev-profile-map:` in .reasona/reasona.yml. Whole-block: the first "
             "layer that has any entry supplies all of them."
         ),
     )
@@ -301,7 +301,7 @@ def _add_plan_profile_flag(parser: argparse.ArgumentParser) -> None:
             "Prompt profile the roles are dispatched under: a directory "
             "under .reasona/prompts/ or ~/.reasona/prompts/. Highest "
             "priority -- overrides REASONA_PLAN_PROFILE and `plan-profile:` "
-            "in .reasona/reasona.yaml (default: default-plan)."
+            "in .reasona/reasona.yml (default: default-plan)."
         ),
     )
 
@@ -988,8 +988,8 @@ def _cmd_ship_plan(args: argparse.Namespace) -> int:
 #: Shown verbatim on `reasona --help` -- every role-model env var this
 #: project reads, in one place, since each subcommand's own `--help` only
 #: names the ones relevant to it. Priority for all of them is the same
-#: chain: flag > env var > project `.reasona/reasona.yaml` > global
-#: `~/.reasona/reasona.yaml` > hardcoded default (`README.md`'s own
+#: chain: flag > env var > project `.reasona/reasona.yml` > global
+#: `~/.reasona/reasona.yml` > hardcoded default (`README.md`'s own
 #: "Model spec grammar" section explains the `agent[:model[:effort]]`
 #: shape every one of these values, the flags, and the config file entries
 #: share).
@@ -1021,9 +1021,9 @@ Environment variables (caps and timeouts, by command):
   REASONA_MAKE_PLAN_<KEY>           e.g. REASONA_MAKE_PLAN_CYCLES
   REASONA_SHIP_PLAN_<KEY>           e.g. REASONA_SHIP_PLAN_GH_REVIEW_MAX_WAIT_S
 
-<KEY> is one of that command's own reasona.yaml keys, uppercased -- the two
+<KEY> is one of that command's own reasona.yml keys, uppercased -- the two
 spellings always correspond. `run_plan:`/`make_plan:`/`ship_plan:` in
-reasona.yaml hold the same keys; see README.md's "Caps and timeouts" for
+reasona.yml hold the same keys; see README.md's "Caps and timeouts" for
 the full list.
 
 Every one of those keys also has a flag on its own subcommand, spelled
@@ -1033,7 +1033,7 @@ second spelling: make_plan.cycles is `--max-cycles`, and
 gh_review_max_wait_s is `--gh-review-max-wait`.
 
 Priority, for every setting above: --flag > env var >
-project .reasona/reasona.yaml > global ~/.reasona/reasona.yaml > default.
+project .reasona/reasona.yml > global ~/.reasona/reasona.yml > default.
 The two file layers are re-read live, at every cycle/poll/dispatch; a flag
 or env var is fixed for the life of the process and so pins that one run.
 """
@@ -1108,7 +1108,7 @@ def build_parser() -> argparse.ArgumentParser:
             "time for GitHub's own workflows to finish, not a dev-fix "
             "attempt count -- see cycle_gate.GH_REVIEW_MAX_CYCLE for that "
             "bound. Omitted, every poll reads run_plan.gh_review_max_wait_s "
-            f"from .reasona/reasona.yaml ({RUN_PLAN_DEFAULTS['gh_review_max_wait_s']}s by "
+            f"from .reasona/reasona.yml ({RUN_PLAN_DEFAULTS['gh_review_max_wait_s']}s by "
             "default), so raising it rescues a watch already stalled; given, "
             "this value is pinned for the whole run."
         ),
@@ -1307,7 +1307,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-cycles", dest="max_cycles", type=int, default=None, metavar="N",
         help=(
             "Cap on the dev<->review convergence loop. Omitted, every cycle "
-            "reads make_plan.cycles from .reasona/reasona.yaml "
+            "reads make_plan.cycles from .reasona/reasona.yml "
             f"({MAKE_PLAN_DEFAULTS['cycles']} by default), so "
             "raising it keeps a converging run going instead of only the "
             "next one; given, this value is pinned for the whole run."

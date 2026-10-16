@@ -1039,7 +1039,7 @@ def _merge_when_ready(
 
     The budget is resolved against `repo_root` (the operator's own
     checkout), never `workdir` (the ship worktree this function's own `gh`
-    calls run in) -- a worktree carries no `.reasona/reasona.yaml`, so
+    calls run in) -- a worktree carries no `.reasona/reasona.yml`, so
     resolving there would silently return the default whatever the operator
     configured. A wait that exhausts still merges -- the wait narrows a race,
     it must never become a second gate -- and the exhaustion is named in the
@@ -1177,7 +1177,7 @@ def _dispatch_doc_fix(
     `config_root` (`repo_root`, the operator's own checkout) -- the same
     `repo_workdir`-is-config-root / `workdir`-is-dispatch-cwd split
     `gh_review.run_gh_review()` already makes, since a worktree's own
-    `.reasona/reasona.yaml` (when tracked at all) is whatever that branch
+    `.reasona/reasona.yml` (when tracked at all) is whatever that branch
     happens to carry, not a live config surface an operator edits.
 
     `group` is the caller's own `run_artifacts.build_group()` result
@@ -1504,7 +1504,7 @@ def run_ship_plan(
     restart: bool = False,
 ) -> ShipPlanResult:
     # `repo_root` -- never `workdir` from here on -- is the operator's own
-    # checkout: everything that belongs to it (the ledger, `reasona.yaml`,
+    # checkout: everything that belongs to it (the ledger, `reasona.yml`,
     # the document itself, the START-UP scope check) is bound to it
     # explicitly throughout this function, exactly once this driver's own
     # git/gh work moves into its own ship worktree below.
@@ -2171,7 +2171,7 @@ def run_ship_plan(
         # Re-resolved here rather than read off the `dev_limits` dict above:
         # that one was loaded before `run_gh_review()`, which can watch a slow
         # CI queue for the whole `gh_review_max_wait_s` budget. An operator who
-        # edits `reasona.yaml` during that watch expects the gate below to see
+        # edits `reasona.yml` during that watch expects the gate below to see
         # it, the same as every other live `dev-limits` read in this project.
         final_phase_rounds = config_file.resolve_limit(
             config_file.SHIP_PLAN, "final_phase_rounds", project_cfg=config_file.load_project(repo_root), global_cfg=config_file.load_global(),

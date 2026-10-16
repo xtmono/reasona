@@ -15,7 +15,7 @@ def test_run_plan_flags_default_dashboard_on(tmp_path):
     assert args.no_dashboard is False
     # The host/port flags default to None, not to their values: an unpassed
     # flag has to be distinguishable from one passed at the default, or the
-    # env-var and reasona.yaml layers below could never be reached. The
+    # env-var and reasona.yml layers below could never be reached. The
     # values themselves live in the scope.
     assert args.opt_dashboard_host is None
     assert args.opt_dashboard_port is None
@@ -29,7 +29,7 @@ def test_make_plan_flags_default_dashboard_on(tmp_path):
     assert args.no_dashboard is False
     # The host/port flags default to None, not to their values: an unpassed
     # flag has to be distinguishable from one passed at the default, or the
-    # env-var and reasona.yaml layers below could never be reached. The
+    # env-var and reasona.yml layers below could never be reached. The
     # values themselves live in the scope.
     assert args.opt_dashboard_host is None
     assert args.opt_dashboard_port is None

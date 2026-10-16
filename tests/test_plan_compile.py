@@ -141,7 +141,7 @@ def test_validate_profiles_can_be_disabled_deliberately(tmp_path):
 def test_profile_cfg_workdir_is_consulted_instead_of_workdir_when_given(tmp_path):
     """The bug this closes: `orchestrate.dispatch_unit_cycle0()` used to
     validate a unit's profile against its OWN worktree's `.reasona/
-    reasona.yaml` -- a synced COPY (`worktree._sync_reasona_config()`),
+    reasona.yml` -- a synced COPY (`worktree._sync_reasona_config()`),
     not the source of truth. `profile_cfg_workdir` lets a caller point
     validation at the real top-level repo while `workdir` stays the
     worktree (still needed for where the acceptance file gets written)."""
@@ -162,7 +162,7 @@ pr_units:
     worktree.mkdir()  # no .reasona/ at all -- stands in for an un-synced worktree
     repo = tmp_path / "repo"
     (repo / ".reasona").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text(
+    (repo / ".reasona" / "reasona.yml").write_text(
         "dev-profile-map:\n"
         '  "crates/**": rust\n'
         '  "services/**/*.py": python\n'

@@ -140,7 +140,7 @@ def test_a_file_with_no_manifest_goes_back_to_the_dev(repo, source, tmp_path, mo
 
 def test_a_plan_still_failing_after_its_fix_passes_writes_nothing(repo, source, tmp_path, monkeypatch):
     (repo / ".reasona").mkdir()
-    (repo / ".reasona" / "reasona.yaml").write_text("make_plan:\n  format_fixes: 1\n", encoding="utf-8")
+    (repo / ".reasona" / "reasona.yml").write_text("make_plan:\n  format_fixes: 1\n", encoding="utf-8")
     wrong = ({"09-sample.md": _plan(1)}, _result(2, ["09-sample.md"]))
     calls = _fake(monkeypatch, [wrong, wrong])
     out = tmp_path / "out"

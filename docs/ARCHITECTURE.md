@@ -331,7 +331,7 @@ hardcoded `"opus"` default in the function signature) was added as the same kind
 `plugin.py` explicitly passes `resolve_all()["dev_escalation"].model`.
 
 **Actual rollout**: the user's real 7 dev-ralf environment variables (`DEV_RALF_*_MODEL`) were
-carried over verbatim into `~/.reasona/reasona.yaml` (the global config). In the process it was
+carried over verbatim into `~/.reasona/reasona.yml` (the global config). In the process it was
 confirmed that `bugbot`'s measured dev-ralf value is `claude:opus:high` (not reasona's existing
 hardcoded default of the kilo adapter/`deepseek-v4-pro`), and `legacy.yaml`'s
 `role_model_policy.bugbot.provider` was corrected from `kilo` to `claude` to match.
@@ -346,11 +346,11 @@ reasona's own configuration (exactly two layers as requested — not a full copy
 six):
 
 ```
-~/.reasona/reasona.yaml           global (per-user default)
-<workdir>/.reasona/reasona.yaml   project/local (overrides global)
+~/.reasona/reasona.yml           global (per-user default)
+<workdir>/.reasona/reasona.yml   project/local (overrides global)
 ```
 
-Format (the file is named `reasona.yaml`, not `config.yaml` — `.reasona/` is a namespace shared by
+Format (the file is named `reasona.yml`, not `config.yaml` — `.reasona/` is a namespace shared by
 this whole product family, and this one file is shared as well. `run-plan` reads `dev-models:`;
 `make-plan` — the former standalone `reasona-plan`, merged in, Appendix A — reads `plan-models:`
 from the same file. `config_file.model_for()` takes the key explicitly rather than hardcoding
@@ -372,13 +372,13 @@ plan-models:
 ```
 
 `plan-models:` is not optional in practice. It was absent from this repo's own committed
-`reasona.yaml` for as long as the merge had been in, and the effect was silent: `make-plan` fell
+`reasona.yml` for as long as the merge had been in, and the effect was silent: `make-plan` fell
 straight through to `reasona/plan/model_config.py`'s hardcoded `claude:opus:high` for all three
 roles — the unpinned alias §3.5.0's own pinning decision exists to avoid, on every role at once. A
 missing key here does not fail; it just quietly stops being the layer that decides.
 
 The user's 7 measured dev-ralf settings were actually placed under the `dev-models:` key in
-`~/.reasona/reasona.yaml` (see the bottom of §3.5.0) — this example is an abbreviated version of
+`~/.reasona/reasona.yml` (see the bottom of §3.5.0) — this example is an abbreviated version of
 that file.
 
 `<workdir>` is exactly the same anchor as in §0.1 — not reasona's own install location, but
@@ -394,7 +394,7 @@ asymmetry at the config layer too — they reference `compliance`'s **cfg slot**
 fully resolved value.
 
 Measured: in a temporary repository under `/tmp` unrelated to the reasona source tree,
-`bugbot: kilo-custom-model` was set via `.reasona/reasona.yaml`, and running
+`bugbot: kilo-custom-model` was set via `.reasona/reasona.yml`, and running
 `legacy review --pipeline ... --validate-only` was confirmed to produce `Pipeline OK` with
 `bugbot(kilo-custom-model)` actually reflected.
 
@@ -447,7 +447,7 @@ has no global-config concept at all:
 
 **Conclusion: there is no "real global legacy.yaml" on the former framework's side.** So reasona built
 its own "reasona-only global" — in exactly the same shape as
-`reasona.config_file`'s `reasona.yaml` two-layer cascade:
+`reasona.config_file`'s `reasona.yml` two-layer cascade:
 
 ```
 <workdir>/.legacy/legacy.yaml   the spot the former framework checks first -- left alone if it already exists; the real target of a fresh bootstrap
@@ -503,7 +503,7 @@ now read the same real file identically.
 
 **`sync_role_model_policy()`** solves a separate, ongoing problem — the `role_model_policy` value
 from §3.5 is a static file that has to be kept in sync by hand, and it really did drift once
-(bugbot changed to `claude:opus:high` in `~/.reasona/reasona.yaml` while `legacy.yaml` stayed
+(bugbot changed to `claude:opus:high` in `~/.reasona/reasona.yml` while `legacy.yaml` stayed
 at `kilo`). This function patches only the `provider:` value, textually, every time `compile-plan`
 runs (a regex substitution rather than a YAML re-serialization, so the extensive comments — e.g.
 the CREDIT-BURN explanation — are all preserved intact) — extending what
@@ -527,11 +527,11 @@ directory listing. `legacy doctor`/bare `legacy` have
 no `--seed` alternative, so as long as those commands are run directly against this repository
 (the mode used throughout this session's verification), a real file has to exist at either
 `.legacy/` or the root, and `.legacy/` — the one `find_seed_file()` checks first — was
-chosen. `.reasona/reasona.yaml`, on the other hand, is not read by the former framework at all but by
+chosen. `.reasona/reasona.yml`, on the other hand, is not read by the former framework at all but by
 `reasona.config_file`'s pure reasona-own configuration (the `dev-models:` key), so it has
 no such constraint, and it is committed as this repository's own project-local layer (so this
 repository's tests/tooling always behave the same regardless of what's in the operator's personal
-machine's `~/.reasona/reasona.yaml`).
+machine's `~/.reasona/reasona.yml`).
 
 #### 3.5.4 `legacy review --pipeline` cannot be used for review/bugbot/compliance (confirmed, `review_pipeline.py` retired)
 
@@ -568,7 +568,7 @@ and replaced with two modules:
 
 - **`reasona/prompt_profile.py`** — makes review/recheck/bugbot/compliance/final_audit prompts
   swappable per language/project. The profile name is decided through the chain
-  `flag > REASONA_DEV_PROFILE env var > the project reasona.yaml's dev-profile: > global >
+  `flag > REASONA_DEV_PROFILE env var > the project reasona.yml's dev-profile: > global >
   "rust-dev"`, and the actual `.md` files are looked up across **three layers**:
   `<workdir>/.reasona/prompts/<profile>/` → `~/.reasona/prompts/<profile>/` → a packaged
   `reasona/reference/prompts/<profile>/` (the package layer was removed in §3.7.10, then
@@ -823,7 +823,7 @@ reviewer reading a diff cannot, in principle, see an 11,288-line file growing by
 time. The reason for removal lies elsewhere.
 
 The checks differ in how well they fit as hard gates. A refactor that splits a file up improves
-`max_file_lines` while violating `max_added_lines_per_file`. But a waiver goes into `reasona.yaml`
+`max_file_lines` while violating `max_added_lines_per_file`. But a waiver goes into `reasona.yml`
 per `(check, path)` and is **permanent and repo-scoped**, whereas the exemption a refactor needs is
 **temporary and PR-scoped**. Editing the repo's settings and then reverting them for a single
 refactor is the wrong tool, and in practice waivers pile up reflexively — exactly the failure this
@@ -1095,7 +1095,7 @@ never mixed with the exact counts.
 ### 3.7.10 Aligning the prompt layer and per-unit profiles
 
 Prompts were the only thing in this project still on three layers (project → global → package).
-`config_file.py`'s `reasona.yaml`, and `legacy_config.py`'s template, are both global+project —
+`config_file.py`'s `reasona.yml`, and `legacy_config.py`'s template, are both global+project —
 two layers, nothing beneath. The package layer was removed to bring prompts into line.
 
 Consistency alone is not the reason for removal. The copy inside site-packages is a layer the
@@ -2588,7 +2588,7 @@ reasona's pipeline, silently." dev-ralf runs `$CI_FAST` after every dev fix (rev
 failure) and a full `make ci` once before `/gh-pr`; reasona had neither, relying entirely on
 GitHub's own CI as the sole backstop -- after the PR is already public, paying a full CI round trip
 for what a local `cargo check` would catch in seconds. Ported as `reasona/ci_gate.py`
-(`run_fast()`/`run_full()`), configured via the SAME two-layer `reasona.yaml` cascade every other
+(`run_fast()`/`run_full()`), configured via the SAME two-layer `reasona.yml` cascade every other
 setting uses (`config_file.resolve_ci_command()`):
 
 ```yaml
@@ -2752,7 +2752,7 @@ convention already satisfies the orchestrator, and letting a template silently s
 file.** `worktree_setup.setup_command` (this project's own template comments already say "override
 per repo") would be silently discarded on the next regeneration if hand-edited directly in
 `.legacy/legacy.yaml` -- the fix is to give that repo its own `.reasona/legacy-template.yaml`
-(project-local beats global, same cascade `reasona.config_file` already uses for `reasona.yaml`),
+(project-local beats global, same cascade `reasona.config_file` already uses for `reasona.yml`),
 not to edit the derived file. A repo that runs more than one reasona-* tool against it (e.g. both
 reasona and reasona-plan, as `target-repo` does) needs ONE project-local template
 declaring the UNION of every role either tool creates -- each tool's own template only lists its own
@@ -2782,7 +2782,7 @@ custom copy step existed) only ever checks out git-TRACKED content. `legacy run`
 adapter configured" the same way an entirely unbootstrapped repo does.
 
 **Fixed**: `worktree.ensure_unit_worktree()` now copies `.reasona/legacy-template.yaml`,
-`.reasona/reasona.yaml`, and `.reasona/prompts/` from the top-level `workdir` into the unit's own
+`.reasona/reasona.yml`, and `.reasona/prompts/` from the top-level `workdir` into the unit's own
 worktree (`_sync_reasona_config()`) -- on first creation AND on every resumed reuse of an
 already-existing worktree, so a config change at the top level (a new role added to the template,
 say) reaches an in-flight unit's worktree too, the same "derived, not hand-maintained" treatment
@@ -2872,7 +2872,7 @@ SAME `ledger.json`, not two files that happened to share a relative path.
 `.reasona/plan/` -> `.reasona/log/plan/` the same way, see that project's own `docs/ARCHITECTURE.md`).
 `.reasona/log/` is now the single, named boundary for "everything that must be anchored to the
 top-level repo and must NEVER be copied into a unit's worktree" -- `worktree._sync_reasona_config()`
-(§3.16) already only ever copied `legacy-template.yaml`/`reasona.yaml`/`prompts/` (an allowlist,
+(§3.16) already only ever copied `legacy-template.yaml`/`reasona.yml`/`prompts/` (an allowlist,
 never this directory), so the rename does not change what gets copied; it makes the boundary a name
 a reader can recognize on sight instead of a fact they have to already know.
 
@@ -3393,7 +3393,7 @@ silent-hang defect in production despite passing local verification before adopt
   project's own code, `model_config.py`'s hardcoded `bugbot` fallback
   (`("deepseek-v4-pro", "kilo", "high")`), predates and is unrelated to dev-ralf's kilo adoption
   (git blame: present since this module's very first commit) -- confirmed with the user and left
-  as-is; this project's own `.reasona/reasona.yaml` already overrides `bugbot` away from it to
+  as-is; this project's own `.reasona/reasona.yml` already overrides `bugbot` away from it to
   `claude:claude-opus-5:high` regardless.
 - **`omp` support DOES port, the same way `ocr` did.** Confirmed absent from the installed the former framework
   3.15.1 adapter registry (`adapters/`, `adapters/registry.py` -- no `omp.py`, nothing else wires
@@ -3682,7 +3682,7 @@ structurally instructing the dev agent. The preamble says which one wins.
 
 **Why prompt text and not `--append-system-prompt`.** A system channel would outrank quoted content
 by construction. Only `claude` documents one -- `codex`, `agy`, `cursor`, `opencode`, `omp` and
-`ocr` do not, and `.reasona/reasona.yaml` already runs make-plan's reviewer on `codex`. An invariant
+`ocr` do not, and `.reasona/reasona.yml` already runs make-plan's reviewer on `codex`. An invariant
 carried by one adapter only would weaken the moment a role moved tools, with nothing to say so.
 (Note also what the system channel actually carries today: the former framework's `system_addendum` is a
 response-style preamble that renders EMPTY for the default `balanced` style, so these agents have
@@ -3748,7 +3748,7 @@ still parses, validates, and writes acceptance-criteria files, the parts of its 
 other stage of this pipeline still depends on; it no longer builds or writes a `plan.yaml`, and
 no longer touches `legacy.yaml` in any target repo.
 
-**What did NOT change.** `.reasona/reasona.yaml` -- role-to-model resolution was always this
+**What did NOT change.** `.reasona/reasona.yml` -- role-to-model resolution was always this
 project's own (`reasona/model_config.py`), and the former framework only ever received the resolved
 value. The RESULT-block parsing contract (`finding_adapter.py`), the file-handoff convention (a
 role's real output is the file its prompt names, never a return value), `cycle_gate`'s
@@ -3780,7 +3780,7 @@ string. Both defects are closed by
 routing every caller through one shared module, `reasona/model_spec.py`, described in
 README.md and `docs/INSTALL.md` §2.1.
 
-**The exact string and the 400 it produced.** A target repository's `.reasona/reasona.yaml` carried,
+**The exact string and the 400 it produced.** A target repository's `.reasona/reasona.yml` carried,
 under `plan-models:`, a line written by analogy with a working `dev-models:` line directly above
 it -- both transcriptions of the operator's own environment variables, intended as two reviewers:
 
@@ -4016,7 +4016,7 @@ an unnecessary `ci.fast`/`ci.full` run costs time, a silently skipped one risks 
 surviving. Getting this wrong first regressed two existing cycle-0 CI tests (`ci.fast: "false"`
 configured, expected to block, silently no-opped instead) before `_base_ref_resolvable()` was added.
 
-**This repo's own `ci.doc`.** `.reasona/reasona.yaml` sets `ci.doc` to
+**This repo's own `ci.doc`.** `.reasona/reasona.yml` sets `ci.doc` to
 `npx --yes markdownlint-cli2 '**/*.md'`, config governed by the new `.markdownlint-cli2.jsonc` at
 the repo root. That config turns off `MD004`/`MD012`/`MD013`/`MD022`/`MD025`/`MD031`/`MD032`/
 `MD033`/`MD038`/`MD040`/`MD041`/`MD046`/`MD060` — not because those rules are wrong, but because
@@ -4034,7 +4034,7 @@ reasona/
 │                             find_seed_file() checks first (§3.5.3)
 ├── .reasona/legacy-template.yaml  the committed half of the pair above — hand-maintained source, and the example an operator
 │                             copies to ~/.reasona/legacy-template.yaml
-├── .reasona/reasona.yaml     model_config layer, `dev-models:` key -- `reasona/plan/` uses the SAME file's `plan-models:` key (Appendix A)
+├── .reasona/reasona.yml     model_config layer, `dev-models:` key -- `reasona/plan/` uses the SAME file's `plan-models:` key (Appendix A)
 ├── reasona/
 │   ├── cli.py                the actual `reasona` executable entry point ([project.scripts]) — the only place flags are actually entered
 │   ├── plan_compile.py       plan document → legacy plan.yaml compiler (dev's cycle-0 step, `only_index` for a single unit, workdir anchoring) (§3.11.2)
@@ -4054,7 +4054,7 @@ reasona/
 │   ├── memory.py             per-repo prior-observation notes generated from cycles.jsonl, file-scoped retrieval (§3.7.7)
 │   ├── prompt_profile.py     per-unit profile resolution + three-layer prompt lookup (§3.5.4, §3.7.10)
 │   ├── model_config.py       the per-role model priority chain (flag > env > project cfg > global cfg > fallback > default), CONDUCTOR-COLLAPSE audit trail
-│   ├── config_file.py        reasona's own two-layer cfg (~/.reasona → <workdir>/.reasona, reasona.yaml)
+│   ├── config_file.py        reasona's own two-layer cfg (~/.reasona → <workdir>/.reasona, reasona.yml)
 │   ├── ci_gate.py             local CI gate (ci.fast after every dev fix, ci.full before /gh-pr, ci.doc replaces either for markdown-only units) — B-5, §3.14.10, §3.40
 │   ├── open_decisions.py      the Open Decisions Gate — refuses an undecided plan entry before dispatch — B-1, §3.14.10
 │   ├── legacy_config.py   regenerates the target repo's .legacy/legacy.yaml from its template every run + role_model_policy sync (§3.5.3, §3.15)
@@ -4085,7 +4085,7 @@ reasona/
 `reasona-plan` (the `plan-ralf` successor, the upstream PRD/plan-authoring layer this project
 consumes) started as a separate installable package/repository because it could not import this
 one. Both projects' own `config_file.py`/`legacy_config.py` were designed from day one to share
-`~/.reasona/reasona.yaml` (`dev-models:`/`plan-models:` namespaced siblings, same file) and
+`~/.reasona/reasona.yml` (`dev-models:`/`plan-models:` namespaced siblings, same file) and
 `.reasona/log/{dev,plan}/` (same top-level boundary, tool-name-segmented). Merged into this package
 so `reasona run-plan` and `reasona make-plan` (the former `reasona-plan run`) are one
 installed CLI, one test suite, one architecture doc.
@@ -4190,10 +4190,10 @@ instructs the role to **write its RESULT to a named file**, and `orchestrate.dis
 that file back after the dispatch returns — the same "artifact is truth, not the return value"
 principle, just applied to a text block instead of a diff.
 
-### A.3 `config_file.py` shares reasona's `reasona.yaml`, not a new file
+### A.3 `config_file.py` shares reasona's `reasona.yml`, not a new file
 
 `reasona/config_file.py`'s own docstring already reserved a `plan-models:` top-level key in the
-shared `~/.reasona/reasona.yaml` / `<workdir>/.reasona/reasona.yaml` file, next to its own
+shared `~/.reasona/reasona.yml` / `<workdir>/.reasona/reasona.yml` file, next to its own
 `dev-models:` key, explicitly for this project. `reasona_plan/config_file.py` was the first real
 consumer of that reservation: same `GLOBAL_CONFIG_PATH`, same project-config path convention,
 different top-level key. (Post-merge: this is now literally the same FILE, `config_file.py`
@@ -4506,7 +4506,7 @@ for reasona's own per-PR-unit worktrees (this document's own §3.16, found via a
 **Fixed**: `_make_reviewer_worktree()` now copies `.reasona/legacy-template.yaml` from
 `paths.repo_root` into `wt` and calls `legacy_config.ensure_legacy_yaml(wt)` to regenerate
 `.legacy/legacy.yaml` + the root symlink there, right after the worktree is created. Narrower
-than reasona's fix -- only the template needs copying, not `reasona.yaml`/`prompts/` -- because
+than reasona's fix -- only the template needs copying, not `reasona.yml`/`prompts/` -- because
 `review_prompt()`'s own `prompt_profile.resolve()` call always resolves against `paths.workdir`,
 never `wt`; prompt/model config resolution never touches the throwaway directory, only the actual
 `legacy run` dispatch does. `final_review()` needs none of this: it never passes `cwd=`, so its
@@ -5110,7 +5110,7 @@ many iterations it has after it starts), and `gh_review.py`'s poll loop all now 
 `dev_limits`/`ci_fast_command`/`ci_doc_command` fresh at the top of every single iteration, not once
 before the loop starts. `test_pr_cycle.py::test_dev_limits_edited_mid_run_take_effect_on_the_very_
 next_cycle` proves the property end-to-end: a stub role dispatch writes a lowered `review_cycles: 2`
-to `.reasona/reasona.yaml` DURING cycle 1's own review call (after cycle 1's own `dev_limits` was
+to `.reasona/reasona.yml` DURING cycle 1's own review call (after cycle 1's own `dev_limits` was
 already captured), and the run fails on the lowered cap starting cycle 3 -- one cycle after the
 edit, inside the same still-running process, no restart.
 
@@ -5118,7 +5118,7 @@ edit, inside the same still-running process, no restart.
 `run_pr_cycle()`/`final_phase.py`'s other functions), so its fresh-every-poll resolution first read
 `config_file.load_project(workdir)` -- this unit's own worktree, i.e. whatever `.reasona/reasona.
 yaml` `worktree._sync_reasona_config()` last copied there ONCE, at worktree creation, not the
-top-level repo directly. A `reasona.yaml` edit made mid-run would never have reached this function's
+top-level repo directly. A `reasona.yml` edit made mid-run would never have reached this function's
 own poll loop. Given a `repo_workdir: str | Path | None = None` parameter (defaulting to `workdir`,
 so every one of the 38 pre-existing test call sites needed no change) and its one real caller
 (`run_final_stage()`, which already had `log_workdir` in scope) passing it through, the same
@@ -5140,7 +5140,7 @@ its own top-level `workdir`) resolve `dev_limits` fresh and pass it through, sam
 everything else in this section. `make-plan`'s `plan.orchestrate.dispatch_role()` resolves the two
 keys directly (its own roles, `"dev"`/`"plan_reviewer"`, are outside `role_preamble.DEV_ROLES`, so it
 was never going to share `role_dispatch_timeout()`'s dev/review split) -- fresh every retry attempt,
-not once before the loop, so a `reasona.yaml` edit mid-run reaches the very next attempt. Deliberately
+not once before the loop, so a `reasona.yml` edit mid-run reaches the very next attempt. Deliberately
 NOT extended to `agent.warmup.WARMUP_TIMEOUT_SECONDS`/`gh_review.POLL_INTERVAL_SECONDS`/
 `POST_PUSH_SETTLE_SECONDS`: a warmup dispatch mints a session from a trivial prompt, and the other two
 are GitHub's own infrastructure cadence/latency -- none of the three scales with a project's PR size
@@ -5155,7 +5155,7 @@ VALUE through `orchestrate.run_plan()` -> `_process_unit()` -> `pr_cycle.run_pr_
 `final_phase.py`'s whole call chain -> `gh_pr.py` / `gh_review.py`, for the entire life of a
 potentially many-hour `run-plan` invocation. An operator who wanted to raise a role to a stronger
 model partway through -- the same PR-7 situation that motivated §3.46, minus the count -- had no
-lever at all; only a restart re-reads `reasona.yaml`.
+lever at all; only a restart re-reads `reasona.yml`.
 
 **Two objections were raised before this was built, both settled by reading the code rather than
 guessing.**
@@ -5689,11 +5689,11 @@ unnecessary at the root -- kept below for the incident record, not as current be
 
 **The incident.** `docs/plans/02-plan-document-ship.md` PR 2's `run_sync_cycle()` hit `blocked --
 merge with origin/main failed: error: Your local changes to the following files would be
-overwritten by merge: .reasona/reasona.yaml` -- not a real merge conflict, `git` refusing to even
-attempt the merge. This repository tracks its own `.reasona/reasona.yaml` in git, as a live example
+overwritten by merge: .reasona/reasona.yml` -- not a real merge conflict, `git` refusing to even
+attempt the merge. This repository tracks its own `.reasona/reasona.yml` in git, as a live example
 (§3.46), rather than leaving `.reasona/` gitignored the way `worktree.py`'s own module docstring
 otherwise assumes every target repository does. `worktree._sync_reasona_config()` copies the
-top-level's CURRENT `.reasona/reasona.yaml` into every unit worktree on every dispatch -- a plain
+top-level's CURRENT `.reasona/reasona.yml` into every unit worktree on every dispatch -- a plain
 file write, never a commit (`config_file.load_project()`/`prompt_profile.resolve_prompt()` both need
 it to exist relative to `workdir=<worktree>`, not just at the top level). The moment that top-level
 file changes -- here, `escalations: 2 -> 3` (§3.53's own follow-up) merged into `main` while a unit's
@@ -5713,16 +5713,16 @@ path, this costs nothing: the entry is
 rewritten fresh by `_sync_reasona_config()` before this unit's very next dispatch regardless of what
 this restores it to -- the merge is the only caller that needs the tracked path clean for one
 moment, not a state anything else depends on holding. An entry this repository leaves gitignored
-(`.reasona/prompts/`, even though `.reasona/reasona.yaml` is tracked) makes `git checkout` fail with
+(`.reasona/prompts/`, even though `.reasona/reasona.yml` is tracked) makes `git checkout` fail with
 nothing to discard; that failure is swallowed, since an untracked entry was never what could have
 blocked the merge in the first place.
 
-**Why not rename the file instead.** Renaming this repository's own `.reasona/reasona.yaml` to
+**Why not rename the file instead.** Renaming this repository's own `.reasona/reasona.yml` to
 something `config_file.load_project()`/`_sync_reasona_config()` do not look for (`reasona.yaml.
 example`, considered first) would also have closed this instance, since the file was already a
 no-op mirror of `config_file.DEFAULT_LIMITS` and nothing would have actually stopped reading it. It
 does nothing for the general case, though: any target repository that deliberately commits its own
-`.reasona/reasona.yaml` -- a legitimate choice `worktree.py`'s docstring does not forbid, just does
+`.reasona/reasona.yml` -- a legitimate choice `worktree.py`'s docstring does not forbid, just does
 not anticipate -- hits the identical failure the moment that file changes mid-run, independent of
 what this repository names its own copy. `sync_main()` discarding its own synced config before every
 unit-worktree merge closes the failure at its actual source instead of at one instance of it.
@@ -5734,7 +5734,7 @@ removed at the root, not merely worked around, so the rename carries no risk of 
 motivation that time was unrelated to this incident: separating a tracked template from a
 gitignored, per-repo config so a target repository's own tuned values (model choices, caps) never
 collide with this repository's example when both are cloned side by side -- the same shape project-e
-(`target-repo`) already used for its own untracked `.reasona/reasona.yaml`.
+(`target-repo`) already used for its own untracked `.reasona/reasona.yml`.
 
 ## 3.57 `ship-plan` -- why `run_gh_pr()` is not reused whole, the branch-rename hazard, and its own ship worktree
 
@@ -5900,7 +5900,7 @@ dispatch regardless of worktree sync timing. An in-session audit confirmed this 
 for every remaining call site project-wide, `reasona/plan/orchestrate.py`'s own `make-plan`
 driver included (its `paths.workdir` field is commented, in the source, as "the target repo
 `--workdir` pointed at -- config_file/prompt_profile resolution root"). No dispatched role's own
-prompt reads `.reasona/reasona.yaml`/`.reasona/prompts/` from its cwd either -- the two prompt
+prompt reads `.reasona/reasona.yml`/`.reasona/prompts/` from its cwd either -- the two prompt
 files that mention either path (`compliance.md`, `bugbot.md`) only document how an operator adds a
 project-local override, which `prompt_profile.resolve_prompt()` already resolves against the
 top-level repo.
@@ -5919,7 +5919,7 @@ it did nothing about that.
 `ensure_unit_worktree()`, and `ensure_run_worktree()` no longer call any of them.
 `final_phase.sync_main()` lost its `discard_config` parameter along with the call it guarded --
 there is no synced copy left to discard before a merge, so nothing needs discarding, and a unit
-worktree's own `.reasona/reasona.yaml` (tracked or not) is now whatever that worktree's own branch
+worktree's own `.reasona/reasona.yml` (tracked or not) is now whatever that worktree's own branch
 actually committed, exactly like every other file in it. This closes both halves of §3.56's incident
 at once: the tracked-path collision cannot occur (nothing writes an uncommitted copy over a tracked
 path anymore), and a `main`-branch config edit no longer has a path into an unrelated in-flight PR's
@@ -7013,7 +7013,7 @@ Naming by command rather than by half is what makes the env layer line up: `make
 `dev-limits: review_cycles`, two names an operator reading either one could not guess the other from.
 
 **Five layers, for these as for every model slot**: `--flag > REASONA_<COMMAND>_<KEY> > project
-reasona.yaml > global reasona.yaml > default`. The two file layers are what carry liveness -- re-read at
+reasona.yml > global reasona.yml > default`. The two file layers are what carry liveness -- re-read at
 every cycle, poll and dispatch -- and the two above them are what cannot: a flag and an env var are both
 fixed the moment the process starts. That is not a defect in them, it is their role here. `--max-cycles`
 and `--gh-review-max-wait` pin ONE run against a file the other runs keep tracking.
@@ -7025,9 +7025,9 @@ operator believes is in force and is not. `check_retired_sections()` applies tha
 `dev-limits:` would otherwise revert every cap in it to a default and report success.
 
 **Two keys were inert.** The audit that produced this split found `acceptance_timeout_s` and `gh_timeout_s`
-in `DEFAULT_LIMITS`, in this repository's own `.reasona/reasona.yaml`, and in no resolution path at all --
+in `DEFAULT_LIMITS`, in this repository's own `.reasona/reasona.yml`, and in no resolution path at all --
 `acceptance.DEFAULT_TIMEOUT_S` and `gh_review_watch.GH_TIMEOUT` were read as module constants and nothing
-ever passed a resolved value. Setting either in `reasona.yaml` did nothing. Both are timeouts an operator
+ever passed a resolved value. Setting either in `reasona.yml` did nothing. Both are timeouts an operator
 has reason to tune, so they are wired rather than deleted: `load_criteria_file()` takes the resolved
 default (applied at ship-gate time, not compile time, so the current file decides), and `take_snapshot()`
 threads `gh_timeout` into every `gh` call it makes.
@@ -7203,7 +7203,7 @@ file is a footgun with no use case. `no_ship` and `no_merge` failed that test an
 repository — a maintainer who cannot approve their own PR (§3.144) merges by hand on every run — not a
 choice about one invocation. Their hand-written `add_argument` calls are gone; `_add_option_flags()`
 generates the same `--no-ship`/`--no-merge` spelling from the option table. A generated bool flag is
-`store_true`, so it switches a setting on and never off: a `no_merge: true` in `reasona.yaml` is lifted for
+`store_true`, so it switches a setting on and never off: a `no_merge: true` in `reasona.yml` is lifted for
 one run through the env layer (`REASONA_RUN_PLAN_NO_MERGE=off`), which outranks the file. That is the
 existing contract for every bool option (`quiet`), not a new rule for these two. `ship_plan` takes
 `no_merge` only — shipping the document is what the command is.
@@ -7337,7 +7337,7 @@ gains `phase`, `scope`, `cycle`, `kind`, `index`, `suffix` and `model` — one f
 plan's own field table — and `build_group()` joins them into
 `<phase>[-<scope>]-<cycle>-<kind>[<index>][-<suffix>]...-<artifact>_<model><ext>`, with a fixed `.log`
 for the log and `.txt` for the prompt and the answer. Every one of the three artifacts now carries the
-model in its own name — a mid-run escalation or a `reasona.yaml` model edit is visible in the directory
+model in its own name — a mid-run escalation or a `reasona.yml` model edit is visible in the directory
 listing instead of buried in `cycles.jsonl`, and two models never overwrite each other's output.
 
 `kind` is not a caller-supplied field: `run_role()` derives it from `role` via `role_preamble.role_kind()`
@@ -8141,7 +8141,7 @@ different scopes for a reason: the unit path reads `run_plan.merge_readiness_wai
 path `ship_plan.merge_readiness_wait_s`, each re-resolved fresh at the call like every other cap. The
 ship path resolves it against `repo_root` — the operator's own checkout — never against the ship
 worktree `_merge_when_ready()` runs its `gh` calls in; a worktree carries no
-`.reasona/reasona.yaml`, so resolving there would silently return the default whatever the operator
+`.reasona/reasona.yml`, so resolving there would silently return the default whatever the operator
 configured in `repo_root`.
 
 ## 3.108 One scheduler for every `job` value — fixed-int vs. live-resolver
@@ -8172,7 +8172,7 @@ caller passes selects one of two branches inside `_run_units_concurrently()`.
   (a value below `1` is floored to `1` — the deleted fork gave `job<=1` that for free by routing it to the
   sequential loop). `run_plan`'s own bare-call default is `1`, so `run_plan(job=1)` — the shape every
   pre-existing test and library caller uses — keeps its promise: one unit at a time, whatever a
-  `reasona.yaml`, an env var or a pin says.
+  `reasona.yml`, an env var or a pin says.
 - **Live-resolver branch.** `job=None` re-resolves the cap from `config_file.resolve_option()` at the top
   of every scheduling round — what `_run_units_concurrently()` did unconditionally before this section,
   and now does only here. `cli.py` passes `None`, not the `job` value `_resolved_options()` already
@@ -8929,7 +8929,7 @@ skips an audit already passed at the same HEAD.
 ## 3.121 reasona's own state is never part of a fix
 
 `ci_gate.fold_uncommitted()` amends everything git does not ignore (§3.116), and reasona writes its
-own state into every unit worktree: the synced `.reasona/reasona.yaml` copy, and at the time also
+own state into every unit worktree: the synced `.reasona/reasona.yml` copy, and at the time also
 `acceptance-<stage>.json` (which §3.146 later moved out of the worktree). Nothing in reasona makes sure `.reasona/` is ignored; that was left to
 the target repository's `.gitignore`. In a repository that does not ignore it, the fold put those
 files into a fix commit, and `run_gh_pr()` refused a PR over them. Both now leave `.reasona/` out by
@@ -15305,3 +15305,16 @@ unit following that rule meets the same hold.
 Tests: `tests/test_plan_contract.py` (declared, changed and dropped on the branch are reported; unchanged
 reports nothing; another unit's edit still blocks), `tests/test_plan_report.py` (the closing report lists
 it).
+
+## 3.315 The config file is `reasona.yml`
+
+The config file is now `reasona.yml`, both layers: `~/.reasona/reasona.yml` and
+`<workdir>/.reasona/reasona.yml`. The tracked template follows, as `reasona.yml.example`.
+`config_file.GLOBAL_CONFIG_PATH` and `config_file.load_project()` read only the new name; a
+`reasona.yaml` left beside it is not read.
+
+A target repository running an older reasona while this one lands keeps its `reasona.yaml` and
+gets a copy under the new name (2026-10-16: project-a, project-b, project-c), so both
+versions read the same values until the older runs end.
+
+The passages above that record the template's earlier moves keep the name it had then.

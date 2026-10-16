@@ -40,7 +40,7 @@ from reasona.config_file import RUN_PLAN_DEFAULTS
 
 #: The fallback only. `take_snapshot()` takes the resolved
 #: `<command>.gh_timeout_s` instead and threads it into every `gh` call it
-#: makes -- this key named a value nothing ever read out of `reasona.yaml`
+#: makes -- this key named a value nothing ever read out of `reasona.yml`
 #: until then.
 GH_TIMEOUT = RUN_PLAN_DEFAULTS["gh_timeout_s"]
 
@@ -844,7 +844,7 @@ def parse_bugbot_analysis(reviews: list[dict], issue_comments: list[dict]) -> di
 def take_snapshot(owner: str, name: str, pr: int, work_dir: str | Path, *, gh_timeout: int = GH_TIMEOUT) -> dict:
     """`gh_timeout` bounds every `gh` subprocess this makes -- the caller's
     resolved `<command>.gh_timeout_s`, so a repo behind a slow proxy can
-    raise it in `reasona.yaml` instead of editing installed source."""
+    raise it in `reasona.yml` instead of editing installed source."""
     pr_data = fetch_snapshot_raw(owner, name, pr, work_dir, timeout=gh_timeout)
     if pr_data.get("state") != "OPEN":
         raise FetchError(f"pr not open: {pr_data.get('state')}")

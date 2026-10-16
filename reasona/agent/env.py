@@ -41,7 +41,7 @@ Surveyed against a live reasona development session (2026-08-24):
         plan-ralf), present in this project's own development environment.
         Harmless to most CLIs, but a target tool that happens to read a
         same-named variable for its own config would silently pick up a
-        setting this project's `.reasona/reasona.yaml` never made.
+        setting this project's `.reasona/reasona.yml` never made.
 
 Everything else in the parent's environment passes through unchanged --
 `PATH`, `HOME`, locale, the SSH agent socket, and any provider API key the

@@ -912,7 +912,7 @@ def test_only_reasonas_own_state_left_folds_nothing(tmp_path, no_global_gitignor
 
 def _repo_with_checks(tmp_path, value):
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text(f"ci:\n  checks: {value}\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text(f"ci:\n  checks: {value}\n")
     return tmp_path
 
 

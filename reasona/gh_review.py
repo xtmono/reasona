@@ -1340,10 +1340,10 @@ def run_gh_review(
     # `workdir`-is-this-unit's-own-worktree / `repo_workdir`-is-the-
     # source-of-truth split `pr_cycle.run_pr_cycle()`/`final_phase.
     # run_sync_cycle()` already make for `dev-limits:` resolution.
-    # `.reasona/reasona.yaml` inside `workdir` is only a synced COPY
+    # `.reasona/reasona.yml` inside `workdir` is only a synced COPY
     # (`worktree._sync_reasona_config()`, made once at worktree creation),
     # not the source of truth -- reading it instead of `repo_workdir`
-    # would mean a `reasona.yaml` edit made mid-run never reaches this
+    # would mean a `reasona.yml` edit made mid-run never reaches this
     # function's own poll loop below. Omitted (every pre-existing caller/
     # test), falls back to `workdir` -- unchanged prior behavior.
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
@@ -1575,7 +1575,7 @@ def run_gh_review(
         wait_budget = max_wait_seconds if max_wait_seconds is not None else limits["gh_review_max_wait_s"]
         # Re-resolved every poll, like the caps beside it: an operator
         # watching a run stall on a check that will never answer can flip
-        # this in `reasona.yaml` and have the very next poll see it. The
+        # this in `reasona.yml` and have the very next poll see it. The
         # `--gh-unresolved` flag still wins, through `config_file`'s option
         # pin -- a flag is fixed for the process, which is what pins it.
         gh_unresolved = config_file.resolve_option(

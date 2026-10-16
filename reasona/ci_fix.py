@@ -125,7 +125,7 @@ def run_rounds(
     the failure it answers was kept whole under `preserve_dir` (`None`
     without one), for the dispatch's own `cycles_log` record. `rerun()` runs
     the gate again over what it left. `limits` is called once per round, so a
-    `reasona.yaml` edit reaches the very next decision (§3.46). `subject`
+    `reasona.yml` edit reaches the very next decision (§3.46). `subject`
     and `what` name the report lines -- `what` is the gate as an operator
     reads it, e.g. `"cycle-0 CI"`.
 

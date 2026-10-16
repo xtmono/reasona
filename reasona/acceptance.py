@@ -100,7 +100,7 @@ _VALID_EXPECTATIONS = frozenset({EXPECT_EXIT0, EXPECT_EXIT_NONZERO, EXPECT_STDOU
 #: The fallback only. `parse_criteria()` takes the resolved
 #: `run_plan.acceptance_timeout_s` instead, so a criterion that declares no
 #: `timeout_s:` of its own still tracks the operator's setting -- this key
-#: named a value nothing ever read out of `reasona.yaml` until then.
+#: named a value nothing ever read out of `reasona.yml` until then.
 DEFAULT_TIMEOUT_S = RUN_PLAN_DEFAULTS["acceptance_timeout_s"]
 
 
@@ -314,7 +314,7 @@ def load_criteria_file(
 
     `default_timeout_s` bounds every criterion that declares no `timeout_s:`
     of its own. Applied HERE rather than in `plan_compile` because this runs
-    at ship-gate time, when the operator's current `reasona.yaml` is what
+    at ship-gate time, when the operator's current `reasona.yml` is what
     should decide -- baking it at compile time would pin the value to
     whenever the plan was last compiled.
     """

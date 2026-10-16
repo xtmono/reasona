@@ -284,7 +284,7 @@ def resolve_all(
     they are read into the returned dict below.
 
     When `load_config_files` is True (default), actually reads
-    `~/.reasona/reasona.yaml` and `<workdir>/.reasona/reasona.yaml` from disk
+    `~/.reasona/reasona.yml` and `<workdir>/.reasona/reasona.yml` from disk
     (`workdir` defaults to `Path.cwd()`, matching
     `plan_compile.compile_to_legacy_plan()`'s own convention -- see
     docs/ARCHITECTURE.md §0.1). Pass `load_config_files=False` (or explicit

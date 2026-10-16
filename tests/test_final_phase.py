@@ -562,6 +562,84 @@ def test_a_description_only_fix_counts_as_landed_despite_no_commit(tmp_path, rus
     assert [d.uncommitted_paths for d in _dev_dispatches(dispatches)] == [()]
 
 
+_PLAN = "66-3-retired-history-comment-cleanup-plan"
+
+
+def _audit_with_description_fix(tmp_path, monkeypatch, block):
+    """One final audit whose dev returns `block` against a MUST_FIX filed
+    under the PR description, with every `repair_pr()` call recorded."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    meta = {"pair": ("old title", "old body")}
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: meta["pair"])
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    repair_calls = []
+
+    def _repair_pr(workdir, *, pr_url, title, body, issue_num, **kw):
+        repair_calls.append((title, body))
+        meta["pair"] = (title, body)
+        return True, "repaired after 1 attempt(s)"
+
+    monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            text = PR_META_MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=block)
+
+    final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", plan_name=_PLAN,
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    return repair_calls
+
+
+def test_a_description_fix_body_loses_plan_references_but_keeps_its_identity_line(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """Dev writes a whole PR body, and nothing it writes went through the
+    scrub `generate_pr_summary()`'s output does: a bullet about this plan's
+    own `files:` edit and a local path reached the PR as written. The
+    `## Plan reference` line is the unit's identity
+    (`find_duplicate_pr()`), so it keeps the plan name."""
+    reference = gh_pr.plan_unit_reference(_PLAN, "7")
+    body = (
+        "## Changes\n- Drop the retired comment\n- plan 66-3의 PR 7 files: 목록 확장\n"
+        "- Read /Users/someone/notes.md for context\n\n"
+        "## Why we need this\ny\n\n## Test\nz\n\n"
+        f"## Plan reference\n{reference}\n\nCloses #1\n"
+    )
+    calls = _audit_with_description_fix(tmp_path, monkeypatch, _description_fix_block(tmp_path, body=body))
+
+    assert len(calls) == 1
+    written = calls[0][1]
+    assert "Drop the retired comment" in written
+    assert "목록 확장" not in written
+    assert "/Users/" not in written and "<local path>" in written
+    assert reference in written
+
+
+def test_a_description_fix_title_naming_the_plan_is_rejected(tmp_path, rust_dev_prompts, monkeypatch):
+    """A title is not cut into a broken subject: one naming this unit's plan
+    or a unit number is refused, and dev is told why."""
+    block = _description_fix_block(tmp_path, title="fix: finish plan 66-3 PR 7")
+    calls = _audit_with_description_fix(tmp_path, monkeypatch, block)
+
+    assert calls == []
+
+
+def test_a_clean_description_fix_is_written_unchanged(tmp_path, rust_dev_prompts, monkeypatch):
+    calls = _audit_with_description_fix(tmp_path, monkeypatch, _description_fix_block(tmp_path))
+
+    assert calls == [("fix: corrected title", _clean_pr_body(1).strip())]
+
+
 def test_a_confirmed_description_fix_still_counts_as_landed_when_the_post_fix_read_fails(
     tmp_path, rust_dev_prompts, monkeypatch,
 ):

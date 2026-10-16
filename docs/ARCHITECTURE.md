@@ -15348,10 +15348,14 @@ unit number, 9 of them the plan's name. The bullets were the plan document's own
 - `plan_doc_body._build_changes()` and `ship_plan` list a plan document's units by title, without the
   `PR <n>:` prefix, so its PR body and squash body still read alike. `plan_doc.preflight()` checks `T4`
   beside `T2` before the PR opens.
-
-Not covered: a PR body a final fix rewrites, and `repair_pr()`/`repair_issue()`'s own rewrite, are not
-scrubbed again.
+- A final fix's `PR-DESCRIPTION-FIX` block is the one body no summary scrub has seen: dev writes it
+  whole. `final_phase._apply_description_fix()` runs `gh_pr.scrub_pr_body()` over it, which scrubs every
+  section but `## Plan reference` and only masks local paths there, and refuses a title that cites or
+  carries a local path. `repair_pr()` and `repair_issue()` re-send what they are given; their other
+  callers give them `build_pr_body()`'s and `build_issue_body()`'s output.
 
 Tests: `tests/test_squash.py`, `tests/test_gh_pr.py` (summary, both fallbacks, the identity line kept),
+`tests/test_final_phase.py` (a description fix's body scrubbed with its identity line kept, its citing
+title refused, a clean one written unchanged),
 `tests/test_plan_doc.py` (an H1 with a unit number or its own plan's name), `tests/test_plan_doc_body.py`,
 `tests/test_ship_plan.py`.

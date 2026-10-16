@@ -1398,7 +1398,7 @@ def _widened_files_trailer(entries: list[dict]) -> str:
 
 def _apply_description_fix(
     workdir: Path, raw_output: str, *, pr_url: str, current: tuple[str, str] | None,
-    findings: list[Finding],
+    findings: list[Finding], plan_name: str | None = None,
 ) -> tuple[str, str] | None:
     """Write the PR description correction `raw_output` carries, if it
     carries one: one of `_DESC_APPLIED`/`_DESC_REJECTED`/`_DESC_UNSAFE`/
@@ -1411,9 +1411,10 @@ def _apply_description_fix(
 
     Dev holds no GitHub credential and runs no `gh` command
     (`role_preamble._DEV_EXTRA`), so the correction travels back as data in
-    its own final message and is applied here, outside the agent. Seven
-    checks stand before the write, each refusing while the PR is still
-    untouched:
+    its own final message and is applied here, outside the agent. Its body
+    is scrubbed first (`gh_pr.scrub_pr_body()`): dev writes it whole, so no
+    `_scrub_summary()` has seen it. Eight checks stand before the write,
+    each refusing while the PR is still untouched:
 
     - `findings` (this cycle's own MUST_FIX list) authorizing a
       description write at all -- `_pr_meta_fix_authorized()` -- since a
@@ -1423,6 +1424,9 @@ def _apply_description_fix(
       not a rejection: a rejection earns `evaluate()`'s retry allowance and
       a "build the block again" note, which is exactly what a block nobody
       asked for must not get;
+    - a title naming no unit number, no plan of `plan_name`'s and no local
+      path: the title becomes the squash subject, and cutting the
+      reference out leaves a broken one;
     - the issue number, resolved live from the branch checked out in
       `workdir` -- `rename_branch_for_pr()` has already put it on
       `issue/<N>-<slug>` by the time this stage runs, and the number is
@@ -1466,6 +1470,12 @@ def _apply_description_fix(
         )
 
     title, body = desc_fix
+    if squash.cites_plan(title, plan_name) or squash.mask_local_paths(title) != title:
+        return _DESC_REJECTED, (
+            "the corrected title names this unit's plan, a unit number or a local path -- "
+            "the title becomes the squash commit's subject, which carries none of them"
+        )
+    body = gh_pr.scrub_pr_body(body, plan_name)
     issue_num = _live_issue_num(workdir)
     if issue_num is None:
         return _DESC_REJECTED, "no issue number resolved from this unit's checked-out branch"
@@ -3182,7 +3192,7 @@ def run_final_audit(
                 raw_text = ""
             outcome = _apply_description_fix(
                 workdir, raw_text, pr_url=pr_url, current=pre_fix_pair,
-                findings=result.review_result.must_fix,
+                findings=result.review_result.must_fix, plan_name=plan_name,
             )
             if outcome is not None and outcome[0] == _DESC_IGNORED:
                 console.report(

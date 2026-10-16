@@ -481,6 +481,21 @@ def _scrub_summary(summary: dict[str, str] | None, plan_name: str) -> dict[str, 
     return out
 
 
+def scrub_pr_body(body: str, plan_name: str | None) -> str:
+    """A whole PR body as `_scrub_summary()` leaves its sections: every
+    section but `## Plan reference` goes through `squash.scrub()`. That one
+    names the plan on purpose -- it is the unit's identity line
+    (`plan_unit_reference()`) -- so it loses only local paths."""
+    out: list[str] = []
+    for section in re.split(r"(?m)^(?=## )", body):
+        if section.split("\n", 1)[0].strip() == _PLAN_REF_HEADING:
+            out.append(squash.mask_local_paths(section))
+            continue
+        text = section.rstrip("\n")
+        out.append(squash.scrub(text, plan_name) + section[len(text):])
+    return "".join(out)
+
+
 def plan_unit_reference(plan_name: str, unit_index: str) -> str:
     """The exact `## Plan reference` line `build_pr_body()` writes for this
     unit -- an untruncated, per-unit identity fingerprint a PR/issue body

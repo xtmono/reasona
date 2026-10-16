@@ -61,8 +61,9 @@ def test_issue_body_carries_all_three_sections_in_order():
 
 def test_changes_lists_units_in_manifest_index_order():
     body = build(_context(), issue_num=1)
-    idx_1 = body.pr_body.index("PR 1: Add a feature")
-    idx_2 = body.pr_body.index("PR 2: Add another feature")
+    idx_1 = body.pr_body.index("- Add a feature")
+    idx_2 = body.pr_body.index("- Add another feature")
+    assert "PR 1" not in body.pr_body
     assert idx_1 < idx_2
 
 

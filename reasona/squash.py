@@ -99,25 +99,42 @@ _B8_TAIL = re.compile(r"다[.]?$")
 _BULLET_LINE = re.compile(r"^\s*[-*]\s+\S")
 _CONT_LINE = re.compile(r"^\s+\S")
 
-# dev-ralf squash_guard.py `B5_RE` -- a plan is cited by NAME and unit index,
-# never by its `docs/plans/*.md` path (`gh_pr.build_pr_body()`'s docstring
-# states the same rule for the PR body this module re-checks).
+# dev-ralf squash_guard.py `B5_RE` -- a commit message never carries a plan's
+# `docs/plans/*.md` path. Another plan's path is rewritten to its name
+# (`_plan_name_for()`); this unit's own plan is not named at all
+# (`_own_plan_re()`) -- the PR body's `## Plan reference` carries it.
 #
 # Case-SENSITIVE on purpose: `docs/plans/` is a literal on-disk directory,
 # so a body spelling it any other way is not citing a path this repository
 # has, and B5 has nothing to say about it.
 _PLAN_PATH = re.compile(r"docs/plans/\S*\.md")
-# dev-ralf squash_guard.py `B6_RE` -- `PR-<n>` is forbidden, `PR <n>` (a
-# space) is the document's own spelling for a unit and stays allowed.
+
+# B6 -- a plan-internal unit number (`PR 7`, `PR-7`, `§PR 7`) never reaches a
+# commit message: the target repositories forbid it there, and it belongs to
+# the PR body's `## Plan reference`. A GitHub number (`PR #2540`) is not one.
 #
-# Case-SENSITIVE, unlike `_TRAILER_LINE`/`_CLOSING_REF`: what B6 forbids is
-# the PROSE spelling of a unit, and lowercase `pr-<n>` is not prose here --
-# it is this pipeline's own identifier for a unit's branch and its log
-# directory (`.reasona/log/dev/<plan>/pr-<n>/`). Under `(?i)` a CHANGES
-# bullet describing this pipeline's own plumbing raised B6 for the very
-# directory name it had to write, and the builder rewrote that name into a
-# path no machine has.
-_PR_DASH_NUM = re.compile(r"\bPR-\d+\b")
+# Case-SENSITIVE: lowercase `pr-<n>` is this pipeline's own identifier for a
+# unit's branch and its log directory (`.reasona/log/dev/<plan>/pr-<n>/`), not
+# the prose spelling of a unit.
+_UNIT_REF = re.compile(r"§?\bPR[ -]\d+\b")
+
+# A unit or plan used as a LABEL (`PR 1: <title>`, `Plan 66-3: <title>`) --
+# `ship_plan` lists a plan document's units this way. The label goes and what
+# it labels stays; a reference anywhere else drops its bullet.
+_REF_LABEL = re.compile(r"(?:§?\bPR[ -]\d+|\b[Pp]lan \d[\w.-]*)\s*:\s+")
+
+# B9 -- a local filesystem path records an account name and a machine's
+# directory layout in history for good, so it is masked wherever this module
+# builds a message. Repository-relative paths and URLs are not local paths:
+# the lookbehind keeps `https://host/home/...` and `src/home/...` out.
+_LOCAL_PATH = re.compile(
+    r"(?<![\w./~-])(?:/Users/|/home/|/private/(?:tmp|var)/|/var/folders/|~/)[^\s`'\"()<>\[\]]*"
+)
+LOCAL_PATH_MARK = "<local path>"
+
+# `[A-Za-z0-9_-]` rather than `\w` around a plan name: a Korean particle
+# follows a name directly (`plan 66-3의`), and `\w` would refuse that match.
+_NAME_EDGE = "A-Za-z0-9_-"
 
 #: Codes reported without downgrading a merge -- see `classify()`. Must stay
 #: identical to dev-ralf squash_guard.py's own `RECORD_ONLY`: a code that means
@@ -135,22 +152,89 @@ class SquashMessage:
 def _plan_name_for(m: re.Match[str]) -> str:
     """`docs/plans/02-plan-document-ship.md` -> ``plan `02-plan-document-ship```.
 
-    B5 asks for a citation by NAME, so the repair puts a name there rather
-    than a hole. Deleting the path outright left the sentence around it
-    broken -- "see docs/plans/02-plan-document-ship.md for detail" became
-    "see for detail" -- and lost the one thing the bullet was citing. The
-    name is the document's own stem, the same value `ledger.run_dir()` keys
-    a run by and `gh_pr.plan_unit_reference()` prints.
+    A path is replaced by a name rather than deleted: deleting it left the
+    sentence around it broken -- "see docs/plans/02-plan-document-ship.md for
+    detail" became "see for detail". The name is the document's own stem, the
+    same value `ledger.run_dir()` keys a run by. When the stem is this unit's
+    own plan, `_own_plan_re()` then drops the bullet.
     """
     stem = m.group(0).rsplit("/", 1)[-1][: -len(".md")]
     return f"plan `{stem}`"
 
 
+def _own_plan_re(plan_name: str | None) -> re.Pattern[str] | None:
+    """Every spelling of this unit's own plan a message has carried.
+
+    For `66-3-retired-history-comment-cleanup-plan`: the stem, the stem
+    without `-plan`, and its number with the word plan (`plan 66-3`,
+    `66-3 plan`). The number alone is not matched -- `66-3` is as likely a
+    version or a range. `plan 66-30` and `plan 66` are other plans. A stem
+    with no hyphen (`plan`, `sample`) is an ordinary word in prose, so only
+    its number form is matched.
+    """
+    if not plan_name:
+        return None
+    stem = plan_name.removesuffix(".md")
+    names = [n for n in (stem, stem.removesuffix("-plan")) if "-" in n]
+    patterns = [rf"(?<![{_NAME_EDGE}])(?:{'|'.join(map(re.escape, names))})(?![{_NAME_EDGE}])"] if names else []
+    number = re.match(r"\d+(?:-\d+)*", stem)
+    if number:
+        num = re.escape(number.group(0))
+        patterns.append(rf"(?i:\bplan)\s+`?{num}`?(?!-?\d)")
+        patterns.append(rf"(?<![\d-]){num}\s+(?i:plan)\b")
+    return re.compile("|".join(patterns)) if patterns else None
+
+
+def mask_local_paths(text: str) -> str:
+    """Replace every local filesystem path in `text` with `LOCAL_PATH_MARK`."""
+    return _LOCAL_PATH.sub(LOCAL_PATH_MARK, text)
+
+
+def cites_plan(text: str, plan_name: str | None = None) -> bool:
+    """Whether `text` carries a unit number or `plan_name`'s own plan."""
+    own = _own_plan_re(plan_name)
+    return bool(_UNIT_REF.search(text) or (own and own.search(text)))
+
+
+def scrub(text: str, plan_name: str | None = None) -> str:
+    """`text` as a PR or issue body section may carry it: local paths masked,
+    unit and plan labels dropped, and every bullet still citing a unit number
+    or this unit's plan removed with its continuation lines.
+
+    Measured on the target repository (2026-10): such bullets described the
+    plan document's own `files:` edit, nothing the diff did elsewhere. A prose
+    line keeps its words and loses only the reference; a heading that was
+    nothing but the reference (`## PR 2`) goes.
+    """
+    own = _own_plan_re(plan_name)
+    out: list[str] = []
+    dropping = False
+    for line in text.splitlines():
+        if dropping and _CONT_LINE.match(line) and not _BULLET_LINE.match(line):
+            continue
+        dropping = False
+
+        line = _REF_LABEL.sub("", mask_local_paths(line))
+        if not cites_plan(line, plan_name):
+            out.append(line)
+            continue
+        if _BULLET_LINE.match(line):
+            dropping = True
+            continue
+
+        line = _UNIT_REF.sub("", line)
+        if own:
+            line = own.sub("", line)
+        if line.strip("# \t"):
+            out.append(re.sub(r"(?<=\S) {2,}", " ", line).rstrip())
+    return "\n".join(out)
+
+
 def _strip_noise(line: str) -> str:
     """dev-ralf squash_build.py `_strip_noise` -- drop a trailer or a
-    closing-ref embedded mid-line, and rewrite a plan path or a `PR-<n>`
-    spelling into the form its rule asks for, without dropping the line
-    itself. Every body rule the builder CAN repair by substitution is
+    closing-ref embedded mid-line, rewrite another plan's path into its name,
+    mask a local path, and drop a unit or plan label, without dropping the
+    line itself. Every body rule the builder CAN repair by substitution is
     repaired here rather than left for `guard()` to merely report -- the LLM
     prompt this feeds (`gh_pr._pr_summary_prompt()`) tells the model what a
     CHANGES bullet must look like but cannot guarantee it, so this is the one
@@ -158,7 +242,8 @@ def _strip_noise(line: str) -> str:
     line = _TRAILER_INLINE.sub("", line)
     line = _CLOSING_REF.sub("", line)
     line = _PLAN_PATH.sub(_plan_name_for, line)
-    line = _PR_DASH_NUM.sub(lambda m: m.group(0).replace("-", " ", 1), line)
+    line = mask_local_paths(line)
+    line = _REF_LABEL.sub("", line)
     return re.sub(r"\s{2,}", " ", line).strip(" \t,;:-")
 
 
@@ -199,7 +284,10 @@ def _wrap(text: str, first: str = "- ", cont: str = "  ") -> list[str]:
     return out
 
 
-def build(pr_type: str, subject: str, body_lines: list[str], issue_num: int | None = None) -> SquashMessage:
+def build(
+    pr_type: str, subject: str, body_lines: list[str], issue_num: int | None = None,
+    plan_name: str | None = None,
+) -> SquashMessage:
     """The ONLY place a squash message is constructed.
 
     Title MUST be `<type>: <subject>` with no `#NUM` prefix -- the
@@ -207,17 +295,23 @@ def build(pr_type: str, subject: str, body_lines: list[str], issue_num: int | No
     (dev-ralf worker.md -> *Ship via /gh-pr*).
 
     Body lines carrying a trailer (Co-Authored-By, Signed-off-by, ...) are
-    dropped outright; a closing reference embedded in an otherwise-kept line
-    is stripped, and a `docs/plans/*.md` path or a `PR-<n>` spelling is
-    rewritten in place into the form its rule asks for -- the plan's name,
-    and `PR <n>` -- so `guard()`'s own `B1`/`B5`/`B6` can never fire on this
-    function's output; a line that is a truncated-headline fragment
-    (`_FRAGMENT_BULLET`) is dropped so `guard()`'s own `B7` can never fire on
-    this function's output; every surviving line is wrapped at
-    `_BODY_LINE_LIMIT` codepoints instead of being merged in raw -- dev-ralf
-    squash_build.py `clean_body`/`_commit_bullets`/`_wrap`.
+    dropped outright, and so is a line citing a unit number or `plan_name`'s
+    own plan (`cites_plan()`), once a leading `PR <n>:` label is gone; a
+    closing reference embedded in an otherwise-kept line is stripped, another
+    plan's `docs/plans/*.md` path becomes its name, and a local path in the
+    title or the body is masked -- so `guard()`'s own `B1`/`B5`/`B6`/`B9`
+    and the path half of `T4` can never fire on this function's output; a
+    line that is a truncated-headline fragment (`_FRAGMENT_BULLET`) is
+    dropped so `guard()`'s own `B7` can never fire on this function's output;
+    every surviving line is wrapped at `_BODY_LINE_LIMIT` codepoints instead
+    of being merged in raw -- dev-ralf squash_build.py
+    `clean_body`/`_commit_bullets`/`_wrap`.
+
+    A unit number or plan name in the TITLE is not repaired: removing it
+    leaves a broken subject, so `guard()` fails it as `T4` and the caller's
+    deterministic fallback title takes over.
     """
-    subject = subject.strip()
+    subject = mask_local_paths(subject.strip())
     title = f"{pr_type}: {subject}"
 
     wrapped: list[str] = []
@@ -225,7 +319,7 @@ def build(pr_type: str, subject: str, body_lines: list[str], issue_num: int | No
         if not raw.strip() or _TRAILER_LINE.match(raw):
             continue
         text = _strip_noise(raw)
-        if not text or _FRAGMENT_BULLET.match(text):
+        if not text or _FRAGMENT_BULLET.match(text) or cites_plan(text, plan_name):
             continue
         wrapped.extend(_wrap(text))
     body = "\n".join(wrapped)
@@ -234,8 +328,11 @@ def build(pr_type: str, subject: str, body_lines: list[str], issue_num: int | No
     return SquashMessage(title=title, body=body)
 
 
-def guard(msg: SquashMessage) -> list[str]:
+def guard(msg: SquashMessage, plan_name: str | None = None) -> list[str]:
     """Re-derive validity independently of `build()`. Returns violation codes.
+
+    `plan_name`, when given, is this unit's own plan: naming it is `T4` in
+    the title and `B5` in the body. Without it only a path is `B5`.
 
     `T#` codes: the title itself is malformed -- verdict=FAIL, do not merge.
     `B#` codes: body-only violations -- merge with title-only, record codes.
@@ -252,6 +349,8 @@ def guard(msg: SquashMessage) -> list[str]:
         violations.append("T2: forbidden trailer in title")
     if display_width(msg.title) > _TITLE_WIDTH_LIMIT:
         violations.append(f"T3: title {display_width(msg.title)} columns > {_TITLE_WIDTH_LIMIT}: {msg.title[:40]!r}")
+    if cites_plan(msg.title, plan_name) or _LOCAL_PATH.search(msg.title):
+        violations.append(f"T4: title carries a unit number, its plan's name or a local path: {msg.title[:40]!r}")
 
     if _CLOSING_REF.search(msg.body):
         violations.append("B1: body carries a closing reference (Closes/Fixes/Resolves #N)")
@@ -281,12 +380,16 @@ def guard(msg: SquashMessage) -> list[str]:
             continue
         violations.append(f"B4: body carries a non-bullet line: {line[:40]!r}")
         break
-    m5 = _PLAN_PATH.search(msg.body)
+    own = _own_plan_re(plan_name)
+    m5 = _PLAN_PATH.search(msg.body) or (own and own.search(msg.body))
     if m5:
-        violations.append(f"B5: body cites a plan by path, not by name and unit index: {m5.group(0)!r}")
-    m6 = _PR_DASH_NUM.search(msg.body)
+        violations.append(f"B5: body cites a plan by path or names its own plan: {m5.group(0)!r}")
+    m6 = _UNIT_REF.search(msg.body)
     if m6:
-        violations.append(f"B6: body uses `PR-<n>` spelling, not `PR <n>`: {m6.group(0)!r}")
+        violations.append(f"B6: body carries a plan-internal unit number: {m6.group(0)!r}")
+    m9 = _LOCAL_PATH.search(msg.body)
+    if m9:
+        violations.append(f"B9: body carries a local path: {m9.group(0)[:40]!r}")
     if _B7_LINE.search(msg.body):
         violations.append(
             "B7: body carries a truncated-headline continuation bullet "

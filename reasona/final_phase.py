@@ -791,7 +791,7 @@ def sync_head_to_remote(workdir: Path) -> tuple[bool, str]:
 
 def build_squash_message(
     *, unit_type: str | None, title: str, body_lines: list[str] | None = None,
-    fallback: tuple[str | None, str] | None = None,
+    fallback: tuple[str | None, str] | None = None, plan_name: str | None = None,
 ) -> tuple[SquashMessage | None, str]:
     """Construct and independently re-check the squash message.
 
@@ -805,14 +805,17 @@ def build_squash_message(
     rebuild from if the derived one fails on a `T#`. See the branch itself for
     why a title violation is the one that must not end a unit.
 
+    `plan_name` is the plan this message ships for: neither the title nor the
+    body may name it (`squash.cites_plan()`).
+
     `PASS_WITH_NOTES` is the third body outcome: every violation is in
     `squash.RECORD_ONLY`, so the body merges as built and the codes are carried
     out in the returned reason instead. `B8` (a bullet ending in a declarative
     verb) is the code that needs it -- `squash.classify` has the argument for
     why a verb ending must not cost the whole body.
     """
-    msg = squash.build(unit_type or "feat", title, body_lines or [])
-    violations = squash.guard(msg)
+    msg = squash.build(unit_type or "feat", title, body_lines or [], plan_name=plan_name)
+    violations = squash.guard(msg, plan_name=plan_name)
     verdict = squash.classify(violations)
     if verdict == "FAIL" and fallback is not None:
         # A `T#` here is the ONE violation with nothing downstream to repair it:
@@ -829,8 +832,8 @@ def build_squash_message(
         # loop; if it fails too, the block stands and says so.
         fb_type, fb_title = fallback
         if (fb_type, fb_title) != (unit_type, title):
-            fb_msg = squash.build(fb_type or "feat", fb_title, body_lines or [])
-            fb_violations = squash.guard(fb_msg)
+            fb_msg = squash.build(fb_type or "feat", fb_title, body_lines or [], plan_name=plan_name)
+            fb_violations = squash.guard(fb_msg, plan_name=plan_name)
             if squash.classify(fb_violations) != "FAIL":
                 msg, violations = fb_msg, fb_violations
                 verdict = squash.classify(fb_violations)
@@ -4400,7 +4403,7 @@ def run_final_stage(
         _fallback: tuple[str | None, str] = (_ft.strip(), _fs.strip()) if _fs.strip() else (unit_type, pr_title)
         msg, msg_reason = build_squash_message(
             unit_type=squash_type, title=squash_subject, body_lines=gh_pr_result.body_lines,
-            fallback=_fallback,
+            fallback=_fallback, plan_name=plan_name,
         )
         if msg is None:
             return _blocked(msg_reason, pr_url=url, final_audit=audit,

@@ -2292,9 +2292,9 @@ def test_a_body_tripping_b4_merges_title_only_with_the_body_dropped(repo, monkey
 
     real_build_squash_message = final_phase.build_squash_message
     built, build_reason = real_build_squash_message(
-        unit_type="docs", title="sample plan title", body_lines=["PR 1: Add a feature"],
+        unit_type="docs", title="sample plan title", body_lines=["Add a feature"],
     )
-    assert built.body == "- PR 1: Add a feature"
+    assert built.body == "- Add a feature"
     assert squash.guard(built) == []
     assert build_reason == "ok"
 
@@ -3879,7 +3879,7 @@ def test_an_update_names_the_sections_it_revised_in_the_squash_body(repo, monkey
 
     bodies: list[str] = []
 
-    def _build_squash_message(*, unit_type, title, body_lines=None, fallback=None):
+    def _build_squash_message(*, unit_type, title, body_lines=None, fallback=None, plan_name=None):
         bodies.append("\n".join(body_lines or []))
         return SquashMessage(title="docs: sample plan title PRD update", body=""), "ok"
 
@@ -3900,7 +3900,7 @@ def test_a_new_document_gets_no_revised_line(repo, monkeypatch):
     plan = _write_plan(repo)
     bodies: list[str] = []
 
-    def _build_squash_message(*, unit_type, title, body_lines=None, fallback=None):
+    def _build_squash_message(*, unit_type, title, body_lines=None, fallback=None, plan_name=None):
         bodies.append("\n".join(body_lines or []))
         return SquashMessage(title="docs: sample plan title PRD author", body=""), "ok"
 
@@ -3910,6 +3910,7 @@ def test_a_new_document_gets_no_revised_line(repo, monkeypatch):
 
     assert result.passed is True
     assert bodies and "Revised:" not in bodies[0]
+    assert "PR 1" not in bodies[0]
 
 
 def test_revised_lines_reads_a_document_that_is_not_utf8(repo):

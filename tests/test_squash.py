@@ -1,4 +1,6 @@
-from reasona.squash import SquashMessage, build, classify, guard
+import pytest
+
+from reasona.squash import SquashMessage, build, classify, guard, scrub
 
 
 def test_clean_title_passes():
@@ -152,8 +154,8 @@ def test_t3_does_not_fire_at_exactly_limit_with_ascii_and_cjk():
 
 
 def test_plan_path_in_body_is_rewritten_to_the_plan_name_by_builder():
-    # B5 asks for a citation by NAME, so build() substitutes the name rather
-    # than deleting the path -- deleting it left "see  for detail" behind.
+    # Another plan's path becomes its name rather than a hole -- deleting it
+    # left "see  for detail" behind.
     msg = build("docs", "align plan decisions", ["see docs/plans/02-plan-document-ship.md for detail"])
     assert "docs/plans" not in msg.body
     assert "plan `02-plan-document-ship`" in msg.body
@@ -170,12 +172,12 @@ def test_plan_path_reaching_guard_directly_is_title_only():
     assert classify(v) == "TITLE_ONLY"
 
 
-def test_pr_dash_number_in_body_is_repaired_by_builder():
-    # build() normalizes PR-<n> to PR <n> rather than dropping the bullet --
-    # the unit reference is real content, unlike a trailer or closing ref.
-    msg = build("fix", "correct off-by-one", ["implements PR-1 of the plan"])
-    assert "PR-1" not in msg.body
-    assert "PR 1" in msg.body
+def test_pr_dash_number_bullet_is_dropped_by_builder():
+    # A plan-internal unit number is forbidden in a commit message (a repo
+    # rule: it belongs to the PR body's `## Plan reference`), and the bullet
+    # citing one describes the plan document, not the change.
+    msg = build("fix", "correct off-by-one", ["implements PR-1 of the plan", "parser bound check"])
+    assert msg.body == "- parser bound check"
     assert classify(guard(msg)) == "PASS"
 
 
@@ -187,9 +189,122 @@ def test_pr_dash_number_reaching_guard_directly_is_title_only():
     assert classify(v) == "TITLE_ONLY"
 
 
-def test_pr_space_number_spelling_is_allowed():
-    msg = build("fix", "correct off-by-one", ["implements PR 1 and PR 2 of the plan"])
+@pytest.mark.parametrize("line", ["plan 66-3 PR 7 `files:` 목록 확장", "§PR 22 `files:` 등재", "PR 23 manifest 갱신"])
+def test_pr_space_number_bullet_is_dropped_by_builder(line):
+    msg = build("fix", "correct off-by-one", [line, "parser bound check"])
+    assert msg.body == "- parser bound check"
     assert classify(guard(msg)) == "PASS"
+
+
+def test_pr_space_number_reaching_guard_directly_is_title_only():
+    msg = build("fix", "correct off-by-one", [])
+    msg.body = "- implements PR 1 and §PR 2 of the plan"
+    v = guard(msg)
+    assert any(c.startswith("B6") for c in v), v
+    assert classify(v) == "TITLE_ONLY"
+
+
+def test_github_pr_number_is_not_a_unit_number():
+    msg = build("fix", "correct off-by-one", ["follow-up to PR #2540 parser bound"])
+    assert msg.body == "- follow-up to PR #2540 parser bound"
+    assert not any(c.startswith("B6") for c in guard(msg))
+
+
+def test_unit_label_is_stripped_and_its_content_kept():
+    # `ship_plan` lists a plan document's units as `PR <n>: <title>`.
+    msg = build("docs", "config hash PRD author", ["PR 1: 설정 해시 이름 변경", "Revised: PR 3: 은퇴 주석, PR 5: 감사 입력"])
+    assert msg.body == "- 설정 해시 이름 변경\n- Revised: 은퇴 주석, 감사 입력"
+    assert classify(guard(msg)) == "PASS"
+
+
+_OWN_PLAN = "66-3-retired-history-comment-cleanup-plan"
+
+
+@pytest.mark.parametrize("line", [
+    "plan 66-3의 `files:` 목록 보강",
+    "Plan 66-3 manifest 확장",
+    "66-3 plan 범위 확장",
+    "`66-3-retired-history-comment-cleanup-plan` 문서 갱신",
+    "66-3-retired-history-comment-cleanup 범위 보강",
+    "docs/plans/66-3-retired-history-comment-cleanup-plan.md 갱신",
+])
+def test_own_plan_name_bullet_is_dropped_by_builder(line):
+    msg = build("docs", "retired history cleanup", [line, "주석 정리"], plan_name=_OWN_PLAN)
+    assert msg.body == "- 주석 정리"
+    assert classify(guard(msg, plan_name=_OWN_PLAN)) == "PASS"
+
+
+@pytest.mark.parametrize("line", ["plan 48 인용 삭제", "plan 66 결정 반영", "plan 66-30 범위 참조", "plan 166-3 참조"])
+def test_another_plan_name_is_kept(line):
+    # Another plan named as content -- a citation the change removes -- is
+    # not this unit's plan reference.
+    msg = build("docs", "retired history cleanup", [line], plan_name=_OWN_PLAN)
+    assert msg.body == f"- {line}"
+    assert classify(guard(msg, plan_name=_OWN_PLAN)) == "PASS"
+
+
+def test_own_plan_name_reaching_guard_directly_is_title_only():
+    msg = build("docs", "retired history cleanup", [], plan_name=_OWN_PLAN)
+    msg.body = "- plan 66-3 manifest 확장"
+    v = guard(msg, plan_name=_OWN_PLAN)
+    assert any(c.startswith("B5") for c in v), v
+    assert classify(v) == "TITLE_ONLY"
+
+
+def test_unit_number_in_title_fails():
+    v = guard(SquashMessage(title="docs: PR 7 범위 정리", body=""))
+    assert any(c.startswith("T4") for c in v), v
+    assert classify(v) == "FAIL"
+
+
+def test_own_plan_name_in_title_fails():
+    v = guard(SquashMessage(title="docs: plan 66-3 범위 정리", body=""), plan_name=_OWN_PLAN)
+    assert any(c.startswith("T4") for c in v), v
+
+
+@pytest.mark.parametrize("path", [
+    "/Users/alice/repo/.reasona/log/x.log",
+    "/home/runner/work/repo/src/lib.rs",
+    "/private/tmp/claude-501/scratch/out.txt",
+    "/private/var/folders/ab/T/x",
+    "/var/folders/ab/T/x",
+    "~/.reasona/reasona.yml",
+])
+def test_local_path_in_body_is_masked_by_builder(path):
+    msg = build("fix", "correct off-by-one", [f"log read from `{path}` before the fix"])
+    assert path not in msg.body
+    assert msg.body == "- log read from `<local path>` before the fix"
+    assert classify(guard(msg)) == "PASS"
+
+
+@pytest.mark.parametrize("line", [
+    "crates/target-route/src/lib.rs bound check",
+    "see https://example.com/home/docs/x for the spec",
+    "binary under /usr/local/bin",
+])
+def test_repository_path_and_url_are_not_local_paths(line):
+    msg = build("fix", "correct off-by-one", [line])
+    assert msg.body == f"- {line}"
+    assert classify(guard(msg)) == "PASS"
+
+
+def test_local_path_reaching_guard_directly_is_title_only():
+    msg = build("fix", "correct off-by-one", [])
+    msg.body = "- log read from /Users/alice/x.log"
+    v = guard(msg)
+    assert any(c.startswith("B9") for c in v), v
+    assert classify(v) == "TITLE_ONLY"
+
+
+def test_local_path_in_title_is_masked_by_builder():
+    msg = build("fix", "read /Users/alice/x.log once", [])
+    assert msg.title == "fix: read <local path> once"
+    assert classify(guard(msg)) == "PASS"
+
+
+def test_local_path_reaching_title_guard_directly_fails():
+    v = guard(SquashMessage(title="fix: read /Users/alice/x.log once", body=""))
+    assert any(c.startswith("T4") for c in v), v
 
 
 def test_lowercase_pr_dash_number_is_left_alone():
@@ -241,3 +356,28 @@ def test_indented_line_with_no_preceding_bullet_is_prose_not_continuation():
 def test_bullets_only_body_passes():
     msg = build("feat", "add JWT rotation", ["first change", "second change"])
     assert classify(guard(msg)) == "PASS"
+
+
+def test_scrub_drops_a_citing_bullet_with_its_continuation():
+    text = "- `files:` 확장 for plan 66-3\n  of this unit\n- parser bound check\n  for empty input"
+    assert scrub(text, _OWN_PLAN) == "- parser bound check\n  for empty input"
+
+
+def test_scrub_keeps_prose_and_removes_only_the_reference():
+    text = "### PR 7: 설정 해시 이름\nThis unit depends on PR 3 for the parser."
+    assert scrub(text, _OWN_PLAN) == "### 설정 해시 이름\nThis unit depends on for the parser."
+
+
+def test_scrub_masks_local_paths():
+    assert scrub("- read /Users/alice/x.log once") == "- read <local path> once"
+
+
+def test_scrub_leaves_clean_text_unchanged():
+    text = "- parser bound check\n\nplan 48 인용 삭제, see PR #2540"
+    assert scrub(text, _OWN_PLAN) == text
+
+
+def test_a_one_word_plan_name_is_not_matched_in_prose():
+    msg = build("docs", "sample plan title", ["plan wording in the guide"], plan_name="plan")
+    assert msg.body == "- plan wording in the guide"
+    assert classify(guard(msg, plan_name="plan")) == "PASS"

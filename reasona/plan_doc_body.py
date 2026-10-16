@@ -434,7 +434,9 @@ def _sub_outside_inline_code(line: str, pattern: re.Pattern[str], repl: str) -> 
 
 
 def _build_changes(context: PlanDocContext) -> str:
-    lines = [f"- PR {u.index}: {_neutralize_refs(u.title)}" for u in context.units]
+    # Titles only: a unit number is plan-internal and stays out of the squash
+    # body these lines become (`squash.cites_plan()`).
+    lines = [f"- {_neutralize_refs(u.title)}" for u in context.units]
     changes = "\n".join(lines)
     if context.open_decision_undecided:
         keys = ", ".join(_format_key(k) for k in context.open_decision_undecided_keys)

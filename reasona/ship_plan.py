@@ -2240,7 +2240,7 @@ def run_ship_plan(
         # two bodies would read the reference differently (rendered vs. escaped)
         # and the raw form would put a closing reference into the squash body
         # `squash.guard()`'s own B1 exists to reject.
-        body_lines = [f"PR {u.index}: {plan_doc_body._neutralize_refs(u.title)}" for u in context.units]
+        body_lines = [plan_doc_body._neutralize_refs(u.title) for u in context.units]
         # The manifest above is identical between two revisions of one plan, so
         # on an update the body also names what THIS revision touched -- see
         # `plan_doc_body.revised_sections()` for the two indistinguishable
@@ -2256,7 +2256,7 @@ def run_ship_plan(
                     "Revised: " + ", ".join(plan_doc_body._neutralize_refs(t) for t in touched)
                 )
         msg, msg_reason = final_phase_mod.build_squash_message(
-            unit_type="docs", title=context.subject, body_lines=body_lines,
+            unit_type="docs", title=context.subject, body_lines=body_lines, plan_name=plan_name,
         )
         if msg is None:
             base_outcome.passed, base_outcome.reason = False, msg_reason

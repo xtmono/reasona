@@ -71,7 +71,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from reasona import _shell, base_ci, ci_fix, ci_gate, config_file, console, cycles_log, final_phase, ledger
+from reasona import _shell, base_ci, ci_fix, ci_gate, config_file, console, cycles_log, final_phase, ledger, squash
 from reasona.model_config import ResolvedModel
 from reasona.cycle_gate import FixBudget, name_paths
 from reasona.plan_compile import PRUnit
@@ -344,7 +344,11 @@ def _pr_summary_prompt(*, unit: PRUnit, plan_name: str, cc_types: frozenset[str]
         "(`update`/`add`/`removal`) and never in a declarative verb "
         "(`updates`/`added`). These lines become the squash commit "
         "body verbatim, where `reasona.squash`'s B3/B8 check exactly that "
-        "-- and nothing downstream can rewrite a verb ending for you>\n"
+        "-- and nothing downstream can rewrite a verb ending for you. Never cite the plan by "
+        "name or path, never a plan unit number (`PR 7`), never a local filesystem path "
+        "(`/Users/...`, `~/...`): the plan reference lives in the PR body's own section, and "
+        "a bullet carrying one is dropped (an edit to the plan document itself is described "
+        "without them)>\n"
         "WHY: <why this change is needed -- plain prose, concise>\n"
         "TEST: <how this change was verified -- cite the actual test/review "
         "evidence you find (test files, CI config, review artifacts), not a "
@@ -459,7 +463,22 @@ def generate_pr_summary(
     if result.error_detail or not result.raw_output_path.is_file():
         return None
     text = result.raw_output_path.read_text(encoding="utf-8")
-    return _parse_pr_summary(text)
+    return _scrub_summary(_parse_pr_summary(text), plan_name)
+
+
+def _scrub_summary(summary: dict[str, str] | None, plan_name: str) -> dict[str, str] | None:
+    """`summary` with every plan reference and local path gone
+    (`squash.scrub()`), once, since the PR body, the issue body and the squash
+    body are all built from it. A title naming either is dropped, so
+    `build_pr_title()`'s takes its place, rather than cut into a broken
+    subject."""
+    if summary is None:
+        return None
+    out = {key: squash.scrub(summary[key], plan_name) for key in ("changes", "why", "test")}
+    title = summary.get("title")
+    if title and not squash.cites_plan(title, plan_name):
+        out["title"] = squash.mask_local_paths(title)
+    return out
 
 
 def plan_unit_reference(plan_name: str, unit_index: str) -> str:
@@ -727,8 +746,8 @@ def build_pr_body(*, issue_num: int, plan_name: str, unit: PRUnit, summary: dict
     if summary:
         changes, why, test = summary["changes"], summary["why"], summary["test"]
     else:
-        changes = unit.section.strip() or f"See PR {unit.index} of plan `{plan_name}`."
-        why = f"Implements PR {unit.index} of plan `{plan_name}`."
+        changes = squash.scrub(unit.section.strip(), plan_name) or unit.title
+        why = f"Implements {unit.title}."
         test = (
             "Verified by this pipeline's review/scan cycle and the plan's "
             "own executable acceptance criteria (ship_gate) before this PR "
@@ -737,7 +756,7 @@ def build_pr_body(*, issue_num: int, plan_name: str, unit: PRUnit, summary: dict
     reference = plan_unit_reference(plan_name or "none", unit.index)
     return "\n\n".join(
         [
-            _CHANGES_HEADING, changes,
+            _CHANGES_HEADING, changes or "(none)",
             _WHY_HEADING, why,
             _TEST_HEADING, test,
             _PLAN_REF_HEADING, reference,
@@ -769,8 +788,8 @@ def build_issue_body(*, plan_name: str, unit: PRUnit, summary: dict[str, str] | 
     if summary:
         background, changes, test = summary["why"], summary["changes"], summary["test"]
     else:
-        background = f"Implements PR {unit.index} of plan `{plan_name}`." if plan_name else ""
-        changes = unit.section.strip() or f"See PR {unit.index}."
+        background = f"Implements {unit.title}."
+        changes = squash.scrub(unit.section.strip(), plan_name) or unit.title
         test = (
             "Verified by this pipeline's review/scan cycle and the plan's own "
             "executable acceptance criteria (ship_gate)."
@@ -1262,9 +1281,9 @@ def find_duplicate_issue(
     rewritten to close the new one, orphaning the first.
 
     Identity is the title and nothing else. Unlike a PR body, an issue body
-    carries no reference line to disambiguate with: `build_issue_body()`
-    writes `Implements PR <index> of plan <name>` only in its no-summary
-    FALLBACK, so the ordinary summarised issue has no fingerprint at all.
+    carries no reference line to disambiguate with -- `build_issue_body()`
+    names neither the plan nor the unit number, so an issue has no
+    fingerprint at all.
     That makes `identity` load-bearing rather than advisory -- a `TRUNCATED`
     title is shared by every unit of a plan whose subjects differ only past
     `_TITLE_WIDTH_LIMIT`, and adopting one of those would have this unit's

@@ -285,6 +285,19 @@ def test_build_pr_body_falls_back_to_plan_section_without_a_summary():
     assert "implement it" in body  # from UNIT.section
 
 
+def test_build_pr_body_fallback_cites_the_unit_only_in_the_plan_reference():
+    body = gh_pr.build_pr_body(issue_num=7, plan_name="07-retry-plan", unit=UNIT)
+    assert body.count("PR 1") == 1
+    assert gh_pr.plan_unit_reference("07-retry-plan", "1") in body
+    assert body.count("07-retry") == 1
+
+
+def test_build_pr_body_keeps_the_identity_line_beside_a_scrubbed_summary():
+    summary = {"changes": "- parser bound check", "why": "w", "test": "t"}
+    body = gh_pr.build_pr_body(issue_num=7, plan_name="07-retry-plan", unit=UNIT, summary=summary)
+    assert gh_pr.body_has_reference(body, gh_pr.plan_unit_reference("07-retry-plan", "1"))
+
+
 # --- _parse_pr_summary / generate_pr_summary ------------------------------------
 
 def test_parse_pr_summary_extracts_all_three_labeled_sections():
@@ -391,6 +404,44 @@ def test_generate_pr_summary_parses_the_dispatched_roles_output(tmp_path):
     # docs/plans/03-run-log-naming.md's own naming field: `generate_pr_
     # summary()` dispatches under `phase="pr"`.
     assert seen_phases == ["pr"]
+
+
+def test_generate_pr_summary_drops_plan_refs_and_masks_local_paths(tmp_path):
+    """The summary feeds the PR body, the issue body and the squash body, so
+    it is cleaned once here: a bullet citing the unit's plan or a unit number
+    goes, a local path is masked, and a title naming either is dropped for
+    `build_pr_title()`'s."""
+    from reasona.finding_adapter import ReviewResult, RoleStatus
+    from reasona.model_config import ResolvedModel
+    from reasona.pr_cycle import RoleRunResult
+
+    raw = (
+        "TITLE: docs: plan 66-3 PR 7 files 확장\n"
+        "CHANGES:\n- plan 66-3 PR 7 `files:` 확장\n- parser bound check in /Users/alice/x.rs\n"
+        "WHY: the bound was off by one\n"
+        "TEST: ran pytest under ~/repo"
+    )
+
+    def fake_run_role_fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None,
+                          phase="main", **_):
+        out = rundir / "pr_body-c1.raw.txt"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(raw, encoding="utf-8")
+        return RoleRunResult(
+            role=label or role, cycle=cycle,
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=out,
+        )
+
+    summary = gh_pr.generate_pr_summary(
+        workdir=tmp_path, unit=UNIT, plan_name="66-3-retired-history-comment-cleanup-plan",
+        model=ResolvedModel("dev", "sonnet", "claude", "high", "default"),
+        rundir=tmp_path / "run", run_role_fn=fake_run_role_fn,
+    )
+    assert summary == {
+        "changes": "- parser bound check in <local path>",
+        "why": "the bound was off by one",
+        "test": "ran pytest under <local path>",
+    }
 
 
 def test_generate_pr_summary_logs_to_cycles_log_when_given_a_stage_name(tmp_path):
@@ -3212,7 +3263,17 @@ def test_issue_body_demotes_headings_in_injected_prose():
     body = build_issue_body(plan_name="p", unit=_unit(), summary=None)
     lines = body.splitlines()
     assert [l for l in lines if l.startswith("## ")] == ["## 배경", "## 변경 사항", "## 검증"]
-    assert "### PR 2" in lines
+
+
+def test_issue_body_fallback_cites_no_plan_or_unit_number():
+    """An issue body carries no plan reference: the plan's `## PR 2` heading
+    and the old `Implements PR 2 of plan` line are gone, the unit title stays."""
+    from reasona.gh_pr import build_issue_body
+    body = build_issue_body(plan_name="49-plan-compile-scaling-plan", unit=_unit(), summary=None)
+    assert "PR 2" not in body
+    assert "49-plan-compile-scaling" not in body
+    assert "rayon 워크스페이스 의존성을 추가" in body
+    assert "- [ ] x" in body
 
 
 # --- validate_issue_meta (I1-I4) / repair_issue --------------------------------

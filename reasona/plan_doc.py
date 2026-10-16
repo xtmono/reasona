@@ -565,15 +565,19 @@ def preflight(
     # `core_subject` -- truncation lands the cut at an arbitrary width and
     # can expose or create a T2-forbidden sequence (e.g. a `#123` split into
     # view, or the `PRD author`/`PRD update` suffix landing next to a
-    # forbidden trailer word) that never existed in `core_subject`. Only T2
-    # is checked -- T3 (title width) cannot fire since `subject` is already
+    # forbidden trailer word) that never existed in `core_subject`. T4 (a
+    # unit number, this plan's own name, a local path) has the same reach,
+    # judged against the document's stem as `ship_plan` names the plan.
+    # Only T2 and T4 are checked -- T3 (title width) cannot fire since `subject` is already
     # truncated to `_SUBJECT_TOTAL_WIDTH`; T1 cannot fire on a
     # `docs: `-prefixed, non-empty subject. Probed via `squash.guard()`
     # rather than restated: `squash.build()` is the only constructor its own
     # module allows, so this reuses the real rule instead of re-deriving
     # `_FORBIDDEN_IN_TITLE`/`_TRAILER_INLINE` by hand.
     probe = SquashMessage(title=f"docs: {subject}", body="")
-    title_violations = [v for v in squash_guard(probe) if v.startswith("T2")]
+    title_violations = [
+        v for v in squash_guard(probe, plan_name=Path(plan_file).stem) if v.startswith(("T2", "T4"))
+    ]
     if title_violations:
         return _rejected(
             reason=(

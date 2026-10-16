@@ -286,6 +286,34 @@ def test_h1_carrying_a_closing_ref_rejected(tmp_path, monkeypatch):
     assert "T2" in r.reason
 
 
+def test_h1_carrying_a_unit_number_rejected(tmp_path, monkeypatch):
+    """A unit number in the H1 reaches the squash title, where `T4` fails it
+    with no fallback -- `preflight()` rejects it first."""
+    _skip_lint(monkeypatch)
+    p = tmp_path / "plan.md"
+    p.write_text(_plan(h1="Plan 7: Split PR 3 into two units"), encoding="utf-8")
+    r = preflight(plan_file=str(p), tracked=False, working_tree_changed=False, repo_root=str(tmp_path))
+    assert r.passed is False
+    assert "T4" in r.reason
+
+
+def test_h1_naming_its_own_plan_rejected(tmp_path, monkeypatch):
+    _skip_lint(monkeypatch)
+    p = tmp_path / "07-retry-plan.md"
+    p.write_text(_plan(h1="Plan 7: Retry path as plan 07 decided"), encoding="utf-8")
+    r = preflight(plan_file=str(p), tracked=False, working_tree_changed=False, repo_root=str(tmp_path))
+    assert r.passed is False
+    assert "T4" in r.reason
+
+
+def test_h1_naming_another_plan_passes(tmp_path, monkeypatch):
+    _skip_lint(monkeypatch)
+    p = tmp_path / "07-retry-plan.md"
+    p.write_text(_plan(h1="Plan 7: Retry path that plan 05 left open"), encoding="utf-8")
+    r = preflight(plan_file=str(p), tracked=False, working_tree_changed=False, repo_root=str(tmp_path))
+    assert r.passed is True, r.reason
+
+
 def test_h1_carrying_a_forbidden_trailer_word_rejected(tmp_path, monkeypatch):
     """The bare word `cursor` is one of `squash._TRAILER_WORDS` -- an H1
     that happens to use it in prose must be rejected the same way a `#N`

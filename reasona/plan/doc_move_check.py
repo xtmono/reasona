@@ -130,6 +130,8 @@ _SECTION_NAME_RE = re.compile(r"§\s*`([^`\n]+)`")
 _NAME_RE = re.compile(r"「([^」]+)」")
 # Any doc path: where one doc's reference ends and the next one's begins.
 _DOC_PATH_RE = re.compile(r"[\w.-]*[\w-](?:/[\w.-]+)*\.(?:md|rst|adoc)\b")
+# A table cell's end, unless escaped: a doc's reference stays in its cell.
+_CELL_END_RE = re.compile(r"(?<!\\)\|")
 
 
 def _slug(heading: str) -> str:
@@ -172,16 +174,20 @@ class _Outline:
 def _targets(line: str, pattern: re.Pattern[str]) -> list[str]:
     """What `line` points at inside the doc `pattern` matches: `#anchor`,
     `§N`, `「name」` and `` §`name` `` written after a mention of its path and
-    before the next doc path. A `§N` inside a `「name」` is part of the name, and one
-    after another doc's path is that doc's -- read otherwise, `glossary.md
+    before the next doc path or table cell. A `§N` inside a `「name」` is
+    part of the name, and one after another doc's path is that doc's --
+    read otherwise, `glossary.md
     §4.25 and implementation.md §12.4` checked `§4.25` against the second
-    doc (project-e plan 63, 268 of 314 flagged lines)."""
+    doc (project-e plan 63, 268 of 314 flagged lines). One in the next cell is
+    not the doc's either (project-e plan 66-3, `| axes.md §8 | 이 문서 §4.14 |`)."""
     targets: list[str] = []
     for mention in pattern.finditer(line):
-        end = next(
+        next_doc = next(
             (m.start() for m in _DOC_PATH_RE.finditer(line, mention.end()) if not _same_doc(m.group(0), mention.group(0))),
             len(line),
         )
+        cell_end = _CELL_END_RE.search(line, mention.end())
+        end = min(next_doc, cell_end.start()) if cell_end else next_doc
         segment = line[mention.end():end]
         if anchor := re.match(_ANCHOR_RE, segment):
             targets.append("#" + anchor.group(1))

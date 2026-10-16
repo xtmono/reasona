@@ -824,3 +824,23 @@ def test_a_heading_with_no_number_after_its_symbol_has_none(tmp_path):
     )
 
     assert _check(repo).stale == ["a.md:1: see docs/deployment.md §3  [gone: §3]"]
+
+
+def test_a_table_cell_ends_the_docs_reference(tmp_path):
+    """project-e plan 66-3, `glossary.md`: a row's `[axes.md](config/axes.md) §8`
+    cell was followed by `이 문서 §4.14` in the next cell, and `§4.14` was
+    checked against axes.md."""
+    repo = _edited_doc_repo(tmp_path, "| docs/deployment.md §1.1 | this document §9.6 |\n")
+
+    refs = _check(repo)
+
+    assert (refs.broken, refs.stale) == ([], [])
+
+
+def test_a_target_in_the_docs_own_cell_is_still_the_docs(tmp_path):
+    repo = _edited_doc_repo(tmp_path, "| docs/deployment.md §2.1 | other |\nsee docs/deployment.md a \\| b §2.1\n")
+
+    assert _check(repo).broken == [
+        "a.md:1: | docs/deployment.md §2.1 | other |  [gone: §2.1]",
+        "a.md:2: see docs/deployment.md a \\| b §2.1  [gone: §2.1]",
+    ]

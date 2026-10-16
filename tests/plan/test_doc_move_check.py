@@ -874,3 +874,50 @@ def test_a_relative_link_is_the_doc_it_resolves_to(tmp_path):
     assert refs.broken == ["b.md:1: [readme](README.md) 「목록」  [gone: 「목록」]"]
     assert (refs.stale, refs.prose) == ([], [])
     assert doc_move_check.referencers(repo, "README.md", []) == ["b.md"]
+
+
+_LABELLED = (
+    "# D\n\n## 1.1 Build\n\n**Port table**. text\n\n- **Gate rule** — text\n\n**`request_id` 채택 규칙.** text\n"
+    "\nsee the **Inline label** here\n"
+)
+
+
+def test_a_name_citing_a_paragraph_label_is_not_dangling(tmp_path):
+    """project-e plan 66-3: six of the closing report's lines cited a paragraph's
+    bold label, `**route `operation` 허용 집합**.`, by name."""
+    repo = _edited_doc_repo(
+        tmp_path,
+        "see docs/deployment.md 「Port table」\nsee docs/deployment.md 「Gate rule」\n"
+        "see docs/deployment.md 「`request_id` 채택 규칙」\n",
+        base_doc=_LABELLED + "\n## 2.1 Gone\n", head_doc=_LABELLED,
+    )
+
+    refs = _check(repo)
+
+    assert (refs.broken, refs.stale) == ([], [])
+
+
+def test_only_a_whole_label_at_a_lines_start_is_cited(tmp_path):
+    repo = _edited_doc_repo(
+        tmp_path, "see docs/deployment.md 「Port」\nsee docs/deployment.md 「Inline label」\n",
+        base_doc=_LABELLED + "\n## 2.1 Gone\n", head_doc=_LABELLED,
+    )
+
+    assert _check(repo).stale == [
+        "a.md:1: see docs/deployment.md 「Port」  [gone: 「Port」]",
+        "a.md:2: see docs/deployment.md 「Inline label」  [gone: 「Inline label」]",
+    ]
+
+
+def test_a_label_the_diff_removed_is_stale_not_broken(tmp_path):
+    """A label is no heading: a PR removing one a line cites is reported,
+    and blocks nothing a heading would not."""
+    repo = _edited_doc_repo(
+        tmp_path, "see docs/deployment.md 「Port table」\n",
+        base_doc=_LABELLED, head_doc=_LABELLED.replace("**Port table**. text\n", ""),
+    )
+
+    refs = _check(repo)
+
+    assert refs.broken == []
+    assert refs.stale == ["a.md:1: see docs/deployment.md 「Port table」  [gone: 「Port table」]"]

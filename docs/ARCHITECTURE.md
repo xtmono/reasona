@@ -15407,11 +15407,16 @@ project-e plan 66-3 (2026-10-16) closed with 31 dangling doc references. Checked
   as for each line. A link written from the repository root by mistake is a broken link this check no
   longer reports. A relative link with a directory part (`../README.md`) was never matched and still is
   not.
+- A `「name」` is found when it is a paragraph's whole bold label at a line's start (`**X**.`, `**X.**`,
+  `- **X** —`; `_Outline.finds()`), six of the lines left after the fixes above. Only on the tree the
+  line points into now: a label the diff removed is `stale`, never `broken`, so no PR blocks on a label.
+  Whole, never a part: project-e docs hold 12,285 such labels, 941 of four characters or fewer.
 
 Tests: `tests/plan/test_doc_move_check.py` (a number after a leading symbol is the heading's, and a symbol
 with no number after it gives none; a target in the next cell is not the doc's, one in the doc's own cell
 or after an escaped `\|` is; a relative link is the doc it resolves to, and its file is no referencer of
-another doc of the same name).
+another doc of the same name; a name citing a whole label at a line's start is found, a part of one or a
+label inside a line is not, and a label the diff removed is stale).
 
 ## 3.319 The closing report lists a dangling doc reference only while it still dangles
 

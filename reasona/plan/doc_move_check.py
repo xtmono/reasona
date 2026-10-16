@@ -120,6 +120,9 @@ def referencers(
 
 
 _HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.MULTILINE)
+# A paragraph's bold label at its line's start, its own `.`/`:` dropped:
+# `**X**.`, `**X.**`, `- **X** —`.
+_LABEL_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?\*\*([^*\n]+?)[.:]?\*\*", re.MULTILINE)
 # A heading's number, after any symbol it leads with: `## ⚠ 3. N+3` is §3.
 _LEADING_NUMBER_RE = re.compile(r"^[^\w\s]*\s*(\d+(?:\.\d+)*)\.?(?:\s|$)")
 # What a reference can point at inside a doc, when written right after its
@@ -146,11 +149,12 @@ def _norm(text: str) -> str:
 @dataclass(frozen=True)
 class _Outline:
     """The headings a doc's text carries, in the three forms a reference
-    names them by."""
+    names them by, and its paragraphs' bold labels."""
 
     slugs: frozenset[str]
     numbers: frozenset[str]
     names: tuple[str, ...]
+    labels: frozenset[str]
 
     @classmethod
     def of(cls, text: str) -> "_Outline":
@@ -159,6 +163,7 @@ class _Outline:
             slugs=frozenset(_slug(h) for h in headings),
             numbers=frozenset(m.group(1) for h in headings if (m := _LEADING_NUMBER_RE.match(h.strip()))),
             names=tuple(_norm(h) for h in headings),
+            labels=frozenset(_norm(label) for label in _LABEL_RE.findall(text)),
         )
 
     def has(self, target: str) -> bool:
@@ -169,6 +174,15 @@ class _Outline:
             return value in self.numbers
         name = _norm(value.strip("「」"))
         return any(name == h or name in h for h in self.names)
+
+    def finds(self, target: str) -> bool:
+        """`has()`, or a `「name」` that is a paragraph's whole bold label
+        (project-e plan 66-3, six lines). Asked of the tree a line points into
+        now, never of the base: a label is no heading, so removing one is
+        reported (`stale`) and never blocks (`broken`). Whole, since a doc
+        holds many short labels (project-e: 12,285, 941 of four characters or
+        fewer) that a part of a name would match by chance."""
+        return self.has(target) or (target[0] == "「" and _norm(target.strip("「」")) in self.labels)
 
 
 def _mentions(line: str, doc: str, rel: str) -> list[re.Match[str]]:
@@ -392,7 +406,7 @@ def check_diff(
                 continue
             where = f"{rel}:{number}: {line.strip()}"
             targets = _targets(line, doc, rel)
-            gone = [t for t in targets if not head.has(t)]
+            gone = [t for t in targets if not head.finds(t)]
             broken = [t for t in gone if base.has(t)]
             if gone and not broken:
                 refs.stale.append(f"{where}  [gone: {', '.join(gone)}]")
@@ -457,7 +471,7 @@ def _dangling_in(workdir: Path, rel: str, doc: str, gone: list[str], head: _Outl
         return []
     lines = []
     for number, line in enumerate(text.splitlines(), start=1):
-        missing = [t for t in _targets(line, doc, rel) if t in gone and not head.has(t)]
+        missing = [t for t in _targets(line, doc, rel) if t in gone and not head.finds(t)]
         if missing:
             lines.append(f"{rel}:{number}: {line.strip()}  [gone: {', '.join(missing)}]")
     return lines

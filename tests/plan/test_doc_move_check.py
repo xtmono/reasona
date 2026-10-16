@@ -799,3 +799,28 @@ def test_the_advisory_is_also_available_per_unit(tmp_path):
 
     assert list(by_unit) == ["1"]
     assert by_unit["1"] == doc_move_check.check(str(plan), repo)
+
+
+def test_a_number_after_a_leading_symbol_is_the_headings_number(tmp_path):
+    """project-e plan 66-3: `rolling-deploy.md`'s `## ⚠ 3.` headings read as
+    unnumbered, so every `§3` pointing at them was reported stale."""
+    repo = _edited_doc_repo(
+        tmp_path, "see docs/deployment.md §3\nsee docs/deployment.md §4\n",
+        base_doc="# D\n\n## ⚠ 3. Ports\n\n## ⚠️ 4. Build\n",
+        head_doc="# D\n\n## ⚠ 3. Ports\n",
+    )
+
+    refs = _check(repo)
+
+    assert refs.broken == ["a.md:2: see docs/deployment.md §4  [gone: §4]"]
+    assert refs.stale == []
+
+
+def test_a_heading_with_no_number_after_its_symbol_has_none(tmp_path):
+    repo = _edited_doc_repo(
+        tmp_path, "see docs/deployment.md §3\n",
+        base_doc="# D\n\n## ⚠ Ports 3\n",
+        head_doc="# D\n\n## ⚠ Ports 3\nmore\n",
+    )
+
+    assert _check(repo).stale == ["a.md:1: see docs/deployment.md §3  [gone: §3]"]

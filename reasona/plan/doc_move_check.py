@@ -120,7 +120,8 @@ def referencers(
 
 
 _HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.MULTILINE)
-_LEADING_NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)*)\.?(?:\s|$)")
+# A heading's number, after any symbol it leads with: `## ⚠ 3. N+3` is §3.
+_LEADING_NUMBER_RE = re.compile(r"^[^\w\s]*\s*(\d+(?:\.\d+)*)\.?(?:\s|$)")
 # What a reference can point at inside a doc, when written right after its
 # path: `doc.md#anchor`, `doc.md §2.1`, `doc.md 「heading」`.
 _ANCHOR_RE = re.compile(r"#([^\s)\]>`'\"]+)")

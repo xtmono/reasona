@@ -15389,3 +15389,14 @@ a unit a second ask would have fixed; that unit waits for a human, and a resume 
 Tests: `tests/test_gh_review.py` (a deferral without a commit blocks the next ask; with a commit, without
 a `DEFERRED:` line, for another check, from a cycle with no CI failure, and after a green CI it does not;
 a failure that clears passes).
+
+## 3.318 A doc reference is read as Markdown writes it
+
+project-e plan 66-3 (2026-10-16) closed with 31 dangling doc references. Checked one by one, none needed a fix:
+`doc_move_check` read the referencing lines in ways Markdown does not.
+
+- A heading's number may follow a leading symbol (`_LEADING_NUMBER_RE`): `## ⚠ 3. N+3` is `§3`. The
+  `⚠ 3.` to `⚠ 7.` headings of two runbooks read as unnumbered, and every `§N` pointing at them as stale.
+
+Tests: `tests/plan/test_doc_move_check.py` (a number after a leading symbol is the heading's, and a symbol
+with no number after it gives none).

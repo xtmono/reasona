@@ -15272,7 +15272,9 @@ the squash no longer carried.
   where stderr's `error:` line lands.
 - `plan_ci_response()` (given `plan_name` and `stage_name`) puts a check another unit shares in
   `CiResponse.shared` instead of the fix prompt, and still keeps its log. `run_gh_review()` blocks the
-  unit on it before any fix, naming the check and the units: fix the base, then resume.
+  unit on it before any fix, naming the check and the units. The first of those units got its fix in its
+  own PR, and a base fix as well would repeat it, so the reason gives both ways out: resume once that
+  PR merges if it fixes the failure, otherwise fix the base and resume. Which one applies is not judged.
 - The first unit to fail has no witness and gets its fix as before. A later unit is held, and so is the
   first one if its fix leaves the same failure.
 

@@ -838,4 +838,6 @@ def test_a_unit_whose_failure_another_unit_shares_is_blocked_without_a_fix(tmp_p
     assert result.passed is False
     assert "bugbot" in result.reason
     assert "pr-9" in result.reason
+    # pr-9 got its fix in its own PR; a base fix as well repeats it.
+    assert "if pr-9's PR fixes it, resume once that PR merges" in result.reason
     assert "fix the base" in result.reason

@@ -737,11 +737,16 @@ def plan_ci_response(
 
 
 def _shared_failure_reason(shared: dict[str, list[str]]) -> str:
-    """The block reason for checks other units of the plan failed the same way."""
+    """The block reason for checks other units of the plan failed the same way.
+
+    The first of those units got its fix in its own PR (§3.313), so a base
+    fix as well would repeat it. Which one applies is a human's call."""
     met = "; ".join(f"{check} as {', '.join(units)} did" for check, units in shared.items())
+    owners = " or ".join(f"{u}'s" for u in dict.fromkeys(u for units in shared.values() for u in units))
     return (
         f"CI fails {met} -- the base or the CI runner carries it, so no fix is dispatched "
-        "here: fix the base, then resume"
+        f"here: if {owners} PR fixes it, resume once that PR merges; otherwise fix the base, "
+        "then resume"
     )
 
 

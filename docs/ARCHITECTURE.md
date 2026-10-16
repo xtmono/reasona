@@ -11613,8 +11613,8 @@ reproduces the incident's key shape and asserts the advisory fires;
 
 Measured on project-e (`61-dev`, plan 61, §PR 4): a build step's `curl` fetch of `protoc` from GitHub's release
 CDN answered 504 -- a transient failure of a third party this PR's code has no control over. `classify_ci_
-failure()`'s `_INFRA_LOG_RE` already exists for exactly this call (§`gh_review.plan_ci_response()`'s Issue
-#79 rationale: a crashed job carries no verdict about the code), but it only recognized GitHub API's OWN
+failure()`'s `_INFRA_LOG_RE` already exists for exactly this call (§`gh_review.plan_ci_response()`'s
+Issue #79 rationale: a crashed job carries no verdict about the code), but it only recognized GitHub API's OWN
 crashes (`HttpError: Server Error`, an action's `##[error]HttpError`) -- a build tool failing to fetch an
 unrelated dependency was never in its shape. The failure reached `dev` as CODE, and `dev` edited the CI
 workflow file it could find near the failure -- an out-of-scope change, discarded, that left the human

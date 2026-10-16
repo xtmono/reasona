@@ -531,6 +531,8 @@ class CiResponse:
     #: those units (`base_ci.record_gh_failure()`). Not a fix: the failure
     #: is the base's or the runner's, and is fixed there once.
     shared: dict[str, list[str]]
+    #: Checks the fix prompt carries.
+    fixing: list[str] = field(default_factory=list)
 
 
 def apply_skips(snap: dict, skipped: list[str]) -> dict:
@@ -642,6 +644,7 @@ def plan_ci_response(
     unresolved: list[str] = []
     unread: list[str] = []
     shared: dict[str, list[str]] = {}
+    fixing: list[str] = []
     excerpts: list[str] = []
 
     for detail in failing_details[:_CI_CHECKS_IN_PROMPT]:
@@ -659,6 +662,7 @@ def plan_ci_response(
             # app's check run): nothing to rerun and no log to classify. The
             # unknown case is CODE, so it surfaces in one cycle instead of never.
             excerpts.append(f"- {name}: no GitHub Actions run behind this check -- no log to read")
+            fixing.append(name)
             continue
 
         # A job that never started has no log: its conclusion settles it
@@ -699,6 +703,7 @@ def plan_ci_response(
                 tail = "\n".join(log_out.splitlines()[-_CI_LOG_LINES:])
                 where = f" (full log: {kept})" if kept else ""
                 excerpts.append(f"### {name}{where}\n```\n{tail}\n```")
+                fixing.append(name)
                 continue
 
         if counts.get(name, 0) >= max_reruns:
@@ -726,7 +731,9 @@ def plan_ci_response(
                 *excerpts,
             ]
         )
-    return CiResponse(rerun=rerun, fix_prompt=prompt, unresolved=unresolved, unread=unread, shared=shared)
+    return CiResponse(
+        rerun=rerun, fix_prompt=prompt, unresolved=unresolved, unread=unread, shared=shared, fixing=fixing,
+    )
 
 
 def _shared_failure_reason(shared: dict[str, list[str]]) -> str:
@@ -735,6 +742,15 @@ def _shared_failure_reason(shared: dict[str, list[str]]) -> str:
     return (
         f"CI fails {met} -- the base or the CI runner carries it, so no fix is dispatched "
         "here: fix the base, then resume"
+    )
+
+
+def _declined_fix_reason(checks: list[str], deferred: list[str]) -> str:
+    """The block reason for a CI failure the last fix deferred without a commit."""
+    return (
+        f"CI still fails {', '.join(checks)}, which the last fix deferred without a commit "
+        f"(DEFERRED: {'; '.join(deferred)}) -- asking again would reverse that scope judgement, so "
+        "no fix is dispatched: fix it outside this unit and resume, or resume as is to ask once more"
     )
 
 
@@ -1447,6 +1463,9 @@ def run_gh_review(
     # dispatch's own most recent `DEFERRED:` account, never independently
     # re-derived from bot-comment markdown.
     deferred_notes: list[str] = []
+    # The CI checks the last fix deferred without a commit, with its
+    # `DEFERRED:` lines: a scope judgement, not asked again (§3.317).
+    declined_ci: tuple[list[str], list[str]] | None = None
     # Short sha of the most recent push that actually landed a commit --
     # what `_snapshot_predates_push()` pins every later verdict against.
     # Updated from BOTH push sites (ordinary actionable cycle and
@@ -2015,6 +2034,8 @@ def run_gh_review(
                     )
                 dispatch_and_push_elapsed = time.monotonic() - dispatch_started_at
                 dispatches.append(result)
+                # Every gate was green: a CI failure after this is a new one.
+                declined_ci = None
                 if deferred_bullets is not None:
                     deferred_notes = deferred_bullets
                 if push_err is not None:
@@ -2112,6 +2133,14 @@ def run_gh_review(
                 # then a resume, clears every unit that met it (§3.313).
                 return GhReviewResult(
                     passed=False, reason=_shared_failure_reason(ci_response.shared),
+                    fix_commits=fix_commits, watcher_calls=watcher_calls,
+                    elapsed_sec=time.monotonic() - start, dispatches=dispatches,
+                    deferred_notes=deferred_notes,
+                )
+            repeated = [n for n in ci_response.fixing if declined_ci and n in declined_ci[0]]
+            if repeated:
+                return GhReviewResult(
+                    passed=False, reason=_declined_fix_reason(repeated, declined_ci[1]),
                     fix_commits=fix_commits, watcher_calls=watcher_calls,
                     elapsed_sec=time.monotonic() - start, dispatches=dispatches,
                     deferred_notes=deferred_notes,
@@ -2275,6 +2304,11 @@ def run_gh_review(
             )
         if landed_new_commit:
             fix_commits.append(post_sha)
+        # No `DEFERRED:` line is no judgement -- a dispatch that timed out or
+        # wrote nothing -- and is asked again.
+        declined_ci = None
+        if ci_response is not None and ci_response.fixing and not landed_new_commit and deferred_bullets:
+            declined_ci = (ci_response.fixing, deferred_bullets)
         if post_sha and post_sha != last_pushed_sha:
             # Re-pinned whenever origin's head actually MOVED, not only
             # when this cycle's OWN dispatch is why -- see

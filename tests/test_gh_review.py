@@ -1387,6 +1387,139 @@ def test_run_gh_review_carries_deferred_notes_into_the_next_actionable_prompt(tm
     assert result.deferred_notes == []  # cycle 2's dispatch reported none
 
 
+_DECLINED = (
+    "DEFERRED: CI test(libs) `cargo metadata --offline` 실패 -- 이 PR 변경과 무관, CI 재실행 필요\n"
+)
+
+
+def _shell_run_no_commit(cmd, workdir, **kw):
+    """Fake `_shell.run` where HEAD never moves: a dispatch commits nothing."""
+    if cmd[:2] == ["git", "rev-parse"]:
+        return 0, "sha0", ""
+    return 0, "", ""
+
+
+def _shell_run_heads(heads):
+    """Fake `_shell.run` whose `git rev-parse` answers `heads` in turn --
+    two per dispatch, before and after: equal is no commit."""
+    it = iter(heads)
+
+    def _fake(cmd, workdir, **kw):
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 0, next(it), ""
+        return 0, "", ""
+
+    return _fake
+
+
+def _watch_fixes(tmp_path, monkeypatch, snapshots, outputs, shell):
+    """`run_gh_review()` over `snapshots`, its n-th fix dispatch answering
+    with `outputs[n]`. Returns the result and the prompts dispatched."""
+    prompts = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, **_):
+        prompts.append(prompt)
+        out = tmp_path / f"raw{len(prompts)}.txt"
+        out.write_text(outputs[len(prompts) - 1], encoding="utf-8")
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=out)
+
+    it = iter(snapshots)
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
+    monkeypatch.setattr(gh_review._shell, "run", shell)
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        poll_interval_seconds=0, run_role_fn=_fn,
+    )
+    return result, prompts
+
+
+def test_a_ci_failure_a_fix_deferred_without_a_commit_is_not_sent_again(tmp_path, monkeypatch):
+    """target-repo plan 66-3, PR 9: fix c1 judged the failing
+    `test (libs)` outside the unit, changed nothing and deferred it. The
+    head and its CI were the same, so c2 got the same request and removed
+    `--offline` -- the scope judgement c1 had made, reversed by asking
+    again. PR 14 took three asks."""
+    result, prompts = _watch_fixes(
+        tmp_path, monkeypatch, [_snap(ci="failing"), _snap(ci="failing")], [_DECLINED], _shell_run_no_commit,
+    )
+
+    assert len(prompts) == 1
+    assert result.passed is False
+    assert "lint" in result.reason
+    assert "CI 재실행 필요" in result.reason
+
+
+def test_a_deferral_that_came_with_a_commit_is_fixed_again(tmp_path, monkeypatch):
+    result, prompts = _watch_fixes(
+        tmp_path, monkeypatch, [_snap(ci="failing"), _snap(ci="failing"), _snap()],
+        [_DECLINED, "FIXED: x\n"], _shell_run_landing_commits(),
+    )
+
+    assert len(prompts) == 2
+    assert result.passed, result.reason
+
+
+def test_a_fix_with_no_commit_and_no_deferral_is_fixed_again(tmp_path, monkeypatch):
+    """No `DEFERRED:` line is no scope judgement -- a dispatch that ran out
+    of time or wrote nothing -- so the failure is asked about again."""
+    result, prompts = _watch_fixes(
+        tmp_path, monkeypatch, [_snap(ci="failing"), _snap(ci="failing"), _snap()],
+        ["", "FIXED: x\n"], _shell_run_no_commit,
+    )
+
+    assert len(prompts) == 2
+    assert result.passed, result.reason
+
+
+def test_a_deferred_ci_failure_that_clears_does_not_block(tmp_path, monkeypatch):
+    """The deferral still rides as backlog once every gate is green."""
+    result, prompts = _watch_fixes(
+        tmp_path, monkeypatch, [_snap(ci="failing"), _snap(), _snap()], [_DECLINED, ""], _shell_run_no_commit,
+    )
+
+    assert sum("CI is failing" in p for p in prompts) == 1
+    assert result.passed, result.reason
+
+
+def test_a_deferral_does_not_outlive_a_green_ci(tmp_path, monkeypatch):
+    """CI went green and a backlog cleanup moved the head: a later failure
+    of the same check is a new one, not the deferred one."""
+    result, prompts = _watch_fixes(
+        tmp_path, monkeypatch, [_snap(ci="failing"), _snap(), _snap(ci="failing"), _snap()],
+        [_DECLINED, "FIXED: nit\n", "FIXED: x\n"], _shell_run_heads(["a", "a", "a", "b", "b", "c"]),
+    )
+
+    assert sum("CI is failing" in p for p in prompts) == 2
+    assert result.passed, result.reason
+
+
+def test_a_different_check_failing_after_a_deferral_is_fixed(tmp_path, monkeypatch):
+    other = _snap(ci="failing")
+    other["ci"]["failing_checks"] = ["unit-tests"]
+    result, prompts = _watch_fixes(
+        tmp_path, monkeypatch, [_snap(ci="failing"), other, _snap()],
+        [_DECLINED, "FIXED: x\n"], _shell_run_no_commit,
+    )
+
+    assert len(prompts) == 2
+    assert result.passed, result.reason
+
+
+def test_a_deferral_from_a_fix_without_ci_does_not_block_ci(tmp_path, monkeypatch):
+    """A compliance-only cycle's deferral says nothing about a CI failure
+    that shows up later."""
+    result, prompts = _watch_fixes(
+        tmp_path, monkeypatch,
+        [_snap(compliance="fail", comp_body="fix this"), _snap(ci="failing"), _snap()],
+        ["DEFERRED: a leftover nit\n", "FIXED: x\n", "FIXED: nit\n"], _shell_run_no_commit,
+    )
+
+    assert len(prompts) >= 2
+    assert result.passed, result.reason
+
+
 def test_run_gh_review_terminal_with_backlog_dispatches_a_backlog_only_cycle(tmp_path, monkeypatch):
     """`terminal` with a non-empty backlog and budget remaining is the ONE
     case that does not return immediately -- one more cycle, built from

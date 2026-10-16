@@ -1,5 +1,5 @@
 {
-  // ci.doc's lint config -- `.reasona/reasona.yaml`'s `ci.doc` command.
+  // ci.doc's lint config -- `.reasona/reasona.yml`'s `ci.doc` command.
   // Default markdownlint-cli2 rules assume an 80-char, git-flavored-strict
   // house style this repo never adopted (long prose lines, unlabeled code
   // fences, mixed list markers). The rules below are turned off because

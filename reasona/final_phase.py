@@ -424,6 +424,84 @@ def run_sync_cycle(
     changed = False
     substantive = False
     cycle = 0
+
+    def _merge_ci(pre_head: str | None, dev_limits: dict, models: dict) -> str | None:
+        """Run the CI check on the merge commit just made, and dev fix rounds
+        while it fails. Returns why the unit blocks, or `None` once it passes.
+        `pre_head` is HEAD before the merge."""
+        # The unit's whole diff against the base it just merged picks the
+        # check: a unit with no source of its own brings none to meet the
+        # base's code, so its merge commit gets the check its fixes get.
+        change_kind = ci_gate.classify_change(workdir, base)
+        project_cfg, global_cfg = config_file.load_project(log_workdir), config_file.load_global()
+        sync_ci_command = {
+            "source": config_file.resolve_ci_command("fast", project_cfg, global_cfg),
+            "doc": config_file.resolve_ci_command("doc", project_cfg, global_cfg),
+            "neither": None,
+        }[change_kind]
+        if skip := ci_gate.checks_skip(ci_scope, log_workdir):
+            console.report(pr_title, f"{label}: CI on the merge commit skipped by {skip}")
+            sync_ci_command = None
+        # Folded into the resolution commit before the gate reads it. The
+        # baseline is `pre_head` -- only how the formatter knows this
+        # dispatch committed something of its own to amend, never a revert
+        # target: nothing here calls `ci_gate.discard()`.
+        ci_format_command = config_file.resolve_ci_command(
+            "format", config_file.load_project(log_workdir), config_file.load_global(),
+        )
+        console.report(
+            pr_title, f"{label}: running {change_kind} CI check on the merge commit ({sync_ci_command!r})",
+        )
+        ci_run = ci_fix.note_formatted(
+            ci_gate.run_fast(
+                workdir, sync_ci_command, pre_fix_head=pre_head,
+                timeout=dev_limits["ci_fast_timeout_s"],
+                format_command=ci_format_command,
+            ),
+            subject=pr_title, what=f"{label}: sync CI",
+        )
+        # Fix rounds share this function's `cycle` counter with the conflict
+        # fix above, so every dispatch this sync makes carries its own name.
+        pre_ci_fix_head: str | None = None
+
+        def _sync_ci_fix(round_num: int, prompt: str, fail_log: str | None) -> None:
+            nonlocal cycle, pre_ci_fix_head
+            cycle += 1
+            pre_ci_fix_head = _head_sha(workdir)
+            ci_fix_result = run_role_fn(
+                workdir=workdir, role="backend", label=f"{label}-ci",
+                title=f"{pr_title} -- fix sync CI failure c{cycle}",
+                phase=naming_phase, name_scope=naming_scope, suffix=("sync", "ci"),
+                prompt=prompt, model=models["dev"], rundir=rundir, cycle=cycle,
+            )
+            dispatches.append(ci_fix_result)
+            if stage_name:
+                cycles_log.record_dispatch(
+                    workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+                    stage="sync", cycle=cycle,
+                    role=ci_fix_result.role, model=models["dev"],
+                    result=ci_fix_result.review_result, error_detail=ci_fix_result.error_detail,
+                    session_id=ci_fix_result.session_id or None,
+                    returncode=ci_fix_result.returncode, duration_seconds=ci_fix_result.duration_seconds,
+                    started_at=ci_fix_result.started_at, timed_out=ci_fix_result.timed_out, ci_fail_log=fail_log,
+                )
+
+        sync_fixes = ci_fix.run_rounds(
+            ci_run,
+            rerun=lambda: ci_gate.run_fast(
+                workdir, sync_ci_command, pre_fix_head=pre_ci_fix_head,
+                timeout=dev_limits["ci_fast_timeout_s"],
+                format_command=ci_format_command,
+            ),
+            dispatch=_sync_ci_fix, lead=SYNC_CI_FIX_LEAD,
+            budget=budget, stage="sync", limits=lambda: dev_limits,
+            subject=pr_title, what=f"{label}: sync CI", preserve_dir=rundir,
+        )
+        if not sync_fixes.ci.passed:
+            why = "unchanged by the last fix" if sync_fixes.repeat else "budget exhausted"
+            return f"sync CI {ci_fix.block_summary(sync_fixes.ci, rundir)} and {why}"
+        return None
+
     while True:
         # Re-resolved every iteration -- same reasoning as `pr_cycle.py`'s
         # review/scan loops.
@@ -508,80 +586,9 @@ def run_sync_cycle(
         # ignoring a CI failure -- so instead the CI-fail/re-fix exchange
         # happens right here, still spending from the same `"sync"` budget,
         # before control ever reaches the top of the outer loop again.
-        # The unit's whole diff against the base it just merged picks the
-        # check: a unit with no source of its own brings none to meet the
-        # base's code, so its merge commit gets the check its fixes get.
-        change_kind = ci_gate.classify_change(workdir, base)
-        project_cfg, global_cfg = config_file.load_project(log_workdir), config_file.load_global()
-        sync_ci_command = {
-            "source": config_file.resolve_ci_command("fast", project_cfg, global_cfg),
-            "doc": config_file.resolve_ci_command("doc", project_cfg, global_cfg),
-            "neither": None,
-        }[change_kind]
-        if skip := ci_gate.checks_skip(ci_scope, log_workdir):
-            console.report(pr_title, f"{label}: CI on the merge commit skipped by {skip}")
-            sync_ci_command = None
-        # Folded into the resolution commit before the gate reads it. The
-        # baseline is `pre_conflict_head` -- only how the formatter knows this
-        # dispatch committed something of its own to amend, never a revert
-        # target: nothing here calls `ci_gate.discard()`.
-        ci_format_command = config_file.resolve_ci_command(
-            "format", config_file.load_project(log_workdir), config_file.load_global(),
-        )
-        console.report(
-            pr_title, f"{label}: running {change_kind} CI check on the merge commit ({sync_ci_command!r})",
-        )
-        ci_run = ci_fix.note_formatted(
-            ci_gate.run_fast(
-                workdir, sync_ci_command, pre_fix_head=pre_conflict_head,
-                timeout=dev_limits["ci_fast_timeout_s"],
-                format_command=ci_format_command,
-            ),
-            subject=pr_title, what=f"{label}: sync CI",
-        )
-        # Fix rounds share this function's `cycle` counter with the conflict
-        # fix above, so every dispatch this sync makes carries its own name.
-        pre_ci_fix_head: str | None = None
-
-        def _sync_ci_fix(round_num: int, prompt: str, fail_log: str | None) -> None:
-            nonlocal cycle, pre_ci_fix_head
-            cycle += 1
-            pre_ci_fix_head = _head_sha(workdir)
-            ci_fix_result = run_role_fn(
-                workdir=workdir, role="backend", label=f"{label}-ci",
-                title=f"{pr_title} -- fix sync CI failure c{cycle}",
-                phase=naming_phase, name_scope=naming_scope, suffix=("sync", "ci"),
-                prompt=prompt, model=models["dev"], rundir=rundir, cycle=cycle,
-            )
-            dispatches.append(ci_fix_result)
-            if stage_name:
-                cycles_log.record_dispatch(
-                    workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
-                    stage="sync", cycle=cycle,
-                    role=ci_fix_result.role, model=models["dev"],
-                    result=ci_fix_result.review_result, error_detail=ci_fix_result.error_detail,
-                    session_id=ci_fix_result.session_id or None,
-                    returncode=ci_fix_result.returncode, duration_seconds=ci_fix_result.duration_seconds,
-                    started_at=ci_fix_result.started_at, timed_out=ci_fix_result.timed_out, ci_fail_log=fail_log,
-                )
-
-        sync_fixes = ci_fix.run_rounds(
-            ci_run,
-            rerun=lambda: ci_gate.run_fast(
-                workdir, sync_ci_command, pre_fix_head=pre_ci_fix_head,
-                timeout=dev_limits["ci_fast_timeout_s"],
-                format_command=ci_format_command,
-            ),
-            dispatch=_sync_ci_fix, lead=SYNC_CI_FIX_LEAD,
-            budget=budget, stage="sync", limits=lambda: dev_limits,
-            subject=pr_title, what=f"{label}: sync CI", preserve_dir=rundir,
-        )
-        if not sync_fixes.ci.passed:
-            why = "unchanged by the last fix" if sync_fixes.repeat else "budget exhausted"
-            return (
-                "blocked", f"sync CI {ci_fix.block_summary(sync_fixes.ci, rundir)} and {why}",
-                dispatches, changed, substantive,
-            )
+        blocked = _merge_ci(pre_conflict_head, dev_limits, models)
+        if blocked:
+            return "blocked", blocked, dispatches, changed, substantive
 
         # Mirrored, not pushed to the PR branch: see `push_backup()`'s own
         # docstring for why the final phase batches its PR-branch push to

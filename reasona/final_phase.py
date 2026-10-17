@@ -451,9 +451,10 @@ def run_sync_cycle(
         ci_format_command = config_file.resolve_ci_command(
             "format", config_file.load_project(log_workdir), config_file.load_global(),
         )
-        console.report(
-            pr_title, f"{label}: running {change_kind} CI check on the merge commit ({sync_ci_command!r})",
-        )
+        if sync_ci_command:
+            console.report(
+                pr_title, f"{label}: running {change_kind} CI check on the merge commit ({sync_ci_command!r})",
+            )
         ci_run = ci_fix.note_formatted(
             ci_gate.run_fast(
                 workdir, sync_ci_command, pre_fix_head=pre_head,

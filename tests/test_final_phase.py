@@ -5233,6 +5233,8 @@ def test_sync_cycle_reports_its_ci_check_via_console(tmp_path, monkeypatch):
     work = _repo_with_conflicting_origin(tmp_path)
     reports: list[tuple[str, str]] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+    monkeypatch.setattr(final_phase.config_file, "load_project", lambda _w: {"ci": {"fast": "FAST"}})
+    monkeypatch.setattr(final_phase.ci_gate, "classify_change", lambda workdir, base: "source")
     monkeypatch.setattr(final_phase.ci_gate, "run_fast", lambda *a, **kw: ci_gate.CiRun(ci_gate.CiOutcome.PASS, ""))
 
     def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
@@ -5312,6 +5314,15 @@ def test_ci_checks_pr_skips_the_pre_ship_sync_ci(tmp_path, monkeypatch):
     )
     assert ran == []
     assert any("skipped by ci.checks=pr" in m for m in reports)
+    assert not any("running" in m for m in reports)
+
+
+def test_sync_ci_reports_no_run_when_no_check_applies(tmp_path, monkeypatch):
+    """A unit with neither source nor docs gets no check on its merge
+    commit, so the console must not claim one ran."""
+    ran, reports = _merge_commit_ci_commands(tmp_path, monkeypatch, "neither")
+    assert ran == []
+    assert not any("CI check on the merge commit" in m for m in reports)
 
 
 def test_ci_checks_pr_keeps_a_final_round_sync_ci(tmp_path, monkeypatch):

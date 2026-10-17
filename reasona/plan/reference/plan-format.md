@@ -354,7 +354,7 @@ are spelled out in the source. Do it **exhaustively**, in this order:
    - **List the documents that state what a PR changes.** When a PR changes behaviour a document
      describes, find every document that states the changed fact — by concept, not by one phrasing — and
      name each in Items and in `files`. A stale document is the most common late finding in some projects
-     (a third of project-e's `final_audit` MUST_FIX findings), and a document entry adds no serialization.
+     (a third of the `final_audit` MUST_FIX findings in one target repository), and a document entry adds no serialization.
    - **Declare a rule several PRs follow as a shared section.** A rule that applies to a run of PRs (how
      every doc split leaves an index, how every module split names its files) goes in one section headed
      `## <title> [shared: <key>]`, and each PR it rules lists the key in `shared:`. Only the units that list

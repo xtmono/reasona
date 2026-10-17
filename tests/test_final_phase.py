@@ -4255,7 +4255,7 @@ def test_no_files_declared_at_all_reports_nothing(monkeypatch):
 
 def test_files_the_unit_widened_are_reported_as_widened_not_undeclared(monkeypatch):
     """project-e plan 65-1: 89 files read as undeclared, of which 71 the unit had
-    added to its own `files:` (plan-rules §6) and 17 were the plan document
+    added to its own `files:` and 17 were the plan document
     that addition is written in. One was really undeclared."""
     reports = []
     from reasona import console

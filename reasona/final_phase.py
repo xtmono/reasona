@@ -2038,8 +2038,9 @@ def _report_undeclared_files(
 
     `live` is `_live_manifest()`'s read: the unit's `files:` as its
     worktree's plan now reads, then the plan document. A unit widens its
-    own `files:` there (plan-rules §6), and judged against the startup
-    snapshot every such file and the plan document itself read as
+    own `files:` there (`plan_contract` reports it as `unit-files`, never
+    blocking), and judged against the startup snapshot every such file
+    and the plan document itself read as
     undeclared -- project-e plan 65-1: 89 reported, 71 widened by the unit, 17
     the plan document, 1 really undeclared. What the unit widened is
     reported apart: it is how far make-plan's `files:` fell short."""

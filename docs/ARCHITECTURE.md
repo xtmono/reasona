@@ -11822,8 +11822,8 @@ cycle and trusts a newly-added `files:` entry exactly when this unit's own diff 
 (its own docstring, matching `compliance.md`'s poc-scope reviewer check: "add the file to THIS unit's
 manifest entry [if] it genuinely belongs here"), and `plan_contract.py` tags a `unit-files` change
 `REPORTED`, never `BLOCKING` -- no `--accept-plan-change` needed. dev simply never knew this path was
-sanctioned; the target repository's own convention (its `agent/plan-rules.md §3`, treating the merged plan
-document as frozen) is what dev fell back to instead. Fix: `role_prompt.fix_task()` gained one paragraph,
+sanctioned; the target repository's own convention (its plan rules, treating the merged plan document as
+frozen) is what dev fell back to instead. Fix: `role_prompt.fix_task()` gained one paragraph,
 right after the existing scope-decline sentence, telling dev that widening THIS unit's own `files:` entry
 in the plan document is a tracked, non-blocking remedy when the fix genuinely belongs here and its own
 commit actually touches the file -- decline only when the change does not belong in this unit at all.
@@ -12057,7 +12057,7 @@ evidence the check already knew to permit it). All four sentences name the concr
 own pr-13 report asked for explicitly ("what is the supported rescoping procedure"): add the file to this
 unit's own `files:` entry in the same commit -- never revert, never flag as a policy violation. `bugbot.md`
 and `compliance.md` are unchanged: bugbot never judges project convention, and compliance's own poc-scope
-paragraph already states this exact remedy (`agent/plan-rules.md §3`'s own text, quoted verbatim in an
+paragraph already states this exact remedy (the target repository's plan rules, quoted verbatim in an
 earlier entry).
 
 The second pr-13 observation (differently-worded MUST_FIX text at the same location evading key-based
@@ -13538,8 +13538,8 @@ a panic its tail lost; a prompt with no first error has no such block.
 
 ## 3.248 Undeclared files are judged against what the unit widened `files:` to
 
-A unit adds a file it could not foresee to its own `files:` in the plan (target-repo
-`agent/plan-rules.md` §6). `_report_undeclared_files()` and the end-of-run scope line compared the diff
+A unit adds a file it could not foresee to its own `files:` in the plan, as the target repository's plan
+rules allow. `_report_undeclared_files()` and the end-of-run scope line compared the diff
 against the startup snapshot, so every such file, and the plan document the addition is written in,
 read as undeclared. Plan 65-1: 89 files in 18 units were reported; 71 the units had widened `files:`
 to, 17 were the plan document, 1 was really undeclared.

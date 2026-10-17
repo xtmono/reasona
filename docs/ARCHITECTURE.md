@@ -15515,3 +15515,26 @@ Tests: `tests/test_open_decisions.py` (a changed item shows its changed words un
 paragraph moved with an edit shows only the changed words under both headings; dissimilar text is shown
 whole, not paired; two changed paragraphs are each paired with their own successor),
 `tests/plan/test_orchestrate.py` (the detail file holds the changed words).
+
+## 3.324 A clean merge into the unit's own source is checked
+
+`run_sync_cycle()` ran the CI check on a merge commit only when dev had resolved a conflict in it. A
+merge with no conflict returned at once, and nothing built the merged tree before it shipped:
+`final_audit` reads the unit's diff and builds nothing, and a merge after its last round is outside
+what it read. Two units changing one source file can break the build with no conflict -- one renames a
+name the other still calls -- and units sharing a source file are to run at once (§3.325). Post-merge
+CI on the base reports such a break after it landed, when other units' fixes stop on it.
+
+- Before merging, `run_sync_cycle()` records HEAD. When the merge brought a change into a file the
+  unit's branch changes too, and that file is source as `ci_gate.classify_change()` counts it,
+  `ci_gate.merged_into_own_source()` says so and the merge gets the check a conflict resolution gets:
+  `ci.fast` (or `ci.doc`), `ci.checks` honored, dev fix rounds from the `"sync"` budget.
+- The check and its fix rounds moved into `run_sync_cycle()`'s nested `_merge_ci()`, shared by both
+  paths.
+- A fix commit sets `changed`, so `final_audit` and `ship_gate` run again on it, and is mirrored to the
+  backup ref.
+- A merge that brought only other files, or a doc both changed, returns as before.
+
+Tests: `tests/test_final_phase.py` (a clean merge into the unit's source file runs `ci.fast`; one into
+other files or a shared doc runs none; a failing check is fixed and sets `changed`; one that never
+passes blocks).

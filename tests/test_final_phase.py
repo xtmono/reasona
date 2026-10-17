@@ -5440,6 +5440,127 @@ def test_sync_cycle_stops_when_the_merge_ci_failure_never_changes(tmp_path, monk
     assert budget.sync_cycles < MAX_SYNC_CYCLES
 
 
+_LINES = "".join(f"line {n}\n" for n in range(1, 11))
+
+
+def _repo_with_moved_origin(tmp_path, *, origin_edits: dict[str, str]):
+    """A work repo whose branch changed `src/a.rs` line 1 and `notes.md`
+    line 1, while `origin/main` moved on with `origin_edits` (path ->
+    content). Every edit stays clear of the work branch's own lines, so the
+    sync merges with no conflict."""
+    seed, origin, work, other = (tmp_path / n for n in ("seed", "origin.git", "work", "other"))
+    (seed / "src").mkdir(parents=True)
+    for name in ("src/a.rs", "src/b.rs", "notes.md"):
+        (seed / name).write_text(_LINES)
+    _git(["init", "-q", "-b", "main"], seed)
+    _git(["add", "-A"], seed)
+    _git(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], seed)
+    _git(["clone", "-q", "--bare", str(seed), str(origin)], tmp_path)
+
+    for clone in (work, other):
+        _git(["clone", "-q", str(origin), str(clone)], tmp_path)
+        _git(["-C", str(clone), "config", "user.email", "t@t"], tmp_path)
+        _git(["-C", str(clone), "config", "user.name", "t"], tmp_path)
+
+    for name in ("src/a.rs", "notes.md"):
+        (work / name).write_text(_LINES.replace("line 1\n", "work 1\n"))
+    _git(["-C", str(work), "commit", "-qam", "work change"], tmp_path)
+
+    for name, content in origin_edits.items():
+        (other / name).write_text(content)
+    _git(["-C", str(other), "commit", "-qam", "origin change"], tmp_path)
+    _git(["-C", str(other), "push", "-q", "origin", "main"], tmp_path)
+    return work
+
+
+_LAST_LINE_EDIT = _LINES.replace("line 10\n", "origin 10\n")
+
+
+def _clean_sync(tmp_path, monkeypatch, origin_edits, ci_results, run_role_fn=None):
+    """`run_sync_cycle()` over `_repo_with_moved_origin()`, with `ci.fast`
+    answering `ci_results` in turn. Returns the call's result, the work
+    repo and the commands CI ran."""
+    work = _repo_with_moved_origin(tmp_path, origin_edits=origin_edits)
+    ran: list[str] = []
+    results = iter(ci_results)
+    monkeypatch.setattr(final_phase.config_file, "load_project", lambda _w: {"ci": {"fast": "FAST"}})
+
+    def _fake_run_fast(workdir, command, **kw):
+        if command:
+            ran.append(command)
+        return next(results)
+
+    monkeypatch.setattr(final_phase.ci_gate, "run_fast", _fake_run_fast)
+    result = final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        run_role_fn=run_role_fn or (lambda **kw: pytest.fail("must not dispatch dev")),
+    )
+    return result, work, ran
+
+
+_CI_PASS = ci_gate.CiRun(ci_gate.CiOutcome.PASS, "")
+
+
+def test_a_clean_sync_into_a_source_file_the_unit_changed_runs_ci(tmp_path, monkeypatch):
+    """Two units editing one source file may run at once. A merge with no
+    conflict can still break the build -- one renames a name the other
+    still calls -- and nothing else builds the merged tree before it
+    ships."""
+    (status, _, dispatches, changed, _), _, ran = _clean_sync(
+        tmp_path, monkeypatch, {"src/a.rs": _LAST_LINE_EDIT}, [_CI_PASS],
+    )
+    assert status == "ok" and ran == ["FAST"]
+    assert dispatches == [] and changed is False
+
+
+def test_a_clean_sync_into_other_files_runs_no_ci(tmp_path, monkeypatch):
+    (status, _, _, changed, _), _, ran = _clean_sync(
+        tmp_path, monkeypatch, {"src/b.rs": _LAST_LINE_EDIT}, [],
+    )
+    assert status == "ok" and ran == [] and changed is False
+
+
+def test_a_clean_sync_into_a_shared_doc_runs_no_ci(tmp_path, monkeypatch):
+    """Units sharing only a doc always ran at once and synced with no
+    check; that stays as it was."""
+    (status, _, _, _, _), _, ran = _clean_sync(
+        tmp_path, monkeypatch, {"notes.md": _LAST_LINE_EDIT}, [],
+    )
+    assert status == "ok" and ran == []
+
+
+def test_a_clean_sync_whose_ci_fails_is_fixed_and_marked_changed(tmp_path, monkeypatch):
+    """The fix is new code on top of what final_audit read, so `changed`
+    asks the caller to audit again."""
+    def _fix(*, workdir, role, cycle, **_):
+        (workdir / "src" / "b.rs").write_text("fixed\n")
+        _git(["commit", "-qam", "fix"], workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    (status, _, dispatches, changed, _), work, ran = _clean_sync(
+        tmp_path, monkeypatch, {"src/a.rs": _LAST_LINE_EDIT},
+        [ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "boom"), _CI_PASS], run_role_fn=_fix,
+    )
+    assert status == "ok" and ran == ["FAST", "FAST"]
+    assert len(dispatches) == 1 and changed is True
+    assert (work / "src" / "b.rs").read_text() == "fixed\n"
+
+
+def test_a_clean_sync_whose_ci_never_passes_blocks(tmp_path, monkeypatch):
+    runs = iter(range(100))
+    failures = [ci_gate.CiRun(ci_gate.CiOutcome.FAIL, f"broken {next(runs)}") for _ in range(MAX_SYNC_CYCLES + 1)]
+    (status, reason, _, _, _), _, _ = _clean_sync(
+        tmp_path, monkeypatch, {"src/a.rs": _LAST_LINE_EDIT}, failures,
+        run_role_fn=lambda *, role, cycle, **_: RoleRunResult(
+            role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=Path("/dev/null"),
+        ),
+    )
+    assert status == "blocked" and "sync CI failed" in reason
+
+
 def test_sync_cycle_gives_up_after_its_budget_is_exhausted(tmp_path):
     work = _repo_with_conflicting_origin(tmp_path)
     budget = FixBudget()

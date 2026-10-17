@@ -174,6 +174,18 @@ def classify_change(workdir: Path, base_branch: str | None) -> str:
     return "neither"
 
 
+
+def merged_into_own_source(workdir: Path, pre_merge: str, base_branch: str) -> bool:
+    """Whether the merge that moved HEAD from `pre_merge` brought a change
+    into a source file this unit's branch changes too. Two units editing
+    one source file may run at once, and their merge can break the build
+    with no conflict at all: one renames a name the other still calls.
+    Source is what `classify_change()` calls source. A merge that moved
+    nothing, or a `git` failure, reads as no."""
+    incoming = set(_git_lines(["diff", "--name-only", pre_merge, "HEAD"], workdir))
+    own = set(_git_lines(["diff", "--name-only", f"{base_branch}...HEAD"], workdir))
+    return any(Path(f).suffix.lower() not in _NON_SOURCE_EXTENSIONS for f in incoming & own)
+
 class CiScope(Enum):
     """Where a local gate sits relative to the PR, which is what `ci.checks`
     switches on (`config_file.CI_CHECKS`)."""

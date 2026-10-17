@@ -407,9 +407,11 @@ def run_sync_cycle(
     `ledger.stop_requested()` honored right before what would have been
     this call's own conflict-fix dispatch -- see that function's own
     module comment). `changed` is True iff a
-    conflict-resolution commit was made this call -- the caller uses it to
-    decide whether `final_audit` and `ship_gate` need to run again on top
-    of it. `substantive` is True iff ANY conflict resolution this call made
+    conflict-resolution commit, or a fix for the merge's CI, was made this
+    call -- the caller uses it to decide whether `final_audit` and
+    `ship_gate` need to run again on top of it. A merge with no conflict
+    gets the same CI check when it changed a source file this unit changed
+    too (`ci_gate.merged_into_own_source()`). `substantive` is True iff ANY conflict resolution this call made
     was self-reported (`parse_conflict_kind()`) as substantive rather than
     mechanical -- `run_final_phase()` uses it to force a full
     `pr_cycle.run_pr_cycle()` re-review before the unit is allowed past
@@ -514,8 +516,23 @@ def run_sync_cycle(
         # conclude the merge with a commit. A no-op when nothing is
         # in progress.
         _run(["git", "merge", "--abort"], workdir)
+        pre_sync_head = _head_sha(workdir)
         ok, reason = sync_main(workdir, base=base)
+        if ok and (pre_sync_head is None or not ci_gate.merged_into_own_source(workdir, pre_sync_head, base)):
+            return "ok", reason, dispatches, changed, substantive
+
+        # A merge with no conflict that brought another unit's change into
+        # a source file this unit changed too: nothing else builds the
+        # merged tree before it ships (`ci_gate.merged_into_own_source()`).
         if ok:
+            console.report(pr_title, f"{label}: base changed this unit's source files, checking the merge")
+            merge_head = _head_sha(workdir)
+            blocked = _merge_ci(pre_sync_head, dev_limits, models)
+            if blocked:
+                return "blocked", blocked, dispatches, changed, substantive
+            if _head_sha(workdir) != merge_head:
+                changed = True
+                push_backup(workdir, plan_name=plan_name, stage_name=stage_name, label=f"{label} merge CI fix")
             return "ok", reason, dispatches, changed, substantive
 
         conflicted = _conflicted_files(workdir)

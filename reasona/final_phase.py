@@ -4004,9 +4004,9 @@ def run_final_stage(
     """gh -> pre-ship sync -> gh-pr -> gh-review -> final phase (sync ->
     final_audit -> ship_gate) -> squash-merge.
 
-    Ordering matches worker.md's actual pipeline (`~/repository/
-    target-dev-plugins/plugins/dev/skills/dev-ralf/reference/worker.md`
-    -> *Ship via /gh-pr* / *Final phase*), not the order this function used
+    Ordering matches worker.md's actual pipeline (`target-dev-plugins/
+    plugins/dev/skills/dev-ralf/reference/worker.md` -> *Ship via
+    /gh-pr* / *Final phase*), not the order this function used
     to run in. worker.md syncs main TWICE: once here, before gh-pr/gh-review
     even start ("sync to main FIRST -- before any CI runs"), and once more
     INSIDE the final phase's round loop, positioned deliberately AFTER

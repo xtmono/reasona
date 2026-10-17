@@ -19,7 +19,7 @@ Nothing else in this pipeline shares it with another unit, so there is
 nothing left to interleave.
 
 **Branch naming is unit-based, not issue-based, on purpose.** `/gh-pr`
-(`~/repository/target-dev-plugins/plugins/dev/skills/gh-pr/SKILL.md` §6) names
+(`target-dev-plugins/plugins/dev/skills/gh-pr/SKILL.md` §6) names
 its branch `issue/<N>-<slug>` because it can be invoked as a standalone
 skill against whatever the caller already has checked out, so it has to
 create its OWN branch from scratch. reasona never calls its gh-pr port

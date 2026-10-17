@@ -129,7 +129,7 @@ def parse_spec(raw: str, role: str) -> ModelSpec:
     if agent == "internal":
         raise ModelSpecError(
             f"{role}: model spec {raw!r} names agent 'internal', which has no executor in this "
-            "driver -- dev-ralf and plan-ralf run it as a nested subagent through the Agent tool, "
+            "driver -- it runs only as a nested subagent through an agent's own Agent tool, "
             "and a Python driver has no Agent tool to build one on"
         )
     if agent not in AGENT_NAMES:

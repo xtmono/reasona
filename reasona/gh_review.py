@@ -1,4 +1,4 @@
-"""Ports `/gh-review`'s auto-fix loop (`~/repository/target-dev-plugins/
+"""Ports `/gh-review`'s auto-fix loop (`target-dev-plugins/
 plugins/dev/skills/gh-review/SKILL.md` §3): poll `gh_review_watch`'s three
 signals (CI, Compliance Review, Claude BugBot Analysis) on the PR's
 current head SHA, dispatch dev against whatever is actionable, push once,

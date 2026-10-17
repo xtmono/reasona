@@ -22,7 +22,7 @@ from reasona.finding_adapter import MISSING_BLOCK_CAUSE, PR_META_PATH, Finding, 
 from reasona.plan_compile import covers, is_source
 
 # dev-ralf-renewal-claude.md §3.9 -- stage caps + one binding total.
-# Every value matched against `~/repository/target-dev-plugins/plugins/dev/
+# Every value matched against `target-dev-plugins/plugins/dev/
 # skills/dev-ralf/tools/budget.py`'s `STAGE_CAPS` (the single authority
 # there since it absorbed the arithmetic worker.md used to restate) and
 # worker.md's own section headings: review 8, scan 8, final 3, sync 3,

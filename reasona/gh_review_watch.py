@@ -1,4 +1,4 @@
-"""Ports `/gh-review`'s watcher (`~/repository/target-dev-plugins/plugins/dev/
+"""Ports `/gh-review`'s watcher (`target-dev-plugins/plugins/dev/
 skills/gh-review/tools/watch.py`) -- near verbatim. The original is already
 pure Python + `gh api graphql` subprocess calls with zero LLM involvement
 (a deterministic classifier over GraphQL JSON), so it needed no redesign to

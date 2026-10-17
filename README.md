@@ -888,7 +888,7 @@ It checks every plan against today's tree and splits each absent name by
 history -- present but unsearched, gone since, only its last segment, never
 written -- then replays every shipped unit under `.reasona/log/dev/` against
 the files its PR changed (`gh` must be logged in). `docs/ARCHITECTURE.md`
-§3.127 records what target-repo measured.
+§3.127 records what one target repository measured.
 
 ## Reformatting an existing PRD (`make-prd`)
 

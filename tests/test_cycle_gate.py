@@ -104,7 +104,7 @@ def test_recheck_route_stays_full_when_the_spill_includes_source(tmp_path, sourc
 
 
 def test_every_stage_cap_matches_dev_ralfs_budget_py():
-    """Pinned against `~/repository/target-dev-plugins/plugins/dev/skills/
+    """Pinned against `target-dev-plugins/plugins/dev/skills/
     dev-ralf/tools/budget.py`'s `STAGE_CAPS` -- the single authority there,
     mirrored into worker.md's section headings and SKILL.md's table -- so a
     cap cannot drift from it silently. `MAX_FINAL_CYCLES` did drift once,

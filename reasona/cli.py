@@ -1051,7 +1051,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_plan = sub.add_parser("compile-plan", help="Parse and validate a plan document, writing its acceptance criteria")
-    p_plan.add_argument("plan_file", help="Path to the dev-ralf/reasona-plan-style plan document")
+    p_plan.add_argument("plan_file", help="Path to the plan document")
     p_plan.add_argument(
         "-o", "--out", default=None,
         help="Optional path to dump the parsed PR units (index/title/depends_on/files/profile) as YAML",

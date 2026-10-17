@@ -62,7 +62,7 @@ The use of the former framework is not hidden. It is stated explicitly in the ar
 
 ### 0.1 After deployment there is no "reasona repository" as such
 
-Right now, during development, there is a source checkout at `~/repository/reasona`, but
+Right now, during development, there is a source checkout of this repository, but
 **once deployed this directory will not exist.** `reasona` becomes an installed package just
 like `legacy` (`uv tool install`, or a library dependency) — the same way the `legacy`
 binary itself is installed at `~/.local/share/uv/tools/legacy/` while always operating against
@@ -1796,7 +1796,7 @@ since the last run, not for a plain retry.
 
 ## 3.12 Porting `/gh-pr` -- `reasona/gh_pr.py`
 
-Read in full from `~/repository/target-dev-plugins/plugins/dev/skills/gh-pr/SKILL.md` before porting.
+Read in full from `target-dev-plugins/plugins/dev/skills/gh-pr/SKILL.md` before porting.
 Runs inside `final_phase.run_final_stage()`, right after the pre-ship sync -- BEFORE
 `run_final_phase()`'s sync/audit/ship_gate round loop, which now runs after `gh-review` instead
 (§3.14.5 has the corrected ordering; this section originally said the opposite, from before that
@@ -1844,7 +1844,7 @@ avoid opening a second throwaway issue for the same unit on a resumed run.
 
 ## 3.13 Porting `/gh-review` -- `reasona/gh_review_watch.py` + `reasona/gh_review.py`
 
-Read in full from `~/repository/target-dev-plugins/plugins/dev/skills/gh-review/SKILL.md` and its
+Read in full from `target-dev-plugins/plugins/dev/skills/gh-review/SKILL.md` and its
 `tools/watch.py` before porting. Runs immediately after `gh_pr.py` succeeds, inside the same
 `run_final_stage()` call, before the final `is_up_to_date()`/`squash_merge()` pair.
 
@@ -1863,7 +1863,7 @@ Only the subprocess helper (swapped for `reasona._shell.run()`) and the CLI entr
 `take_snapshot()`/`classify()` as a library and owns the polling loop itself. (An earlier revision
 of this section claimed a transcription bug in the original's `parse_bugbot_analysis()` --
 `submittedAt` stored but `submitted_at` read back. Re-verified directly against
-`~/repository/target-dev-plugins/plugins/dev/skills/gh-review/tools/watch.py`: the original already
+`target-dev-plugins/plugins/dev/skills/gh-review/tools/watch.py`: the original already
 reads `latest.get("submittedAt")` correctly. That claim came from a research fork's summary that
 mis-transcribed the line, trusted without re-checking the primary source before writing it into
 this document -- corrected here.)
@@ -2071,7 +2071,7 @@ the forced re-review actually finds reports `failed`, same as any other review-f
 
 Found by a `target-dev-plugins` session agent re-checking this project's `final_phase.py` against
 worker.md directly, and confirmed by re-reading worker.md itself
-(`~/repository/target-dev-plugins/plugins/dev/skills/dev-ralf/reference/worker.md` -- *Ship via
+(`target-dev-plugins/plugins/dev/skills/dev-ralf/reference/worker.md` -- *Ship via
 /gh-pr* / *Final phase*).
 
 **The defect.** `run_final_stage()` used to run the WHOLE `sync -> final_audit -> ship_gate` round
@@ -2147,7 +2147,7 @@ never happened.
 
 ## 3.14.6 Source-level parity re-check — seven confirmed gaps closed
 
-After §3.14.5's fix, `~/repository/target-dev-plugins/plugins/dev/skills/dev-ralf/reference/
+After §3.14.5's fix, `target-dev-plugins/plugins/dev/skills/dev-ralf/reference/
 worker.md` was re-read in full (401 lines) and compared against reasona's current source,
 module by module, to confirm the pipeline now behaves identically. Most of it already matched
 (finding contract v2, INCONCLUSIVE handling, recheck routing, all budget caps but one, gh-review's
@@ -2234,7 +2234,7 @@ true`... but skip the redundant dispatch."
 
 ## 3.14.7 Second source-level parity re-check — escalation semantics, budget stages, teardown
 
-`~/repository/target-dev-plugins` had moved on since §3.14.6 (commit `6ff5103`, "move fix-budget
+`target-dev-plugins` had moved on since §3.14.6 (commit `6ff5103`, "move fix-budget
 arithmetic into `tools/budget.py`", which also rewrote 46 lines of worker.md). Re-reading worker.md
 in full at that revision, and comparing it against reasona module by module, found six more
 divergences. The pipeline STAGE ORDER matched (worker.md's own pipeline line is unchanged, and
@@ -2361,7 +2361,7 @@ ceiling was review's 8 PLUS whatever the other four stages' shared 16-cycle pool
 regardless of what this sentence says the declared cap enforces. Fixed in §3.14.9; the two
 instances are now one.
 
-**A standing caveat for the next parity pass.** `~/repository/target-dev-plugins` is under active
+**A standing caveat for the next parity pass.** `target-dev-plugins` is under active
 development and moved twice during this one — once mid-verification. Re-check `git log` on it
 before treating any conclusion here as current, and prefer `budget.py`'s `STAGE_CAPS` over
 worker.md's prose when the two could disagree: since commit `6ff5103` the prose mirrors the tool
@@ -4138,7 +4138,7 @@ the current layout).
 ### A.0 What this document is
 
 A record of the design decisions made while porting the `plan-ralf` Claude Code skill
-(`~/repository/target-dev-plugins/plugins/dev/skills/plan-ralf/`) into this deterministic Python CLI,
+(`target-dev-plugins/plugins/dev/skills/plan-ralf/`) into this deterministic Python CLI,
 and why. It follows the same shape this document's own §0-§4 use: a numbered log of confirmed
 decisions/findings. Several decisions are "reuse X, because reasona already proved it" rather
 than independent design.
@@ -6348,7 +6348,7 @@ minutes). Several hypotheses were checked and rejected in turn (macOS sleep -- r
 was actively using the machine remotely; `--job` thread contention -- ruled out, no other PR unit had
 any file activity in that window; a container/VM pausing independently of the host -- ruled out, `uname`
 confirmed bare macOS with `launchd` as PID 1) before the operator directed a DIRECT read of the actual
-`~/repository/target-repo` logs rather than continuing to relay hypotheses through a peer
+target repository's logs rather than continuing to relay hypotheses through a peer
 session.
 
 **What the direct read found.** The real `timestamp` fields INSIDE `compliance-c1.log`/`-c2.log`/

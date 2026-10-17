@@ -1,4 +1,4 @@
-"""Ports `/gh-pr` (`~/repository/target-dev-plugins/plugins/dev/skills/gh-pr/
+"""Ports `/gh-pr` (`target-dev-plugins/plugins/dev/skills/gh-pr/
 SKILL.md`): issue -> branch rename -> push -> PR, with the same structural
 title/body validation that skill enforces.
 

@@ -120,12 +120,12 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
   in prose, never in depends_on.
 - `files` = a CONSERVATIVE SUPERSET (every file the PR is likely to create/edit) — it is `run-plan`'s parallelism
   basis, so under-declaring risks two PRs editing one file unseen. Two PRs declaring the same SOURCE file
-  (`.rs`, `.py`, `.ts`, ...) never run at once: `run-plan` serializes them itself. Two sharing only a doc,
-  config or lockfile run in parallel, and the later one's sync merge reconciles the file. depends_on records
-  a real ordering, never a shared file. List files, not directories: a directory entry (`src/x/`) or
-  a glob naming no extension declares every file under it and counts as SOURCE, so it serializes against
-  any PR declaring a file it covers. An extensionless file the repository already holds (`Makefile`,
-  `.gitignore`) is not source.
+  (`.rs`, `.py`, `.ts`, ...) run at most `run_plan.shared_source_job` (default 3) at a time: `run-plan` limits
+  them itself. Two sharing only a doc, config or lockfile run in parallel, and the later one's sync merge
+  reconciles the file. depends_on records a real ordering, never a shared file. List files, not directories:
+  a directory entry (`src/x/`) or a glob naming no extension declares every file under it and counts as
+  SOURCE, so it shares that limit with any PR declaring a file it covers. An extensionless file the
+  repository already holds (`Makefile`, `.gitignore`) is not source.
   ENUMERATE, never sample: for every type, interface or trait, field, variant, function or config key a
   PR changes, renames or removes, search the repository for its uses (`git grep -w <name>`) and list
   each file the change breaks or falsifies: implementors, the literals that construct it and the
@@ -136,7 +136,7 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
 - SHARED HELPER — when PRs that are otherwise independent (no depends_on path between them, each owning its
   own module) would each edit one shared SOURCE file (a boundary check, a util, a shared table), move every
   edit of that file into ONE foundation PR that lands first; the others depend_on it, consume what it adds,
-  and leave the file out of their `files`. Left spread, run-plan's serialization runs every one of them one
+  and leave the file out of their `files`. Left spread, run-plan runs no more than `shared_source_job` of them
   at a time, so one file chains groups that could have run in parallel. PRs inside one module editing that
   module's own file stay as they are: that order is real.
 - depends_on TEST: PR B depends_on PR A iff B, merged to main without A, would not build, pass its own
@@ -145,7 +145,7 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
     changes; B's Tests exercise behavior A adds; B's doc describes a feature, flag or path A adds.
   * NO EDGE — both only add independent content to one file: each its own section or entry in a doc or
     changelog (`docs/release.md`), its own config key, its own dependency in a manifest or lockfile. Or
-    both edit one source file for unrelated reasons: run-plan serializes them anyway. The conflict that
+    both edit one source file for unrelated reasons: run-plan limits them anyway. The conflict that
     may follow is text, and the sync merge reconciles it.
 - PR SIZE = DELIVERABLE COUNT, never file count or diff size. A deliverable is a contract revertible on
   its own: a type/interface/schema, a config axis, a metric family + its dashboard panels, a mapping-table

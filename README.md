@@ -291,7 +291,9 @@ a comma inside one of them (e.g. `--review claude:opus:high,ocr`) splits
 into a second reviewer spec the same way -- `ocr` here is an ordinary
 agent name, ordered second in the list, not a special marker. `run-plan
 --job K` (default 12) runs up to `K` independent PR units concurrently;
-`--job 1` runs them one at a time, in dependency order.
+`--job 1` runs them one at a time, in dependency order. Of those, at most
+`run_plan: shared_source_job` (default 3) edit one declared source file at
+once; 1 runs units sharing a source file one at a time.
 
 ## Prompt profiles
 
@@ -678,6 +680,7 @@ values that are not caps:
 run_plan:
   base: origin/main
   job: 12               # max PR units at once
+  shared_source_job: 3  # of those, units editing one source file
   quiet: false
   dashboard_port: 8765
 ship_plan:

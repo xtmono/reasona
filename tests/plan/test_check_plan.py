@@ -393,7 +393,7 @@ def test_the_shared_source_advisory_counts_files_and_pairs(tmp_path):
     units = [_pr(i, "T", files=["src/x.py", "src/y.py"]) for i in (1, 2)]
     sections = _section(1, "T") + _section(2, "T")
     [advisory] = [a for a in _advisories(tmp_path, "".join(units), sections) if "share source" in a]
-    assert advisory.splitlines()[0].startswith("2 source files: PRs that share source run one at a time")
+    assert advisory.splitlines()[0].startswith("2 source files: PRs that share source run at most")
     assert "1 pair with no depends_on edge either way" in advisory.splitlines()[0]
 
 

@@ -300,8 +300,8 @@ def _shared_source(
     graph: dict[str, list[str]], files_of: dict[str, list[str]], root: Path | None,
     reach: dict[str, set[str]], indices: set[str],
 ) -> list[str]:
-    """One advisory for every source file PRs share: reasona runs them one
-    at a time. A line per file names its PRs, the pairs no depends_on
+    """One advisory for every source file PRs share: reasona runs at most
+    `run_plan.shared_source_job` of them at a time. A line per file names its PRs, the pairs no depends_on
     edge orders, and its serial span when its sharers outnumber the
     longest depends_on chain -- that file then sets the critical path
     (project-d plan 06: one helper across ten label PRs, a span of 10
@@ -355,8 +355,8 @@ def _shared_source(
     files = len(rows)
     pair_count = len({q for _, _, _, _, _, pairs in rows for q in pairs})
     head = (
-        f"{files} source file{'s' if files != 1 else ''}: PRs that share source run one at a time -- "
-        f"reasona serializes them implicitly; {pair_count} pair{'s' if pair_count != 1 else ''} with no "
+        f"{files} source file{'s' if files != 1 else ''}: PRs that share source run at most "
+        f"run_plan.shared_source_job (default 3) at a time; {pair_count} pair{'s' if pair_count != 1 else ''} with no "
         "depends_on edge either way. Re-scope a file boundary to run such a pair concurrently, and declare "
         "an edge only if one must land first. A serial span longer than the longest depends_on chain sets "
         "the critical path: if its PRs belong to independent groups, move every edit of that file into one "

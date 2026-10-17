@@ -41,8 +41,8 @@ Evaluate, and mark each issue BLOCKING or NON_BLOCKING:
 
 4. CORRECTNESS — PR decomposition (atomic, one deliverable per PR — item 6, foundations-first, vertical
    when possible); depends_on captures REAL deps (the PLAN-FORMAT block above governs its form); `files` disjoint across
-   PRs where it can be (a shared file needs no depends_on: reasona serializes a shared source file, and a
-   shared doc or config is reconciled at merge); each PR leaves the tree green; Tests cover positive AND negative;
+   PRs where it can be (a shared file needs no depends_on: reasona limits how many PRs edit a shared source
+   file at once, and a shared doc or config is reconciled at merge); each PR leaves the tree green; Tests cover positive AND negative;
    Rollback is real. Judge EVERY depends_on edge in this pass, and list every one that fails, so dev
    fixes them in one cycle. A missing real dep is BLOCKING, and an edge that fails the PLAN-FORMAT block's
    depends_on test is BLOCKING too: it serializes two PRs run-plan would run at once. Name the edge and

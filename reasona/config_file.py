@@ -619,6 +619,7 @@ SHIP_PLAN_DEFAULTS: dict[str, int] = {
 RUN_PLAN_OPTIONS: dict[str, object] = {
     "gh_unresolved": "stop",
     "job": 12,
+    "shared_source_job": 3,
     "no_ship": False,
     "no_merge": False,
     "base": "origin/main",

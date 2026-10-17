@@ -35,8 +35,8 @@ Three goals, worked together in one pass over the WHOLE plan:
    decide whether the overlap is REAL (both genuinely must touch that file) or an artifact of an
    over-broad initial split: where avoidable, RE-SCOPE the file boundary between the two PRs (without
    dropping scope from either) so their `files` sets become disjoint; where genuinely unavoidable, leave
-   `files` as-is and add NO `depends_on` for it — reasona serializes a shared source file itself, and a
-   shared doc or config is reconciled when the later PR merges `main`.
+   `files` as-is and add NO `depends_on` for it — reasona limits how many PRs edit a shared source file at
+   once, and a shared doc or config is reconciled when the later PR merges `main`.
 $advisories_block
 Standing rules (same as any plan revision):
 - GOAL 2 WINS OVER GOAL 1. Never merge two PRs that land DIFFERENT deliverables, however much their

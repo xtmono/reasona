@@ -151,6 +151,7 @@ run_plan:                        # models: `dev-models:` above, all 7 roles
   base: origin/main              # branch every unit diverges from
   head: HEAD                     # ref this run starts from
   job: 12                        # PR units in flight at once
+  shared_source_job: 3           # of those, units editing one source file; 1 = one at a time
   rundir: ""                     # where logs go; empty = derive from the workdir
 
   # --- how far the run goes ------------------------------------------------

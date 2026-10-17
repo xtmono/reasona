@@ -404,21 +404,29 @@ def order_units(units: list[UnitPlan]) -> list[UnitPlan]:
     return ordered
 
 
-def _shares_source_files(a: UnitPlan, b: UnitPlan, root: Path) -> bool:
-    """dev-ralf's implicit DAG edge (execution-plan.md): two PR units whose
-    `files:` share a source entry (not docs/config), with no explicit
-    `depends_on` between them, are serialized -- a cap of 1
-    already gets this for free (never more than one unit in flight to
-    begin with), but `_run_units_concurrently()` dispatches purely by
-    dependency-readiness and would otherwise let two units edit the same
-    source file in two worktrees at once whenever the cap allows more than
-    one in flight. A directory or glob entry shares every file it covers
-    (`overlap()`), and one naming no extension counts as source unless
-    `root` holds it as a file (`is_source()`) -- the same judgment
-    `check_plan.py`'s advisories make, so the plan review and this
-    scheduling guard never disagree on what two units share.
+def _at_source_cap(up: UnitPlan, running: list[UnitPlan], cap: int, root: Path) -> bool:
+    """dev-ralf's implicit DAG edge (execution-plan.md), widened: whether
+    some `files:` entry of `up` that holds source (not docs/config) is
+    already declared by `cap` running units with no explicit `depends_on`
+    between them -- `_run_units_concurrently()` dispatches purely by
+    dependency-readiness and would otherwise let any number of units edit
+    one source file in their own worktrees at once. A `cap` of 1 is the
+    old rule: no two units sharing source run together. A directory or
+    glob entry shares every file it covers (`overlap()`), and one naming
+    no extension counts as source unless `root` holds it as a file
+    (`is_source()`) -- the same judgment `check_plan.py`'s advisories
+    make, so the plan review and this scheduling guard never disagree on
+    what two units share.
+
+    Units sharing a file may conflict when the later one syncs; the sync
+    resolves that, and a clean merge into a unit's own source is built
+    before it ships (`ci_gate.merged_into_own_source()`).
     """
-    return any(is_source(p, root) for p in overlap(a.unit.files, b.unit.files))
+    for entry in up.unit.files:
+        sharing = sum(1 for r in running if any(is_source(p, root) for p in overlap([entry], r.unit.files)))
+        if sharing >= cap:
+            return True
+    return False
 
 
 def _match_unit_pr(
@@ -827,7 +835,7 @@ class _PlanChangeResolutions:
     delta) as this enum -- never as two booleans. `accepted_units` is the
     validated `UnitPlan` the accepted text resolved to for each `ACCEPT`
     unit -- it REPLACES that unit's entry in `run_plan()`'s own scheduling
-    list, so `order_units()`/`_shares_source_files()` and every later read
+    list, so `order_units()`/`_at_source_cap()` and every later read
     of `up.unit` see the accepted contract, not the run's startup one.
     `scope`, when not `None` (an `ACCEPT` run), is the closed set of unit
     indexes this run may actually dispatch -- every other not-yet-shipped
@@ -2098,6 +2106,11 @@ def _run_units_concurrently(
     # once per round. A caller-given int is never re-read; `job` simply
     # keeps the value it was called with for the whole scheduler run.
     live_job = job is None
+    # Read once: how many units may edit one source file at once.
+    shared_source_job = max(1, config_file.resolve_option(
+        config_file.RUN_PLAN, "shared_source_job",
+        project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
+    ))
 
     def _settle(up: UnitPlan, outcome: UnitOutcome) -> None:
         with lock:
@@ -2256,14 +2269,14 @@ def _run_units_concurrently(
             still = []
             for up in pending:
                 # B-3: the implicit DAG edge -- never dispatch a unit
-                # alongside another currently IN-FLIGHT unit that shares a
-                # declared source file, even with no explicit `depends_on`
-                # between them (`_shares_source_files()`). This unit simply
-                # waits its turn on the next round rather than being
+                # while `shared_source_job` IN-FLIGHT units already declare
+                # one of its source files, even with no explicit
+                # `depends_on` between them (`_at_source_cap()`). This unit
+                # simply waits its turn on the next round rather than being
                 # skipped or failed; it is not blocked forever, only until
-                # the conflicting unit finishes and frees its slot.
-                source_conflict = any(
-                    _shares_source_files(up, units_by_index[idx], workdir) for idx in in_flight
+                # a unit sharing the file finishes and frees its slot.
+                source_conflict = _at_source_cap(
+                    up, [units_by_index[idx] for idx in in_flight], shared_source_job, workdir,
                 )
                 # `max(1, job)`: a cap below 1 is floored to 1, never a
                 # round that dispatches nothing -- without the floor an
@@ -2502,7 +2515,7 @@ def run_plan(
         accept=accept_plan_change, reject=reject_plan_change, until_pr_closure=startup_closure,
     )
     # `--accept-plan-change` REPLACES the accepted unit's `UnitPlan` in the
-    # scheduling list itself -- `order_units()`/`_shares_source_files()`
+    # scheduling list itself -- `order_units()`/`_at_source_cap()`
     # then order and serialize on the ACCEPTED `depends_on`/`files`, and
     # every later read of `up.unit` (the scope check, `_write_acceptance_file()`,
     # the profile already resolved onto it) sees the accepted contract, not

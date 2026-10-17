@@ -1335,7 +1335,7 @@ def test_a_directory_or_glob_entry_shares_the_source_it_covers(tmp_path, a, b, s
     (tmp_path / "crates" / "x" / "src").mkdir(parents=True)
     (tmp_path / "Makefile").write_text("all:\n")
     unit = lambda files: SimpleNamespace(unit=SimpleNamespace(files=files))
-    assert orchestrate._shares_source_files(unit(a), unit(b), tmp_path) is shares
+    assert orchestrate._at_source_cap(unit(a), [unit(b)], 1, tmp_path) is shares
 
 
 #: `SHARED_FILE_PLAN` with pr-2 and pr-3 sharing an extensionless file.
@@ -1366,7 +1366,8 @@ def test_units_sharing_only_an_extensionless_file_run_concurrently(tmp_path):
 
 def test_units_sharing_an_extensionless_path_not_yet_in_the_tree_serialize(tmp_path):
     """The same plan with no `Makefile` in the repository: the entry may
-    be a directory a unit creates, so the two never overlap."""
+    be a directory a unit creates, so under a `shared_source_job` of 1 the
+    two never overlap."""
     import threading
 
     lock = threading.Lock()
@@ -1390,7 +1391,10 @@ def test_units_sharing_an_extensionless_path_not_yet_in_the_tree_serialize(tmp_p
     def ship_fn(workdir, stage_name, **kw):
         return _pass_ship()
 
-    result = _run(tmp_path, cycle_fn, ship_fn, plan=SHARED_MAKEFILE_PLAN, job=2)
+    result = _run(
+        tmp_path, cycle_fn, ship_fn, plan=SHARED_MAKEFILE_PLAN, job=2,
+        workdir_override=_repo_with_shared_source_job(tmp_path, 1),
+    )
     assert result.passed
     assert not overlapped.is_set()
 
@@ -1432,11 +1436,86 @@ def test_job_greater_than_one_never_overlaps_units_sharing_a_source_file(tmp_pat
     def ship_fn(workdir, stage_name, **kw):
         return _pass_ship()
 
-    result = _run(tmp_path, cycle_fn, ship_fn, plan=SHARED_FILE_PLAN, job=2)
+    result = _run(
+        tmp_path, cycle_fn, ship_fn, plan=SHARED_FILE_PLAN, job=2,
+        workdir_override=_repo_with_shared_source_job(tmp_path, 1),
+    )
     assert result.passed
     assert not overlap_detected.is_set()
     assert order[0] == "pr-1"
     assert set(order[1:]) == {"pr-2", "pr-3"}
+
+
+def _repo_with_shared_source_job(tmp_path, cap: int):
+    repo = _repo(tmp_path)
+    with (repo / ".reasona" / "reasona.yml").open("a") as f:
+        f.write(f"run_plan:\n  shared_source_job: {cap}\n")
+    return repo
+
+
+def test_units_sharing_a_source_file_run_at_once_by_default(tmp_path):
+    """`shared_source_job` defaults to 3: pr-2 and pr-3 share
+    `crates/flow/src/shared.rs` and must both reach the barrier."""
+    import threading
+
+    barrier = threading.Barrier(2, timeout=5)
+
+    def cycle_fn(**kw):
+        if kw["stage_name"] in ("pr-2", "pr-3"):
+            barrier.wait()
+        return _pass_cycle()
+
+    def ship_fn(workdir, stage_name, **kw):
+        return _pass_ship()
+
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=SHARED_FILE_PLAN, job=2)
+    assert result.passed
+
+
+#: `SHARED_FILE_PLAN` with four editors of the shared file.
+FOUR_EDITORS_PLAN = SHARED_FILE_PLAN.replace(
+    "---\n\n## PR 1",
+    "  - index: 4\n    title: \"third editor\"\n    depends_on: [1]\n"
+    "    files: [crates/flow/src/shared.rs]\n"
+    "  - index: 5\n    title: \"fourth editor\"\n    depends_on: [1]\n"
+    "    files: [crates/flow/src/shared.rs]\n---\n\n## PR 1",
+) + "\n## PR 4: third editor\n\n- [ ] edit it\n\n## PR 5: fourth editor\n\n- [ ] edit it\n"
+
+
+def test_no_more_than_shared_source_job_units_edit_one_file_at_once(tmp_path):
+    """With `job` room for all four editors, the fourth waits until one of
+    the first three finishes."""
+    import threading
+    import time
+
+    lock = threading.Lock()
+    running: set[str] = set()
+    arrivals: list[str] = []
+    peak = {"n": 0}
+    barrier = threading.Barrier(3, timeout=5)
+
+    def cycle_fn(**kw):
+        name = kw["stage_name"]
+        if name == "pr-1":
+            return _pass_cycle()
+        with lock:
+            running.add(name)
+            arrivals.append(name)
+            peak["n"] = max(peak["n"], len(running))
+            first_three = len(arrivals) <= 3
+        if first_three:
+            barrier.wait()
+        time.sleep(0.05)  # give a fourth dispatch time to overlap
+        with lock:
+            running.discard(name)
+        return _pass_cycle()
+
+    def ship_fn(workdir, stage_name, **kw):
+        return _pass_ship()
+
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=FOUR_EDITORS_PLAN, job=4)
+    assert result.passed
+    assert peak["n"] == 3
 
 
 def test_the_open_pr_blocker_applies_under_the_concurrent_scheduler_too(tmp_path, monkeypatch):
@@ -4661,14 +4740,15 @@ def test_accept_plan_change_substitutes_the_accepted_unit_plan(tmp_path):
 
 def test_accept_plan_change_serializes_on_the_accepted_shared_source_file(tmp_path):
     """Two accepted units the startup plan keeps apart, but whose accepted
-    `files:` share a source file, never run at once."""
+    `files:` share a source file, never run at once under a
+    `shared_source_job` of 1."""
     import threading
     import time
 
     shared = MIXED_PLAN.replace("crates/flow/src/x.rs", "crates/flow/src/shared.rs").replace(
         "services/api/ingest.py", "crates/flow/src/shared.rs",
     )
-    workdir = _repo(tmp_path)
+    workdir = _repo_with_shared_source_job(tmp_path, 1)
     _ledger_mod.mark_unit_terminal(workdir, "testplan", "pr-1", status="shipped", reason="earlier run")
     for stage in ("pr-2", "pr-3"):
         blob = _accept_worktree(workdir, "testplan", stage, shared)

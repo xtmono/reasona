@@ -248,42 +248,54 @@ def test_compliance_missing_when_no_marker_matches():
     assert watch.parse_compliance_review([])["state"] == "missing"
 
 
+def test_compliance_reads_the_heading_the_workflow_posts():
+    """The heading a `Reasona - Compliance Review` workflow tells its
+    reviewer to post. No repository's name is part of it."""
+    body = "### Reasona - Compliance Review\n\nNo rule violations.\n\nVERDICT: FAIL"
+    assert watch.parse_compliance_review([_comment(body)])["state"] == "fail"
+
+
+def test_compliance_ignores_a_bugbot_comment_with_a_verdict():
+    body = "### Reasona - Bugbot Analysis\n\nVERDICT: FAIL"
+    assert watch.parse_compliance_review([_comment(body)])["state"] == "missing"
+
+
 def test_compliance_result_block_pass():
-    body = "prose\n=== compliance RESULT ===\nVERDICT: PASS\n=== END ===\nTAS PR Compliance Review"
+    body = "prose\n=== compliance RESULT ===\nVERDICT: PASS\n=== END ===\nReasona - Compliance Review"
     result = watch.parse_compliance_review([_comment(body)])
     assert result["state"] == "pass"
 
 
 def test_compliance_result_block_fail():
-    body = "project-e PR Compliance Review\n=== compliance RESULT ===\nVERDICT: FAIL\n=== END ==="
+    body = "Reasona - Compliance Review\n=== compliance RESULT ===\nVERDICT: FAIL\n=== END ==="
     assert watch.parse_compliance_review([_comment(body)])["state"] == "fail"
 
 
 def test_compliance_bare_verdict_line_fail_outranks_bold_pass_elsewhere():
     """A per-criterion table cell like `**PASS**` earlier in the body must
     not flip a bare trailing `VERDICT: FAIL` line."""
-    body = "project-e PR Compliance Review\n| commits | **PASS** |\nVERDICT: FAIL\n"
+    body = "Reasona - Compliance Review\n| commits | **PASS** |\nVERDICT: FAIL\n"
     assert watch.parse_compliance_review([_comment(body)])["state"] == "fail"
 
 
 def test_compliance_heuristic_pass_lgtm():
-    body = "project-e PR Compliance Review\nLGTM"
+    body = "Reasona - Compliance Review\nLGTM"
     assert watch.parse_compliance_review([_comment(body)])["state"] == "pass"
 
 
 def test_compliance_heuristic_fail_bold():
-    body = "project-e PR Compliance Review\nVerdict: **FAIL** -- 2 blocking"
+    body = "Reasona - Compliance Review\nVerdict: **FAIL** -- 2 blocking"
     assert watch.parse_compliance_review([_comment(body)])["state"] == "fail"
 
 
 def test_compliance_marker_present_but_no_verdict_is_missing():
-    body = "project-e PR Compliance Review\nstill working on it..."
+    body = "Reasona - Compliance Review\nstill working on it..."
     assert watch.parse_compliance_review([_comment(body)])["state"] == "missing"
 
 
 def test_compliance_uses_the_latest_comment_by_created_at():
-    old = _comment("project-e PR Compliance Review\nVERDICT: FAIL", created="2026-01-01T00:00:00Z")
-    new = _comment("project-e PR Compliance Review\nVERDICT: PASS", created="2026-01-02T00:00:00Z")
+    old = _comment("Reasona - Compliance Review\nVERDICT: FAIL", created="2026-01-01T00:00:00Z")
+    new = _comment("Reasona - Compliance Review\nVERDICT: PASS", created="2026-01-02T00:00:00Z")
     assert watch.parse_compliance_review([old, new])["state"] == "pass"
 
 
@@ -293,9 +305,9 @@ def test_compliance_in_progress_placeholder_does_not_erase_earlier_real_fail():
     no VERDICT of its own -- before its own result exists. The earlier
     round's real FAIL must still be reported, not overwritten by
     `state: "missing"`."""
-    fail = _comment("project-e PR Compliance Review\nVERDICT: FAIL", created="2026-08-22T02:08:01Z")
+    fail = _comment("Reasona - Compliance Review\nVERDICT: FAIL", created="2026-08-22T02:08:01Z")
     in_progress = _comment(
-        "project-e PR Compliance Review -- round 2 in progress\n- [x] Round-cap check",
+        "Reasona - Compliance Review -- round 2 in progress\n- [x] Round-cap check",
         created="2026-08-22T02:45:25Z",
     )
     result = watch.parse_compliance_review([fail, in_progress])
@@ -304,7 +316,7 @@ def test_compliance_in_progress_placeholder_does_not_erase_earlier_real_fail():
 
 
 def test_compliance_no_round_in_progress_when_latest_has_the_verdict():
-    only = _comment("project-e PR Compliance Review\nVERDICT: PASS")
+    only = _comment("Reasona - Compliance Review\nVERDICT: PASS")
     result = watch.parse_compliance_review([only])
     assert result["state"] == "pass"
     assert result["round_in_progress"] is False
@@ -318,8 +330,8 @@ def test_compliance_missing_state_also_reports_round_in_progress_false():
 def test_compliance_bot_authored_wins_over_body_only_match():
     """A non-bot account whose body happens to contain the marker text
     must not outrank an actual bot-authored artefact."""
-    fake = _comment("project-e PR Compliance Review\nVERDICT: FAIL", login="random-user", typename="User")
-    real = _comment("project-e PR Compliance Review\nVERDICT: PASS", login="claude", typename="Bot")
+    fake = _comment("Reasona - Compliance Review\nVERDICT: FAIL", login="random-user", typename="User")
+    real = _comment("Reasona - Compliance Review\nVERDICT: PASS", login="claude", typename="Bot")
     result = watch.parse_compliance_review([fake, real])
     assert result["state"] == "pass"
 
@@ -462,7 +474,7 @@ def test_take_snapshot_terminal_end_to_end(tmp_path, monkeypatch):
     def _fake_run(args, work_dir, timeout=None):
         payload = {"data": {"repository": {"pullRequest": {
             "state": "OPEN",
-            "comments": {"nodes": [_comment("project-e PR Compliance Review\nVERDICT: PASS")], "pageInfo": {"hasNextPage": False}},
+            "comments": {"nodes": [_comment("Reasona - Compliance Review\nVERDICT: PASS")], "pageInfo": {"hasNextPage": False}},
             "reviews": {"nodes": [_review("## 🟢 [Claude] BugBot Analysis\nNo bugs found.")], "pageInfo": {"hasNextPage": False}},
             **_commit("SUCCESS"),
         }}}}
@@ -711,7 +723,7 @@ def test_comments_and_reviews_still_paginate_through_generalized_paginate(tmp_pa
     }}}}
     fake = _dispatch_by_query(
         payload,
-        comments_pages=[_page_response("comments", [_comment("project-e PR Compliance Review\nVERDICT: PASS")], False)],
+        comments_pages=[_page_response("comments", [_comment("Reasona - Compliance Review\nVERDICT: PASS")], False)],
         reviews_pages=[_page_response("reviews", [_review("## 🟢 [Claude] BugBot Analysis\nNo bugs found.")], False)],
     )
     monkeypatch.setattr(watch, "run_gh", fake)

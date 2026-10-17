@@ -44,11 +44,13 @@ from reasona.config_file import RUN_PLAN_DEFAULTS
 #: until then.
 GH_TIMEOUT = RUN_PLAN_DEFAULTS["gh_timeout_s"]
 
-# --- Compliance signal pattern (project-e PR Rule Compliance Review) -------------
+# --- Compliance signal pattern (Compliance Review comment) -----------------
 COMPLIANCE_BOT_LOGINS = frozenset({"claude", "claude-code", "claude-ai", "claude-review"})
 
+#: The comment's heading, e.g. `### Reasona - Compliance Review`. Names no
+#: repository: the words before it are whatever the workflow chose.
 COMPLIANCE_MARKER_RE = re.compile(
-    r"\bTAS\b[^\n]{0,80}?\bCompliance\b[^\n]{0,40}?\bReview\b",
+    r"\bCompliance\b[^\n]{0,40}?\bReview\b",
     re.IGNORECASE,
 )
 
@@ -449,7 +451,7 @@ _INFRA_CONCLUSIONS = frozenset({"STARTUP_FAILURE", "CANCELLED"})
 #:
 #: A bare `##[error]HttpError` ending its line is an action's own GitHub API
 #: call failing with no response text -- what a 5xx looks like there
-#: (target-repo PR #1594's `actions/labeler`). One that names its
+#: (a target repository's `actions/labeler`). One that names its
 #: status (`HttpError: Not Found`) is an answer about the repository, and
 #: stays CODE.
 #:
@@ -694,16 +696,16 @@ def _compliance_verdict(body: str) -> str | None:
 
 
 def parse_compliance_review(issue_comments: list[dict]) -> dict:
-    """Find the latest project-e PR Compliance Review comment that actually
+    """Find the latest Compliance Review comment that actually
     carries a parseable verdict. Matching order: bot-authored from the
     known login set -> login-only -> body-marker fallback -- same bucketing
     as before; what changed is that "latest" now means the latest
     VERDICT-bearing match, not merely the latest marker-matching one.
 
-    **Why this changed.** project-e's own re-review workflow (`.github/workflows/
-    review.yaml`) posts a `## project-e PR Compliance Review -- round N in
-    progress` placeholder comment -- which still matches
-    `COMPLIANCE_MARKER_RE` -- BEFORE that round's own result exists.
+    **Why this changed.** A target repository's re-review workflow posts a
+    `## ... Compliance Review -- round N in progress` placeholder comment
+    -- which still matches `COMPLIANCE_MARKER_RE` -- BEFORE that round's
+    own result exists.
     Picking the literal latest match meant: the instant a new round starts,
     the last REAL verdict (e.g. a still-unaddressed `FAIL`) was replaced by
     `state: "missing"`, discarding a live signal for as long as the new
@@ -946,7 +948,7 @@ def classify(snap: dict, *, configured: dict | None = None) -> str:
 #: in a file's name or body. That could not answer the question it was
 #: asked -- a file on disk never meant GitHub would run it, since
 #: `gh workflow disable` leaves the file untouched -- and it guessed at the
-#: gate's identity: project-e's compliance workflow is called `Claude Code
+#: gate's identity: one repository's compliance workflow was `Claude Code
 #: Review`, which the old pattern matched only when the word happened to
 #: appear somewhere in the body.
 _REASONA_WORKFLOW_RE = re.compile(r"^\s*reasona\s*-\s*(?P<rest>.+)$", re.IGNORECASE)
@@ -1291,7 +1293,7 @@ def unreported_required(ci: dict, required: dict[str, int] | None) -> list[str] 
     a merge GitHub refused is still waiting on once the hold has run out.
 
     A record still pending is left out: it can settle, as
-    target-repo PR #1522's did minutes after the refusal. `None`
+    one target repository's PR did minutes after the refusal. `None`
     when absence cannot be told -- an unreadable `required`, or a snapshot
     `_evaluable()` rejects.
     """

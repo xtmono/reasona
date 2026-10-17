@@ -336,6 +336,30 @@ def test_compliance_bot_authored_wins_over_body_only_match():
     assert result["state"] == "pass"
 
 
+def test_compliance_non_bot_comment_counts_under_its_heading():
+    body = "### Reasona - Compliance Review\n\nVERDICT: FAIL"
+    result = watch.parse_compliance_review([_comment(body, login="random-user", typename="User")])
+    assert result["state"] == "fail"
+
+
+def test_compliance_ignores_reasona_own_reply():
+    """reasona answers a compliance FAIL with `Re: [Compliance Review](...)
+    -- fixed in <sha>`. Its bullets are written by a model and may hold
+    `**FAIL**`; the reply is not a verdict."""
+    body = (
+        "Re: [Compliance Review](https://github.com/o/r/pull/1#issuecomment-9) -- fixed in abc1234:\n\n"
+        "- Return **FAIL** when the token is empty"
+    )
+    result = watch.parse_compliance_review([_comment(body, login="operator", typename="User")])
+    assert result["state"] == "missing"
+
+
+def test_compliance_ignores_a_person_mentioning_it_in_prose():
+    body = "The compliance review looks fine to me. LGTM"
+    result = watch.parse_compliance_review([_comment(body, login="random-user", typename="User")])
+    assert result["state"] == "missing"
+
+
 # --- parse_bugbot_analysis --------------------------------------------------------
 
 def _review(body, login="github-actions", typename="Bot", submitted="2026-01-01T00:00:00Z", state="COMMENTED"):

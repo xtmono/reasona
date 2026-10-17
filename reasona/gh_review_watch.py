@@ -54,6 +54,15 @@ COMPLIANCE_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: The marker on a Markdown heading line. A comment from an account that is
+#: not a known compliance bot counts only with it: reasona's own
+#: `Re: [Compliance Review](...)` reply and a person's prose name the review
+#: without being one.
+COMPLIANCE_HEADING_RE = re.compile(
+    rf"^#{{1,6}}\s[^\n]*?{COMPLIANCE_MARKER_RE.pattern}",
+    re.IGNORECASE | re.MULTILINE,
+)
+
 COMPLIANCE_RESULT_BLOCK_RE = re.compile(
     r"===\s*[\w-]+\s+RESULT\s*===\s*\n"
     r"(?P<body>[\s\S]*?)\n"
@@ -698,7 +707,7 @@ def _compliance_verdict(body: str) -> str | None:
 def parse_compliance_review(issue_comments: list[dict]) -> dict:
     """Find the latest Compliance Review comment that actually
     carries a parseable verdict. Matching order: bot-authored from the
-    known login set -> login-only -> body-marker fallback -- same bucketing
+    known login set -> login-only -> any other account's heading -- same bucketing
     as before; what changed is that "latest" now means the latest
     VERDICT-bearing match, not merely the latest marker-matching one.
 
@@ -736,7 +745,7 @@ def parse_compliance_review(issue_comments: list[dict]) -> dict:
             bot_authored.append(c)
         elif login in COMPLIANCE_BOT_LOGINS:
             login_only.append(c)
-        else:
+        elif COMPLIANCE_HEADING_RE.search(body):
             body_only.append(c)
 
     matched = bot_authored or login_only or body_only

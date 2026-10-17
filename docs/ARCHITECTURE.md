@@ -15313,12 +15313,7 @@ it).
 
 The config file is now `reasona.yml`, both layers: `~/.reasona/reasona.yml` and
 `<workdir>/.reasona/reasona.yml`. The tracked template follows, as `reasona.yml.example`.
-`config_file.GLOBAL_CONFIG_PATH` and `config_file.load_project()` read only the new name; a
-`reasona.yaml` left beside it is not read.
-
-A target repository running an older reasona while this one lands keeps its `reasona.yaml` and
-gets a copy under the new name (2026-10-16: project-a, project-b, project-c), so both
-versions read the same values until the older runs end.
+`config_file.GLOBAL_CONFIG_PATH` and `config_file.load_project()` read only that name.
 
 The passages above that record the template's earlier moves keep the name it had then.
 

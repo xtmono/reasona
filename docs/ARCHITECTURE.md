@@ -15825,3 +15825,24 @@ and scan, and the message named the stage the unit happened to be in.
 - The budget itself is unchanged (§3.23).
 
 Tests: `tests/test_cycle_gate.py` (a spent total and a spent stage cap each read in the reason).
+
+## 3.340 make-plan's doc-move advisories leave the plan documents out
+
+`doc_move_check` never lists the running plan, or a plan beside it, as a file that points into a moved document
+(`_is_plan_doc()`). make-plan checks the plan's copy in its run worktree while reading the operator's checkout,
+and the plan's path was taken against that checkout: `.worktrees/<plan>/_run/docs/plans/...` named no plan
+directory, so every plan under it was listed. A replay of project-e plan 66's converged plan: 35 advisories citing
+478 places; 31 citing 382 with the plans left out, and 38% less prompt text.
+
+- `_plan_path()` places the plan within its own checkout, at `workdir`'s place within `workdir`'s checkout.
+  A plan in the operator's checkout, or outside any checkout, gets the path it had.
+- It is computed only for a unit that moves content, so a plan that moves nothing runs no git command.
+- `worktree.git_toplevel()` replaced the two identical `_git_toplevel()` copies in `format_gate` and
+  `plan.orchestrate`.
+
+Unchanged: run-plan takes the plan's path from its own log workdir and was not affected. The advisories' line
+precision at make-plan time (4.7% in the same measurement) stays: with no diff, the sections a unit really moves
+cannot be told apart.
+
+Tests: `tests/plan/test_doc_move_check.py` (a plan beside the run worktree's copy is never a referencer; a plan
+outside any checkout, and a `workdir` below the checkout's top, keep their paths).

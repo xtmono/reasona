@@ -58,6 +58,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from reasona import worktree
 from reasona.plan import parse_plan
 from reasona.plan_compile import PRUnit, covers, parse_manifest_units
 
@@ -640,10 +641,8 @@ def _unit_advisories(plan_file: str, workdir: str | Path) -> list[tuple[str, lis
     if not parsed.get("has_manifest"):
         return []
     workdir = Path(workdir)
-    try:
-        plan_path = str(Path(plan_file).resolve().relative_to(workdir.resolve()))
-    except (OSError, ValueError):
-        plan_path = None
+    plan_path: str | None = None
+    located = False
     text = Path(plan_file).read_text(encoding="utf-8")
     lines = text.splitlines()
     units = parse_manifest_units(text)[0]
@@ -655,6 +654,8 @@ def _unit_advisories(plan_file: str, workdir: str | Path) -> list[tuple[str, lis
         chunks = _chunks(lines[start - 1:end])
         moved = [f for f in unit["pr_files"] if _moves_out(chunks, f, index)]
         kept = kept_by_index.get(index, {})
+        if moved and not located:
+            plan_path, located = _plan_path(Path(plan_file), workdir), True
 
         # A file a later dependent unit declares is that unit's to fix; a
         # kept one is listed for the author to confirm instead.
@@ -667,6 +668,26 @@ def _unit_advisories(plan_file: str, workdir: str | Path) -> list[tuple[str, lis
         kept_message = _kept_advisory(f"PR {index}", kept, unit["pr_files"], workdir) if kept else None
         result.append((index, advisories, kept_message))
     return result
+
+
+def _plan_path(plan_file: Path, workdir: Path) -> str | None:
+    """`plan_file`'s path as the files read from `workdir` are named.
+
+    make-plan checks the copy in its run worktree while reading `workdir`,
+    the operator's checkout: against `workdir` that copy's path named no
+    plan directory, and every plan beside it read as a referencer. So the
+    plan is placed within its own checkout, at `workdir`'s place within
+    `workdir`'s checkout."""
+    try:
+        plan = plan_file.resolve()
+        plan_root = worktree.git_toplevel(plan.parent)
+        work_root = worktree.git_toplevel(workdir)
+        if plan_root is None or work_root is None:
+            return str(plan.relative_to(workdir.resolve()))
+        offset = workdir.resolve().relative_to(work_root.resolve())
+        return str(plan.relative_to(plan_root.resolve()).relative_to(offset))
+    except (OSError, ValueError):
+        return None
 
 
 def _kept_advisory(pr_label: str, kept: dict[str, list[str]], files: list[str], workdir: Path) -> str:

@@ -163,6 +163,76 @@ def test_a_real_external_referencer_is_still_flagged_even_when_the_plan_also_men
     assert "plan.md" not in advisories[0]
 
 
+def _plan_in_a_run_worktree(tmp_path):
+    """make-plan's shape: the plan it checks is the copy in its run
+    worktree, and the files it reads are the operator's checkout. A plan
+    beside it under `docs/plans/` cites the moved document too."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs" / "plans").mkdir(parents=True)
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n")
+    (repo / "docs" / "plans" / "60-merged.md").write_text("see docs/deployment.md\n")
+    (repo / "notes.md").write_text("see docs/deployment.md\n")
+    (repo / "docs" / "plans" / "62-running.md").write_text(PLAN_TEMPLATE.format(files="docs/deployment.md"))
+    _commit_all(repo)
+    run = repo / ".worktrees" / "62-running" / "_run"
+    _git(repo, "worktree", "add", "-q", str(run))
+    return repo, run / "docs" / "plans" / "62-running.md"
+
+
+def test_a_plan_beside_the_run_worktrees_copy_is_never_a_referencer(tmp_path):
+    """project-e plan 66 make-plan: the plan's path was taken against the
+    operator's checkout, so the copy in the run worktree read as
+    `.worktrees/.../_run/docs/plans/...`, and every plan under `docs/plans/`
+    was listed as a referencer (a replay: 478 cited places, 382 without)."""
+    repo, plan = _plan_in_a_run_worktree(tmp_path)
+
+    advisories = doc_move_check.check(str(plan), repo)
+
+    assert len(advisories) == 1
+    assert "notes.md" in advisories[0]
+    assert "60-merged.md" not in advisories[0]
+
+
+def test_a_plan_outside_any_checkout_takes_its_path_against_workdir(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs" / "plans").mkdir(parents=True)
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n")
+    (repo / "docs" / "plans" / "60-merged.md").write_text("see docs/deployment.md\n")
+    (repo / "notes.md").write_text("see docs/deployment.md\n")
+    plan = repo / "docs" / "plans" / "62-running.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="docs/deployment.md"))
+    _commit_all(repo)
+
+    advisories = doc_move_check.check(str(plan), repo)
+
+    assert len(advisories) == 1
+    assert "notes.md" in advisories[0]
+    assert "60-merged.md" not in advisories[0]
+
+
+def test_a_workdir_below_the_checkout_top_still_excludes_the_plans(tmp_path):
+    """Paths are read against `workdir`, so the plan's must be too, even
+    when `workdir` is a directory inside the checkout."""
+    top = tmp_path / "top"
+    _init_repo(top)
+    repo = top / "sub"
+    (repo / "docs" / "plans").mkdir(parents=True)
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n")
+    (repo / "docs" / "plans" / "60-merged.md").write_text("see docs/deployment.md\n")
+    (repo / "notes.md").write_text("see docs/deployment.md\n")
+    plan = repo / "docs" / "plans" / "62-running.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="docs/deployment.md"))
+    _commit_all(top)
+
+    advisories = doc_move_check.check(str(plan), repo)
+
+    assert len(advisories) == 1
+    assert "notes.md" in advisories[0]
+    assert "60-merged.md" not in advisories[0]
+
+
 def _referenced_doc_repo(tmp_path):
     """A repo whose `docs/deployment.md` another file points at."""
     repo = tmp_path / "repo"

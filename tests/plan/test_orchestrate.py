@@ -4830,13 +4830,15 @@ def test_the_document_is_delivered_even_when_the_base_cannot_be_advanced(tmp_pat
 
 def _main_revises_plan(tmp_path, repo, edit):
     """Another clone lands `edit(text)` of the plan on `origin/main` -- a PR
-    unit revising the plan while make-plan runs."""
+    unit revising the plan while make-plan runs. `text` is the file as
+    committed, line endings included."""
     clone = tmp_path / "unit"
     subprocess.run(["git", "clone", "-q", str(_origin_of(repo)), str(clone)], check=True)
     subprocess.run(["git", "config", "user.email", "t@t"], cwd=str(clone), check=True)
     subprocess.run(["git", "config", "user.name", "t"], cwd=str(clone), check=True)
+    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=str(clone), check=True)
     doc = clone / "plan.md"
-    doc.write_text(edit(doc.read_text(encoding="utf-8")), encoding="utf-8")
+    doc.write_bytes(edit(doc.read_bytes().decode("utf-8")).encode("utf-8"))
     subprocess.run(["git", "commit", "-qam", "unit revises the plan"], cwd=str(clone), check=True)
     subprocess.run(["git", "push", "-q", "origin", "main"], cwd=str(clone), check=True)
 
@@ -4871,6 +4873,112 @@ def test_a_converged_plan_conflicting_with_mains_revision_is_not_delivered(tmp_p
 
     assert "do the thing in the run" not in plan.read_text(encoding="utf-8")
     assert paths.plan_file.is_file()  # the finished document stays in the run worktree
+
+
+def _crlf(text: str) -> bytes:
+    return text.replace("\n", "\r\n").encode("utf-8")
+
+
+def _only_crlf(data: bytes) -> bool:
+    return data.count(b"\n") == data.count(b"\r\n")
+
+
+def _crlf_repo_with_plan(tmp_path):
+    """`_git_repo_with_plan()` with the plan committed in CRLF, and git
+    told not to convert it -- the host's own config may say otherwise."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=str(repo), check=True)
+    plan = repo / "plan.md"
+    plan.write_bytes(_crlf(VALID_PLAN))
+    subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=str(repo), check=True)
+    return repo, plan
+
+
+def test_a_converged_crlf_plan_is_delivered_in_crlf(tmp_path):
+    """Copy-back read the revision with `read_text()` and wrote it with
+    `write_text()`: every line of a CRLF plan turned LF, and the whole file
+    showed as changed in what shipped."""
+    repo, plan = _crlf_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    paths.plan_file.write_bytes(_crlf(VALID_PLAN.replace("do the thing", "do the thing well")))
+
+    orchestrate._finish_converged(paths)
+
+    assert plan.read_bytes() == _crlf(VALID_PLAN.replace("do the thing", "do the thing well"))
+
+
+def test_a_converged_lf_plan_is_delivered_without_cr(tmp_path):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    paths.plan_file.write_text(VALID_PLAN.replace("do the thing", "do the thing well"), encoding="utf-8")
+
+    orchestrate._finish_converged(paths)
+
+    assert b"\r" not in plan.read_bytes()
+
+
+def test_a_crlf_plan_main_revised_during_the_run_merges_into_the_converged_plan(tmp_path):
+    """The revision was LF text and the blobs CRLF bytes, so every line
+    conflicted and a converged plan was never delivered."""
+    repo, plan = _crlf_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    _main_revises_plan(tmp_path, repo, lambda t: t + "\r\n<!-- main's revision -->\r\n")
+    paths.plan_file.write_bytes(_crlf(VALID_PLAN.replace("do the thing", "do the thing well")))
+
+    orchestrate._finish_converged(paths)
+
+    delivered = plan.read_bytes()
+    assert b"do the thing well" in delivered and b"<!-- main's revision -->" in delivered
+    assert _only_crlf(delivered)
+
+
+def test_a_resume_takes_a_decision_from_a_crlf_plan_in_crlf(tmp_path):
+    repo, plan = _crlf_repo_with_plan(tmp_path)
+    plan.write_bytes(_crlf(VALID_PLAN + _SECTION))
+    orchestrate.setup(orchestrate.paths_for(str(plan), repo))
+    plan.write_bytes(_crlf(VALID_PLAN + _SECTION + "  - decided: exponential\n"))
+
+    resumed = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(resumed)
+
+    run_copy = resumed.plan_file.read_bytes()
+    assert b"decided: exponential" in run_copy and _only_crlf(run_copy)
+    assert resumed.draft_orig.read_bytes() == plan.read_bytes()
+
+
+def test_a_decided_entry_dev_changed_is_restored_in_crlf(tmp_path):
+    repo, plan = _crlf_repo_with_plan(tmp_path)
+    decided = VALID_PLAN + _SECTION + "  - decided: exponential\n"
+    plan.write_bytes(_crlf(decided))
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    before = paths.plan_file.read_text(encoding="utf-8")
+    paths.plan_file.write_bytes(_crlf(decided.replace("exponential", "linear")))
+
+    orchestrate._guard_decided_entries(paths, before)
+
+    assert paths.plan_file.read_bytes() == _crlf(decided)
+
+
+def test_a_decision_dev_made_is_reverted_in_crlf(tmp_path):
+    repo, plan = _crlf_repo_with_plan(tmp_path)
+    plan.write_bytes(_crlf(VALID_PLAN + _SECTION))
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    before = paths.plan_file.read_text(encoding="utf-8")
+    paths.plan_file.write_bytes(_crlf(VALID_PLAN + _SECTION + "  - decided: linear\n"))
+
+    orchestrate._revert_self_decided(paths, before, before)
+
+    after = paths.plan_file.read_bytes()
+    assert b"decided:" not in after and _only_crlf(after)
 
 
 def _review_paths(tmp_path, monkeypatch, desc: str):

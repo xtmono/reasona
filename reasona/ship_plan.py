@@ -75,7 +75,6 @@ result instead of letting it escape.
 from __future__ import annotations
 
 import enum
-import io
 import json
 import re
 import shutil
@@ -1867,22 +1866,20 @@ def run_ship_plan(
         if changed_since_baseline:
             # Read nowhere and overwritten on delivery otherwise: a decision
             # joins the branch's revision, anything else ends the run.
+            # Decoded as `read_text()` does, line endings made LF, so it
+            # compares with the other two and matches the other operator
+            # records; the copy keeps its own line ending when written back.
+            operator = plan_doc.as_text(current or b"", errors="replace")
             try:
                 revised, keys = open_decisions.take_decisions(
-                    draft_orig.read_text(encoding="utf-8"),
-                    (current or b"").decode("utf-8", errors="replace"),
-                    wt_doc_path.read_text(encoding="utf-8"),
+                    draft_orig.read_text(encoding="utf-8"), operator, wt_doc_path.read_text(encoding="utf-8"),
                 )
-                wt_doc_path.write_text(revised, encoding="utf-8")
+                plan_doc.rewrite(wt_doc_path, revised)
                 # The bytes the decision came from, not a second read: an
                 # edit saved after it would become the baseline unread, and
-                # delivery would drop it (§3.336). Decoded as `read_text()`
-                # does, so the record matches the other operator records.
+                # delivery would drop it (§3.336).
                 draft_orig.write_bytes(current or b"")
-                _record_operator(
-                    repo_root, plan_name, "ship-plan-decisions",
-                    io.TextIOWrapper(io.BytesIO(current or b""), encoding="utf-8").read(),
-                )
+                _record_operator(repo_root, plan_name, "ship-plan-decisions", operator)
             except open_decisions.DecisionEditError as exc:
                 return _fail(
                     f"{repo_doc_path} was edited since this run started ({exc}) -- a resumed ship takes only "

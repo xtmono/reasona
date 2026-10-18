@@ -21,6 +21,7 @@ that `preflight()` never sees.
 
 from __future__ import annotations
 
+import io
 import re
 import shutil
 import subprocess
@@ -284,6 +285,35 @@ def scope_guard(*, diff_against_base: Iterable[str], delta: Iterable[str]) -> li
     return violations
 
 
+#: The two line endings a document can use. reasona holds a document as
+#: LF text (`Path.read_text()`) and writes it back in the ending it had.
+CRLF = "\r\n"
+LF = "\n"
+
+
+def newline_of(data: bytes) -> str:
+    """The line ending most of `data`'s lines end with, `CRLF` or `LF`.
+
+    A CRLF document written back as LF changes every line in git. A file
+    mixing the two takes the ending most of its lines use."""
+    crlf = data.count(b"\r\n")
+    return CRLF if crlf > data.count(b"\n") - crlf else LF
+
+
+def as_text(data: bytes, errors: str = "strict") -> str:
+    """`data` decoded as `Path.read_text()` reads a file: UTF-8, every
+    line ending made LF -- so text read from bytes compares equal to text
+    read from the file."""
+    return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors=errors).read()
+
+
+def rewrite(path: Path, text: str) -> None:
+    """Write `text`, LF text as reasona holds it, over `path` in the line
+    ending `path` already uses (LF for a new file)."""
+    newline = newline_of(path.read_bytes()) if path.is_file() else LF
+    path.write_text(text, encoding="utf-8", newline=newline)
+
+
 def blob_bytes(repo_root: Path, ref: str, path: str) -> bytes | None:
     """`path` at `ref`, verbatim, or `None` when `ref` has no such path.
     Read as bytes because this content is about to BE a shipped or
@@ -302,13 +332,18 @@ def merge_revision(
     """`theirs`' changes since `ancestor` merged into `ours`, in memory
     (`git merge-file -p` on scratch copies): `(merged, "")`, or `(None, why
     not)` -- how many conflicts, or why the merge could not run. `labels`
-    name the three sides in that order."""
+    name the three sides in that order.
+
+    The three sides merge as LF and the result takes `ours`' line ending:
+    a side read as LF text and a CRLF blob would otherwise differ on every
+    line and always conflict."""
+    newline = newline_of(ours)
     scratch = tempfile.mkdtemp(prefix="reasona-plan-merge-")
     try:
         sides = []
         for name, content in (("current", ours), ("base", ancestor), ("other", theirs)):
             path = Path(scratch) / name
-            path.write_bytes(content)
+            path.write_bytes(content.replace(b"\r\n", b"\n"))
             sides.append(str(path))
         proc = subprocess.run(
             ["git", "merge-file", "-p", "-L", labels[0], "-L", labels[1], "-L", labels[2], *sides],
@@ -317,7 +352,7 @@ def merge_revision(
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     if proc.returncode == 0:
-        return proc.stdout, ""
+        return proc.stdout.replace(b"\n", newline.encode()), ""
     if proc.returncode > 0:
         return None, f"{proc.returncode} conflict(s)"
     return None, f"git merge-file failed: {proc.stderr.decode(errors='replace').strip()[:200]}"

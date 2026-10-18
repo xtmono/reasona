@@ -15759,3 +15759,36 @@ a test for both commands).
 
 Tests: `tests/plan/test_orchestrate.py`, `tests/test_ship_plan.py` (a decision resume keeps as baseline
 the text it read).
+
+## 3.337 A CRLF plan keeps its line endings
+
+reasona reads a plan as LF text (`read_text()`) and wrote it back with `write_text()`, which writes LF. A plan
+saved with CRLF came back with every line changed, and in two merges every line differed (reproduced in a test
+for each):
+
+- make-plan's copy-back (`_finish_converged()`) wrote the operator's file as LF on every convergence, and
+  ship-plan shipped those bytes.
+- make-plan's resume with an operator decision (`_take_operator_decisions()`) and the guards after a dev turn
+  (`_guard_decided_entries()`, `_revert_self_decided()`) rewrote the run's copy as LF, and committed it.
+- ship-plan's resume with an operator decision rewrote the ship worktree's copy as LF; that copy is committed
+  and delivered.
+- `_absorb_main_revision()` merged LF text with the CRLF blobs, so a plan main revised during the run never
+  merged and convergence aborted. ship-plan's `_absorb_base_revision()` failed the same way when git converts
+  line endings (`core.autocrlf`, `eol=crlf`) and the copy is CRLF while the blobs are LF.
+
+The change:
+
+- `plan_doc.rewrite()` writes LF text over a document in the line ending the file already uses
+  (`plan_doc.newline_of()`: the ending most of its lines use). The five writes above use it.
+- `plan_doc.merge_revision()` merges the three sides as LF and returns the result in `ours`' line ending.
+- Text read from bytes is decoded as `read_text()` does (`plan_doc.as_text()`): make-plan's decision resume
+  reads the operator's file as bytes once, compares the text and stores the bytes as the baseline; ship-plan
+  passes the same text to the decision and the history record.
+
+Unchanged: reasona's own records stay LF; `--reject-plan-change` already restores bytes with `git checkout`.
+A file that mixes the two endings is written back in the one most of its lines use.
+
+Tests: `tests/test_plan_doc.py` (merges across endings, a real conflict still conflicts, `rewrite()` keeps CRLF
+and LF), `tests/plan/test_orchestrate.py` (copy-back, a merge with main's revision, a decision resume and both
+guards on a CRLF plan; an LF plan gains no CR), `tests/test_ship_plan.py` (a decision resume on a CRLF plan;
+a CRLF copy absorbing LF blobs; an LF plan gains no CR).

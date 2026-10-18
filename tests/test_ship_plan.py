@@ -3365,6 +3365,51 @@ def test_a_decision_resume_keeps_as_baseline_the_bytes_it_read(repo, monkeypatch
     assert (hdir / taken[-1]["file"]).read_text(encoding="utf-8") == decided
 
 
+def test_a_decision_resume_on_a_crlf_plan_takes_the_decision_and_keeps_crlf(repo, monkeypatch):
+    """A plan saved with CRLF line endings: the resume must read the
+    operator's decision, not an edit outside the decision section, and the
+    shipped revision must keep CRLF rather than turn every line into LF."""
+    _git(repo, "config", "core.autocrlf", "false")
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    lf = _plan_text() + "\n## Open decisions (human)\n\n- [key: retry] What retry policy?\n  - decided: none\n"
+    plan.write_bytes(lf.replace("\n", "\r\n").encode())
+    _stub_gh(monkeypatch)
+    first = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch))
+    assert first.passed is True
+    wt_path = Path(first.worktree_path)
+    wt_doc = wt_path / "docs" / "plans" / plan.name
+    wt_doc.write_bytes(wt_doc.read_bytes().replace(b"# Plan 9", b"<!-- fix-role revision -->\r\n\r\n# Plan 9"))
+    _git(wt_path, "add", f"docs/plans/{plan.name}")
+    _git(wt_path, "commit", "-m", "docs: address review findings (cycle 1)")
+    plan.write_bytes(plan.read_bytes().replace(b"decided: none", b"decided: exponential"))
+
+    second = _resume(repo, monkeypatch, plan)
+
+    assert second.passed is True, second.reason
+    shipped = plan.read_bytes()
+    assert b"<!-- fix-role revision -->" in shipped
+    assert b"decided: exponential" in shipped
+    assert shipped.count(b"\n") == shipped.count(b"\r\n")
+
+
+def test_a_decision_resume_on_an_lf_plan_writes_no_cr(repo, monkeypatch):
+    _git(repo, "config", "core.autocrlf", "false")
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan.write_text(
+        _plan_text() + "\n## Open decisions (human)\n\n- [key: retry] What retry policy?\n  - decided: none\n",
+        encoding="utf-8",
+    )
+    _ship_then_revise(repo, monkeypatch, plan)
+    plan.write_text(plan.read_text(encoding="utf-8").replace("decided: none", "decided: exponential"), encoding="utf-8")
+
+    second = _resume(repo, monkeypatch, plan)
+
+    assert second.passed is True, second.reason
+    assert b"\r" not in plan.read_bytes()
+
+
 def test_a_resume_takes_the_operators_decision_into_the_shipped_revision(repo, monkeypatch):
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
@@ -4157,6 +4202,22 @@ def test_a_revision_that_touches_other_sections_is_absorbed(repo):
     assert "alpha edited by me" in text, "the operator's own edit must survive"
     assert "beta revised by the unit" in text, "the revision on the base must be absorbed"
     assert "<<<<" not in text
+
+
+def test_a_crlf_copy_absorbs_a_revision_of_lf_blobs_in_crlf(repo):
+    """Under `core.autocrlf` or `eol=crlf` the operator's copy is CRLF
+    while the blobs are LF; every line differed, so every revision on the
+    base was refused as a conflict."""
+    path = _plan_on_origin(repo, _ORIGINAL)
+    _origin_revises(repo, path, "# Plan\n\n## A\nalpha\n\n## B\nbeta revised by the unit\n")
+    (repo / path).write_bytes(b"# Plan\r\n\r\n## A\r\nalpha edited by me\r\n\r\n## B\r\nbeta\r\n")
+
+    merged, detail = ship_plan._absorb_base_revision(
+        repo, ours=(repo / path).read_bytes(), divergence=_divergence(repo, path), base="origin/main",
+        ship_set_path=path,
+    )
+
+    assert merged == b"# Plan\r\n\r\n## A\r\nalpha edited by me\r\n\r\n## B\r\nbeta revised by the unit\r\n", detail
 
 
 def test_a_revision_that_collides_with_the_edit_is_refused(repo):

@@ -939,7 +939,8 @@ def _take_operator_decisions(paths: RunPaths, wt_plan_file: Path) -> list[str]:
     # One read of the operator's file for the decision, the baseline and
     # the record: an edit saved after it would otherwise become the
     # baseline unread, and convergence would drop it (§3.336).
-    operator = paths.operator_plan_file.read_text(encoding="utf-8")
+    operator_bytes = paths.operator_plan_file.read_bytes()
+    operator = plan_doc.as_text(operator_bytes)
     try:
         revised, keys = open_decisions.take_decisions(
             paths.draft_orig.read_text(encoding="utf-8"), operator, wt_plan_file.read_text(encoding="utf-8"),
@@ -949,8 +950,8 @@ def _take_operator_decisions(paths: RunPaths, wt_plan_file: Path) -> list[str]:
             f"{paths.operator_plan_file} was edited since this run started ({exc}) -- a resumed run takes "
             "only `decided:` tags from it; undo the other edits, or --restart to begin again from your file"
         ) from exc
-    wt_plan_file.write_text(revised, encoding="utf-8")
-    paths.draft_orig.write_text(operator, encoding="utf-8")
+    plan_doc.rewrite(wt_plan_file, revised)
+    paths.draft_orig.write_bytes(operator_bytes)
     _record_operator(paths, "make-plan-decisions", operator)
     if not keys:
         return []
@@ -1111,7 +1112,7 @@ def _guard_decided_entries(paths: RunPaths, before_text: str) -> None:
     current = paths.plan_file.read_text(encoding="utf-8")
     text, frozen = open_decisions.freeze_decided_entries(before_text, current)
     if text != current:
-        paths.plan_file.write_text(text, encoding="utf-8")
+        plan_doc.rewrite(paths.plan_file, text)
     if frozen:
         console.report(
             paths.plan_name,
@@ -1177,7 +1178,7 @@ def _revert_self_decided(paths: RunPaths, before_text: str, operator_text: str) 
     cleaned, stripped = open_decisions.strip_self_decided(before_text, current, operator=operator_text)
     cleaned, restored = open_decisions.restore_operator_decisions(operator_text, cleaned)
     if cleaned != current:
-        paths.plan_file.write_text(cleaned, encoding="utf-8")
+        plan_doc.rewrite(paths.plan_file, cleaned)
     if restored:
         console.report(
             paths.plan_name,
@@ -2014,7 +2015,7 @@ def _finish_converged(paths: RunPaths) -> list[str]:
                     f"kept the operator's decision for [key: {'], [key: '.join(restored)}] "
                     "that the run's revision did not carry"
                 )
-        paths.operator_plan_file.write_text(revision, encoding="utf-8")
+        plan_doc.rewrite(paths.operator_plan_file, revision)
         worktree.remove_run_worktree(paths.workdir, paths.plan_name, segment=worktree.RunSegment.MAKE)
     except OSError as exc:
         raise AbortRun(

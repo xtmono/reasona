@@ -690,3 +690,78 @@ def test_scope_guard_ignores_markdown_delta_membership_even_when_rewritten():
     delta = ship_set_delta([], baseline, current, {"docs/plans/target.md"})
     assert delta == frozenset({"docs/plans/sibling.md"})
     assert scope_guard(diff_against_base=[], delta=delta) == []
+
+
+# ---------------------------------------------------------------------------
+# Line endings: a CRLF document merges, and is written back, in CRLF.
+
+_LABELS = ("ours", "base", "theirs")
+_BASE = "# Plan\n\n## A\nalpha\n\n## B\nbeta\n"
+_OURS = _BASE.replace("alpha", "alpha edited")
+_THEIRS = _BASE.replace("beta", "beta revised")
+
+
+def _crlf(text: str) -> bytes:
+    return text.replace("\n", "\r\n").encode()
+
+
+def test_lf_ours_merges_with_crlf_blobs_into_lf():
+    """make-plan's case: its revision is LF text, the blobs are a CRLF
+    document's bytes. Every line differed, so every merge conflicted."""
+    merged, why = plan_doc.merge_revision(_OURS.encode(), _crlf(_BASE), _crlf(_THEIRS), labels=_LABELS)
+
+    assert merged == _OURS.replace("beta", "beta revised").encode(), why
+
+
+def test_crlf_ours_merges_with_lf_blobs_into_crlf():
+    """ship-plan's case under `core.autocrlf` or `eol=crlf`: the working
+    copy is CRLF while the blobs are LF."""
+    merged, why = plan_doc.merge_revision(_crlf(_OURS), _BASE.encode(), _THEIRS.encode(), labels=_LABELS)
+
+    assert merged == _crlf(_OURS.replace("beta", "beta revised")), why
+
+
+def test_lf_sides_merge_into_lf():
+    merged, why = plan_doc.merge_revision(_OURS.encode(), _BASE.encode(), _THEIRS.encode(), labels=_LABELS)
+
+    assert merged == _OURS.replace("beta", "beta revised").encode(), why
+
+
+def test_a_real_conflict_across_line_endings_still_conflicts():
+    clash = _BASE.replace("alpha", "alpha per them")
+
+    merged, why = plan_doc.merge_revision(_OURS.encode(), _crlf(_BASE), _crlf(clash), labels=_LABELS)
+
+    assert merged is None
+    assert "conflict" in why
+
+
+def test_newline_of_reads_the_ending_most_lines_use():
+    assert plan_doc.newline_of(b"a\r\nb\r\nc\n") == "\r\n"
+    assert plan_doc.newline_of(b"a\nb\nc\r\n") == "\n"
+    assert plan_doc.newline_of(b"no line break") == "\n"
+
+
+def test_as_text_reads_bytes_as_read_text_does(tmp_path):
+    doc = tmp_path / "doc.md"
+    doc.write_bytes(_crlf(_BASE))
+
+    assert plan_doc.as_text(doc.read_bytes()) == doc.read_text(encoding="utf-8") == _BASE
+
+
+def test_rewrite_keeps_the_files_crlf(tmp_path):
+    doc = tmp_path / "doc.md"
+    doc.write_bytes(_crlf(_BASE))
+
+    plan_doc.rewrite(doc, _OURS)
+
+    assert doc.read_bytes() == _crlf(_OURS)
+
+
+def test_rewrite_keeps_the_files_lf(tmp_path):
+    doc = tmp_path / "doc.md"
+    doc.write_bytes(_BASE.encode())
+
+    plan_doc.rewrite(doc, _OURS)
+
+    assert doc.read_bytes() == _OURS.encode()

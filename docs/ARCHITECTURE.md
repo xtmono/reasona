@@ -15700,3 +15700,25 @@ body read as authorized. A replay of the merge reproduced the file byte for byte
   an operator's `decided:` line to another entry, and that is a separate decision.
 
 Tests: `tests/test_plan_history.py` (a clash is reported and counted; a clean merge reports nothing).
+
+## 3.334 make-plan's resume baseline follows a new worktree's seed
+
+A resume compares the operator's file against `draft.orig.md` and takes only `decided:` tags from a
+difference (`setup()`, `_take_operator_decisions()`). The baseline was written once, at the first start,
+while a run that finds no worktree seeds a new one from the operator's file as it is.
+
+project-e plan 66-6: make-plan converged twice, and each convergence copied the revision back over the
+operator's file and removed the worktree. The reruns seeded from the converged text and kept the first
+start's text as the baseline. One rerun ended INCOMPLETE with its worktree kept, and the resume after it
+read the whole converged revision as an operator edit and aborted.
+
+- A `setup()` that creates the worktree writes the seed and `draft.orig.md` from one read of the
+  operator's file. An edit saved between two reads would reach the baseline and never the worktree,
+  and convergence would drop it.
+- `draft.orig.md` is the operator's text the worktree last took in, not the first start's. Which
+  decisions the operator authorized stays `plan_history`'s (`authorized.md`, §3.256), and the seed adds
+  no record there: the converged text is reasona's revision.
+- The "diff vs draft" line of a run that reseeded counts from the reseed.
+
+Tests: `tests/plan/test_orchestrate.py` (a resume after a reseed reads no edit; a later edit is still
+refused; a reseed adds nothing to the plan history).

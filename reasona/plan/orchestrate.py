@@ -868,11 +868,15 @@ def setup(paths: RunPaths) -> list[str]:
     otherwise return.
 
     On a RESUME (`existed` true), `operator_plan_file`'s CURRENT content is
-    compared against `draft_orig` -- the baseline captured from it before
-    the FIRST call ever touched the worktree. Since nothing in this run
-    ever writes to `operator_plan_file` before `CONVERGED`, the two can
-    only differ because the operator hand-edited their own file between two
-    runs. This resume reseeds nothing (`existed` skips it, by design, to
+    compared against `draft_orig` -- the operator's text the worktree last
+    took in: the seed when this worktree was created, or the file whose
+    decisions a resume took. Since nothing in this run ever writes to
+    `operator_plan_file` before `CONVERGED`, the two can only differ because
+    the operator hand-edited their own file after that. A rerun after
+    convergence seeds from the converged text, and that text is its
+    baseline: the first start's text would read the whole revision as an
+    edit. Which decisions the operator authorized is `plan_history`'s, not
+    this file's. This resume reseeds nothing (`existed` skips it, by design, to
     protect the worktree's own in-progress revision), so the edit would be
     read nowhere and then overwritten once `_finish_converged()` copies the
     revision back over it. `_take_operator_decisions()` carries its
@@ -902,8 +906,14 @@ def setup(paths: RunPaths) -> list[str]:
     paths.worktree = wt_path
     wt_plan_file = wt_path / paths.operator_plan_file.relative_to(paths.repo_root)
     if not existed:
+        # A new worktree starts from the operator's file as it is now, so
+        # that text is what a resume compares against (§3.334). One read
+        # for both: an edit saved between two reads would reach the
+        # baseline and never the worktree, and convergence would drop it.
+        seed = paths.operator_plan_file.read_bytes()
         wt_plan_file.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(paths.operator_plan_file, wt_plan_file)
+        wt_plan_file.write_bytes(seed)
+        paths.draft_orig.write_bytes(seed)
     else:
         _refuse_run_copy_decisions(paths, wt_plan_file)
     if existed and paths.operator_plan_file.read_text(encoding="utf-8") != paths.draft_orig.read_text(encoding="utf-8"):

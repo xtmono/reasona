@@ -3205,6 +3205,55 @@ def test_a_resume_refuses_an_operator_edit_beyond_a_decision(tmp_path):
     assert paths.plan_file.read_text(encoding="utf-8") == VALID_PLAN + _SECTION
 
 
+_CONVERGED = VALID_PLAN + "\nA converged body line.\n" + _SECTION
+
+
+def _reseeded(tmp_path):
+    """A rerun after convergence: the revision was copied back over the
+    operator's file and the run worktree removed, so this `setup()` cuts a
+    new worktree from the converged text."""
+    repo, plan, _ = _resumable(tmp_path)
+    plan.write_text(_CONVERGED, encoding="utf-8")
+    orchestrate.worktree.remove_run_worktree(repo, "plan", segment=orchestrate.worktree.RunSegment.MAKE)
+    orchestrate.setup(orchestrate.paths_for(str(plan), repo))
+    return repo, plan
+
+
+def test_a_resume_after_a_reseed_reads_no_edit_in_the_seeded_text(tmp_path):
+    """66-plan, project-e plan 66-6: the rerun seeded its worktree from the
+    converged text and kept the first start as the baseline. Its resume
+    read the whole converged revision as an operator edit and aborted."""
+    repo, plan = _reseeded(tmp_path)
+
+    resumed = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(resumed)
+
+    assert resumed.plan_file.read_text(encoding="utf-8") == _CONVERGED
+    assert resumed.draft_orig.read_text(encoding="utf-8") == _CONVERGED
+
+
+def test_a_resume_after_a_reseed_still_refuses_a_later_edit(tmp_path):
+    repo, plan = _reseeded(tmp_path)
+    plan.write_text("An operator note.\n" + _CONVERGED, encoding="utf-8")
+
+    with pytest.raises(orchestrate.AbortRun, match="outside"):
+        orchestrate.setup(orchestrate.paths_for(str(plan), repo))
+
+
+def test_a_reseed_adds_nothing_to_the_plan_history(tmp_path):
+    """The converged text is reasona's revision: recorded as the operator's,
+    dev's body would read as authorized."""
+    repo, plan, _ = _resumable(tmp_path)
+    plan.write_text(_CONVERGED, encoding="utf-8")
+    orchestrate.worktree.remove_run_worktree(repo, "plan", segment=orchestrate.worktree.RunSegment.MAKE)
+    hdir = plan_history.history_dir(repo, "plan")
+    before = {p.name: p.read_bytes() for p in hdir.iterdir()}
+
+    orchestrate.setup(orchestrate.paths_for(str(plan), repo))
+
+    assert {p.name: p.read_bytes() for p in hdir.iterdir()} == before
+
+
 def test_run_ends_on_a_refused_operator_edit_before_dispatching_anything(tmp_path, monkeypatch):
     repo, plan, _ = _resumable(tmp_path)
     plan.write_text(VALID_PLAN + "\nAn operator note.\n" + _SECTION, encoding="utf-8")

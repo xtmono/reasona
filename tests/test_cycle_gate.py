@@ -839,6 +839,31 @@ def test_desc_fix_retry_still_respects_the_exhausted_stage_budget():
     assert "budget exhausted" in d.reason
 
 
+def test_a_spent_total_names_the_total_not_the_stage():
+    """A target run's unit stopped on `scan budget exhausted (20/20)` with
+    its scan cap at 5/8: the shared pool was spent, and the message named
+    the stage it happened to be in."""
+    budget = FixBudget()
+    budget.scan_cycles = 5
+    budget.total_used = 20
+
+    d = evaluate(_result_with([_mf()]), budget, "scan", RecurrenceTracker(), 0, limits={"total_fix_cycles": 20})
+
+    assert d.action == "fail"
+    assert d.reason == "fix budget exhausted (scan 5/8, total 20/20)"
+
+
+def test_a_spent_stage_cap_names_the_stage():
+    budget = FixBudget()
+    budget.scan_cycles = 8
+    budget.total_used = 12
+
+    d = evaluate(_result_with([_mf()]), budget, "scan", RecurrenceTracker(), 0, limits={"total_fix_cycles": 20})
+
+    assert d.action == "fail"
+    assert d.reason == "fix budget exhausted (scan 8/8, total 12/20)"
+
+
 def test_the_total_is_what_actually_bounds_a_pr_not_the_stage_caps():
     """budget.py's own docstring: "The total is the actual bound: the caps
     alone sum to 24, past 16." Still true at final=5 (they sum to 27), so

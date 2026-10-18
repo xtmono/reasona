@@ -15812,3 +15812,16 @@ one recheck, one review) timed out, and each cleared when the run was started ag
 
 Tests: `tests/agent/test_warmup.py` (two timeouts then a session; three timeouts fail after two 10-second
 waits; a stop during the wait ends the tries; a warmup that succeeds at once never waits).
+
+## 3.339 A spent fix budget names the cap that ran out
+
+`cycle_gate.evaluate()` failed a unit with `<stage> budget exhausted (<total used>/<total cap>)` whichever cap
+was spent. A target run's unit stopped on `scan budget exhausted (20/20)` with its scan cap at 5 of 8: the
+unit's shared `total_fix_cycles` pool was spent, by four real merge conflicts that each re-entered review
+and scan, and the message named the stage the unit happened to be in.
+
+- The reason is now `fix budget exhausted (<stage> <used>/<cap>, total <used>/<cap>)`, from
+  `FixBudget.position()`, the spelling every budgeted fix loop already prints at each dispatch.
+- The budget itself is unchanged (§3.23).
+
+Tests: `tests/test_cycle_gate.py` (a spent total and a spent stage cap each read in the reason).

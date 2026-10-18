@@ -1034,8 +1034,9 @@ def evaluate(
 
     # FIX_REQUIRED
     if not budget.can_spend(stage, limits=limits):
-        total_cap = limits.get("total_fix_cycles", MAX_TOTAL_FIX_CYCLES)
-        return GateDecision("fail", f"{stage} budget exhausted ({budget.total_used}/{total_cap})")
+        # Both caps, since either can be the one spent: the stage's own or
+        # the unit's shared pool.
+        return GateDecision("fail", f"fix budget exhausted {budget.position(stage, limits)}")
 
     # The inputs the escalation decision below is about to weigh, recorded
     # next to its verdict. Without them, a row saying "no trigger fired" is

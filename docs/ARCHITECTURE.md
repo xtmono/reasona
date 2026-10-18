@@ -15623,3 +15623,25 @@ a second pass (about 10 minutes, estimated).
 
 Tests: `tests/plan/test_orchestrate.py` (at the boundary a `REGRESSION` finding reaches dev beside the
 deferral line, while the code-detail findings fold into it).
+
+## 3.330 A fix that committed nothing stores no route
+
+§3.278 lets only a route a fix produced raise `scope_exceeded`. After every review fix, `run_pr_cycle()`
+read the route from the fix's diff and stored it with `route_from_fix` set, whether or not the fix moved
+HEAD. A fix that committed nothing has an empty diff, which `recheck_route()` reads as FULL. In the same
+run that FULL is never weighed: the next cycle's `evaluate()` returns from its unmoved-tree branches first.
+A resume starts with `review_fix_landed` true, passes those branches, and restores the stored FULL as a
+spill.
+
+project-e plan 66-4 pr-48: the fix at cycle 4 of run 1 committed nothing, and the run stopped. Run 2 resumed at
+cycle 5, which escalated as `scope_exceeded` (`route_full: true`, `escalations_spent: 0`); the escalated
+fix committed nothing either. It is the only such case among the 28 review `scope_exceeded` escalations
+in project-e since 7404af0 (measured).
+
+- `route_from_fix` follows `review_fix_landed`. A fix that left HEAD where it was stores `route: None`, so
+  a resume reads the default FULL with no fix behind it. The next review is still full.
+- A fix that changed only the PR description moves no HEAD either and no longer counts as a spill.
+- A checkpoint written before this change keeps its stored FULL, and a resume from it can escalate once.
+
+Tests: `tests/test_pr_cycle.py` (a fix that committed nothing, a stop, and a resume: the next fix is
+ordinary).

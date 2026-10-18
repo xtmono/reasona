@@ -4214,9 +4214,12 @@ def run_pr_cycle(
                 role_results.append(dispatch)
                 _log("review", cycle, dispatch, dispatch.model)
             route = _safe_recheck_route(workdir, pre_fix_head, finding_files)
-            route_from_fix = True
-            _snapshot(phase="review", review_cycle=cycle, route=route, pending_confirm=pending_confirm,
-                      scan_cycle=0, scope_suffix="")
+            # A fix that left HEAD where it was has no diff: its FULL route
+            # is no spill, and a resume past the no-op guard must not read
+            # it as one (§3.330).
+            route_from_fix = review_fix_landed
+            _snapshot(phase="review", review_cycle=cycle, route=route if route_from_fix else None,
+                      pending_confirm=pending_confirm, scan_cycle=0, scope_suffix="")
 
         review_cycles_used = progress["review_cycle"] if resuming_into_scan else cycle
         stage_at_abort = "scan"

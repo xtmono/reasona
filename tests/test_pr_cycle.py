@@ -6012,6 +6012,48 @@ def test_a_resumed_default_route_is_no_scope_exceeded(tmp_path, rust_dev_prompts
     assert _first_fix_after_a_cycle_one_retry(tmp_path, plan_name="plan", stage_name="pr-1") == "sonnet"
 
 
+def test_a_fix_that_committed_nothing_stores_no_route(tmp_path, rust_dev_prompts):
+    """A fix that left HEAD where it was produced no diff, so the FULL route
+    read from it is no spill. A stop right after it, then a resume, must
+    not escalate the next fix as `scope_exceeded`."""
+    from reasona import ledger
+
+    _git_repo(tmp_path)
+
+    def _no_commit_then_stop(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+        if role == "reviewer":
+            result = parse_text_contract(_review_finding_text("parse must reject an empty header"))
+        else:
+            ledger.request_stop(tmp_path, "plan")
+            result = parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    stopped = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_no_commit_then_stop, plan_name="plan", stage_name="pr-1",
+    )
+    assert stopped.verdict == "STOPPED"
+    ledger.clear_stop(tmp_path, "plan")
+
+    dev_models = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+        if role == "reviewer" and cycle == 2:
+            result = parse_text_contract(_review_finding_text("parse must reject a truncated body"))
+        else:
+            if role == "backend":
+                dev_models.append(model)
+            result = parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
+    )
+
+    assert dev_models[0].model == "sonnet"
+
+
 def test_reviewers_receive_the_units_shared_sections(tmp_path, rust_dev_prompts):
     """A shared section travels wherever the unit's own section does: the
     review fan-out and the scan stage."""

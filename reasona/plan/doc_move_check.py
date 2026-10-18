@@ -22,6 +22,8 @@ Two call sites share this module's `check_unit()`, at different severities:
   (`broken`) -- a fact dev can always clear by repointing the line, so the
   gate needs no way to decline it. A target missing before the PR (`stale`)
   is reported, and a path-only line is the reviewers' to judge (`prose`).
+  A doc the diff deleted or renamed away has no outline at HEAD: every
+  line still naming it is the reviewers' to judge too (`deleted`).
   Measured on project-e plans 62-1 and 63 (2026-09-30): the line-level guess
   this replaced flagged 314 lines, none of them broken by their PR's diff.
   A broken or prose line whose file a later unit declares, one that
@@ -262,6 +264,11 @@ class References:
     - `kept`: a broken line whose every removed target this unit's
       `kept_references:` declares for its file. It cites the target as a
       record, so repointing it would falsify it (project-e plan 64 PR 20).
+    - `deleted`: a line naming a doc this diff deleted or renamed away.
+      Suffixed `  [gone: <doc path>]`. The reviewers' to judge, never
+      BLOCKING: a changelog or a decision record cites an old path on
+      purpose (project-e plan 66: 19 such lines were reported nowhere). Handed
+      on as `prose`.
     """
 
     broken: list[str] = field(default_factory=list)
@@ -269,6 +276,7 @@ class References:
     prose: list[str] = field(default_factory=list)
     handed: dict[str, Handover] = field(default_factory=dict)
     kept: list[str] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
 
 
 def _diff_text(workdir: str | Path, base_branch: str, doc_path: str) -> str | None:
@@ -382,16 +390,22 @@ def check_diff(
     plan_path: str | None = None, successors: list[PRUnit] = (), kept: dict[str, list[str]] | None = None,
 ) -> References:
     """The lines outside `files` that name `doc`, sorted by what this
-    unit's diff did to what they point at (`References`). Empty when `doc`
-    is not an existing doc. Never capped: 62-dev's project-e plan 62 PR 8 doc had
-    115 referencing files. `plan_path` as `check_unit()`; `successors` as
+    unit's diff did to what they point at (`References`). A doc the merge
+    base has and HEAD does not, deleted or renamed away, is read as
+    `_deleted_references()` reads it; empty when `doc` is no doc, or one
+    neither tree has. Never capped: 62-dev's project-e plan 62 PR 8 doc had 115
+    referencing files. `plan_path` as `check_unit()`; `successors` as
     `successors()` returns them for this unit; `kept` is this unit's
     `PRUnit.kept_references`."""
     kept = kept or {}
     workdir = Path(workdir)
     refs = References()
-    if not doc.lower().endswith(_DOC_EXTS) or not (workdir / doc).is_file():
+    if not doc.lower().endswith(_DOC_EXTS):
         return refs
+    if not (workdir / doc).is_file():
+        if not _merge_base_text(workdir, base_branch, doc):
+            return refs
+        return _deleted_references(files, workdir, doc, plan_path=plan_path, successors=successors, kept=kept)
     head = _Outline.of((workdir / doc).read_text(encoding="utf-8", errors="ignore"))
     base = _Outline.of(_merge_base_text(workdir, base_branch, doc))
     heading_left = bool(set(base.names) - set(head.names))
@@ -430,6 +444,36 @@ def check_diff(
     return refs
 
 
+def _deleted_references(
+    files: list[str], workdir: Path, doc: str, *,
+    plan_path: str | None, successors: list[PRUnit], kept: dict[str, list[str]],
+) -> References:
+    """Every line outside `files` still naming `doc`, which this diff
+    deleted or renamed away (`References.deleted`). A line whose targets
+    the unit keeps as a record is `kept`; one a later unit declares is
+    handed to it as `prose`."""
+    refs = References()
+    for rel in referencers(workdir, doc, files, plan_path=plan_path):
+        try:
+            text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        assignee = _assignee(rel, successors)
+        for number, line in enumerate(text.splitlines(), start=1):
+            if not _mentions(line, doc, rel):
+                continue
+            entry = f"{rel}:{number}: {line.strip()}  [gone: {doc}]"
+            targets = _targets(line, doc, rel)
+            if targets and set(targets) <= set(kept.get(rel, ())):
+                refs.kept.append(entry)
+                continue
+            if assignee is None:
+                refs.deleted.append(entry)
+                continue
+            refs.handed.setdefault(assignee, Handover()).prose.append(entry)
+    return refs
+
+
 def still_dangling(
     workdir: str | Path, doc: str, gone: list[str], files: list[str], *, plan_path: str | None = None,
 ) -> list[str]:
@@ -454,14 +498,13 @@ def recheck_stale(workdir: str | Path, doc: str, entry: str) -> list[str]:
     """A `References.stale` entry read again on the tree at `workdir`: the
     lines of its file that still point at one of its missing targets,
     found by target as `still_dangling()` finds them, so a line that moved
-    is still found and one repointed is not. The entry as it is when `doc`
-    is no longer a file -- every pointer into it dangles."""
+    is still found and one repointed is not. When `doc` is no longer a
+    file every target is missing, and a line still pointing at one of the
+    entry's is kept."""
     workdir = Path(workdir)
-    if not (workdir / doc).is_file():
-        return [entry]
     rel, _, gone = entry_location(entry)
-    head = _Outline.of((workdir / doc).read_text(encoding="utf-8", errors="ignore"))
-    return _dangling_in(workdir, rel, doc, gone, head)
+    text = (workdir / doc).read_text(encoding="utf-8", errors="ignore") if (workdir / doc).is_file() else ""
+    return _dangling_in(workdir, rel, doc, gone, _Outline.of(text))
 
 
 def _dangling_in(workdir: Path, rel: str, doc: str, gone: list[str], head: _Outline) -> list[str]:

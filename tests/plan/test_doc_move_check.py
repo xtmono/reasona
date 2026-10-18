@@ -991,3 +991,124 @@ def test_a_label_the_diff_removed_is_stale_not_broken(tmp_path):
 
     assert refs.broken == []
     assert refs.stale == ["a.md:1: see docs/deployment.md 「Port table」  [gone: 「Port table」]"]
+
+
+# ---------------------------------------------------------------------------
+# A doc this unit deleted, or renamed away: its remaining citations.
+
+_GONE_DOC = "docs/deployment.md"
+
+
+def _deleted_doc_repo(tmp_path, referencing: str, *, renamed_to: str | None = None, extra: dict | None = None):
+    """A repo whose `base` branch has `docs/deployment.md` and `a.md`
+    holding `referencing`, and whose HEAD deleted the doc -- or moved it to
+    `renamed_to`."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / _GONE_DOC).write_text("# Deployment\n\n## 2.1 Ports\nold\n")
+    (repo / "a.md").write_text(referencing)
+    for rel, text in (extra or {}).items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    _commit_all(repo)
+    _git(repo, "branch", "base")
+    if renamed_to:
+        (repo / renamed_to).parent.mkdir(parents=True, exist_ok=True)
+        _git(repo, "mv", _GONE_DOC, renamed_to)
+    else:
+        _git(repo, "rm", "-q", _GONE_DOC)
+    _commit_all(repo)
+    return repo
+
+
+def test_a_deleted_docs_remaining_citations_are_left_to_the_reviewers(tmp_path):
+    """project-e plan 66: a unit deleted `retired-keys.md`, and 19 lines still
+    citing it were reported nowhere -- the check read nothing of a doc
+    that is no longer a file. Every such line is now the reviewers' to
+    judge, never BLOCKING: a changelog or a decision record cites an old
+    path on purpose."""
+    repo = _deleted_doc_repo(tmp_path, "the procedure docs/deployment.md\nsee docs/deployment.md §2.1\nunrelated\n")
+
+    refs = doc_move_check.check_diff([_GONE_DOC], repo, "base", _GONE_DOC)
+
+    assert refs.deleted == [
+        "a.md:1: the procedure docs/deployment.md  [gone: docs/deployment.md]",
+        "a.md:2: see docs/deployment.md §2.1  [gone: docs/deployment.md]",
+    ]
+    assert refs.broken == [] and refs.prose == [] and refs.stale == []
+
+
+def test_a_renamed_docs_old_path_citations_are_left_to_the_reviewers(tmp_path):
+    repo = _deleted_doc_repo(tmp_path, "see docs/deployment.md\n", renamed_to="docs/ops/deployment.md")
+
+    refs = doc_move_check.check_diff([_GONE_DOC, "docs/ops/deployment.md"], repo, "base", _GONE_DOC)
+
+    assert refs.deleted == ["a.md:1: see docs/deployment.md  [gone: docs/deployment.md]"]
+
+
+def test_no_deleted_citation_while_the_doc_still_exists(tmp_path):
+    repo = _edited_doc_repo(tmp_path, "the procedure docs/deployment.md\nsee docs/deployment.md §2.1\n")
+
+    assert _check(repo).deleted == []
+
+
+def test_a_doc_the_base_never_had_reports_nothing(tmp_path):
+    """A doc the unit declares and has not written yet is no deletion."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "a.md").write_text("see docs/new.md\n")
+    _commit_all(repo)
+    _git(repo, "branch", "base")
+
+    assert doc_move_check.check_diff(["docs/new.md"], repo, "base", "docs/new.md") == doc_move_check.References()
+
+
+def test_a_deleted_docs_citation_in_files_or_a_plan_doc_is_not_reported(tmp_path):
+    repo = _deleted_doc_repo(
+        tmp_path, "see docs/deployment.md\n", extra={"docs/plans/other.md": "see docs/deployment.md\n"},
+    )
+
+    refs = doc_move_check.check_diff(
+        [_GONE_DOC, "a.md"], repo, "base", _GONE_DOC, plan_path="docs/plans/this.md",
+    )
+
+    assert refs == doc_move_check.References()
+
+
+def test_a_deleted_docs_citation_kept_as_a_record_is_kept(tmp_path):
+    """A line whose every target the unit keeps cites them as a record."""
+    repo = _deleted_doc_repo(tmp_path, "see docs/deployment.md §2.1\nthe procedure docs/deployment.md\n")
+
+    refs = doc_move_check.check_diff([_GONE_DOC], repo, "base", _GONE_DOC, kept={"a.md": ["§2.1"]})
+
+    assert refs.kept == ["a.md:1: see docs/deployment.md §2.1  [gone: docs/deployment.md]"]
+    assert refs.deleted == ["a.md:2: the procedure docs/deployment.md  [gone: docs/deployment.md]"]
+
+
+def test_a_deleted_docs_citation_a_later_unit_declares_is_handed_to_it(tmp_path):
+    repo = _deleted_doc_repo(tmp_path, "see docs/deployment.md\n")
+
+    refs = doc_move_check.check_diff(
+        [_GONE_DOC], repo, "base", _GONE_DOC, successors=[_unit("2", ["1"], ["a.md"])],
+    )
+
+    assert refs.deleted == []
+    assert refs.handed == {
+        "2": doc_move_check.Handover(prose=["a.md:1: see docs/deployment.md  [gone: docs/deployment.md]"]),
+    }
+
+
+def test_a_stale_entry_of_a_deleted_doc_is_dropped_once_its_line_is_fixed(tmp_path):
+    """The closing report kept an entry as recorded once its doc was gone,
+    though a later unit had already repointed the line."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "a.md").write_text("intro\nsee docs/deployment.md §9.6\n")
+    (repo / "b.md").write_text("see docs/index.md instead\n")
+
+    kept = doc_move_check.recheck_stale(repo, _GONE_DOC, "a.md:1: see docs/deployment.md §9.6  [gone: §9.6]")
+    fixed = doc_move_check.recheck_stale(repo, _GONE_DOC, "b.md:1: see docs/deployment.md §9.6  [gone: §9.6]")
+
+    assert kept == ["a.md:2: see docs/deployment.md §9.6  [gone: §9.6]"]
+    assert fixed == []

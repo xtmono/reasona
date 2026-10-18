@@ -422,6 +422,63 @@ def test_no_reviewer_note_when_every_reference_names_a_target(tmp_path, rust_dev
     _run_doc_move_unit(tmp_path, prompts)
 
     assert "name the doc by path alone" not in prompts[0]
+    assert "deleted or renamed" not in prompts[0]
+
+
+def _deleted_doc_unit(tmp_path, referencing: str, *, renamed_to: str | None = None):
+    """A unit that deleted `docs/deployment.md`, or renamed it to
+    `renamed_to`, while `config.yaml`, outside its files:, holds
+    `referencing`."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "docs").mkdir(exist_ok=True)
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## 2.1 Ports\nold\n")
+    (tmp_path / "config.yaml").write_text(referencing)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "branch", "base")
+    if renamed_to:
+        (tmp_path / renamed_to).parent.mkdir(parents=True, exist_ok=True)
+        _git(tmp_path, "mv", "docs/deployment.md", renamed_to)
+    else:
+        _git(tmp_path, "rm", "-q", "docs/deployment.md")
+    _git(tmp_path, "commit", "-qm", "retire the doc")
+
+
+def _run_unit_with_files(tmp_path, prompts, files):
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "reviewer":
+            prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    return run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, files=files, base_branch="base",
+    )
+
+
+def test_a_deleted_docs_remaining_citation_goes_to_the_reviewers(tmp_path, rust_dev_prompts):
+    """project-e plan 66: 19 lines citing a deleted doc were reported nowhere. The
+    reviewers are shown them and asked; no finding is raised, so a record
+    citing the old path blocks nothing."""
+    _deleted_doc_unit(tmp_path, "# see docs/deployment.md §2.1\n")
+    prompts: list[str] = []
+
+    result = _run_unit_with_files(tmp_path, prompts, ["docs/deployment.md"])
+
+    assert result.verdict == "PASS"
+    assert result.review_cycles == 1
+    assert "config.yaml:1: # see docs/deployment.md §2.1  [gone: docs/deployment.md]" in prompts[0]
+    assert "deleted or renamed" in prompts[0]
+
+
+def test_a_renamed_docs_old_path_citation_goes_to_the_reviewers(tmp_path, rust_dev_prompts):
+    _deleted_doc_unit(tmp_path, "# see docs/deployment.md\n", renamed_to="docs/ops/deployment.md")
+    prompts: list[str] = []
+
+    _run_unit_with_files(tmp_path, prompts, ["docs/deployment.md", "docs/ops/deployment.md"])
+
+    assert "config.yaml:1: # see docs/deployment.md  [gone: docs/deployment.md]" in prompts[0]
 
 
 def test_no_doc_move_finding_when_the_edit_only_adds_content(tmp_path, rust_dev_prompts):

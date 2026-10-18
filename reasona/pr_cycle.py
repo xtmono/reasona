@@ -3398,10 +3398,13 @@ def run_pr_cycle(
 
     def _doc_move_references(units: list[plan_compile.PRUnit]) -> dict[str, doc_move_check.References]:
         """Each doc this unit's own diff (`base_branch`..HEAD) removed
-        content from, and what the lines outside `files:` that name it point
-        at (`doc_move_check.check_diff()`). Read once per review cycle, from
-        the tree its reviewers see. `base_branch=None` (a caller that never
-        gave one) has no diff to read."""
+        content from, deleted, or renamed away, and what the lines outside
+        `files:` that name it point at (`doc_move_check.check_diff()`). Read
+        once per review cycle, from the tree its reviewers see. A renamed
+        doc's old path is no changed file (`ci_gate.changed_files()` reports
+        the new one), so a declared doc missing from the tree is read too.
+        `base_branch=None` (a caller that never gave one) has no diff to
+        read."""
         if not base_branch:
             return {}
         touched = ci_gate.changed_files(Path(workdir), base_branch)
@@ -3413,7 +3416,8 @@ def run_pr_cycle(
                 files, workdir, base_branch, doc, plan_path=_plan_path_relative(), successors=later, kept=kept,
             )
             for doc in files
-            if doc in touched and doc_move_check.diff_removes_content(workdir, base_branch, doc)
+            if not (Path(workdir) / doc).exists()
+            or (doc in touched and doc_move_check.diff_removes_content(workdir, base_branch, doc))
         }
 
     def _save_handed(refs: dict[str, doc_move_check.References]) -> None:
@@ -3464,6 +3468,10 @@ def run_pr_cycle(
             f"- `{doc}`\n" + "\n".join(f"  {line}" for line in r.prose)
             for doc, r in sorted(refs.items()) if r.prose
         ]
+        deleted = [
+            f"- `{doc}`\n" + "\n".join(f"  {line}" for line in r.deleted)
+            for doc, r in sorted(refs.items()) if r.deleted
+        ]
         handed = [
             f"- `{doc}` (from PR {source})\n" + "\n".join(f"  {line}" for line in h.prose)
             for source, doc, h in received if h.prose
@@ -3480,6 +3488,18 @@ def run_pr_cycle(
                 "needs fixing is this PR's whatever the plan's prose says about another PR: the fix adds "
                 "its file to this PR's own files: entry.\n\n"
                 + "\n".join(blocks) + "\n"
+            )
+        if deleted:
+            note += (
+                "\n\n---\n"
+                "This PR's diff deleted or renamed the docs below. The lines under each sit outside this "
+                "PR's files: and still name the doc's old path. If one directs a reader to that doc or its "
+                "content, raise a MUST_FIX at that line's file and line. One that records an earlier "
+                "state, such as a changelog entry, a defect's evidence or a move's history, stays as "
+                "written: at most an ADVISORY. No later PR that depends on this one declares these files, "
+                "so a line that needs fixing is this PR's whatever the plan's prose says about another "
+                "PR: the fix adds its file to this PR's own files: entry.\n\n"
+                + "\n".join(deleted) + "\n"
             )
         if handed:
             note += (

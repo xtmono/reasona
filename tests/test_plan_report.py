@@ -695,11 +695,21 @@ def test_human_review_says_so_when_nothing_needs_a_look(tmp_path):
     assert "nothing" in out
 
 
-def test_stale_references_list_each_pointer_a_unit_found_already_dangling(tmp_path):
+def _recorded_as_is(monkeypatch):
+    """Each recorded entry read back unchanged, for a test of how the
+    report lists them rather than of the re-check (`recheck_stale()`)."""
+    from reasona.plan import doc_move_check
+
+    monkeypatch.setattr(doc_move_check, "recheck_stale", lambda workdir, doc, entry: [entry])
+
+
+def test_stale_references_list_each_pointer_a_unit_found_already_dangling(tmp_path, monkeypatch):
     """Measured on project-e plans 62-1 and 63: 46 flagged lines pointed at a
     section their doc had lost before the PR began. No unit breaks them, so
     none raises them; the run's closing report lists them once each."""
     from reasona import ledger
+
+    _recorded_as_is(monkeypatch)
 
     line = "docs/config/README.md:196: `docs/deployment.md` §9.6 링크  [gone: §9.6]"
     ledger.save_stale_references(tmp_path, "plan", "pr-2", {"docs/deployment.md": [line]})
@@ -713,10 +723,12 @@ def test_stale_references_list_each_pointer_a_unit_found_already_dangling(tmp_pa
     assert "pr-10" not in out
 
 
-def test_a_stale_reference_found_at_two_line_numbers_is_listed_once(tmp_path):
+def test_a_stale_reference_found_at_two_line_numbers_is_listed_once(tmp_path, monkeypatch):
     """project-e plan 65-3: units on trees one line apart reported the same
     reference as `glossary.md:634` and `glossary.md:635`."""
     from reasona import ledger
+
+    _recorded_as_is(monkeypatch)
 
     text = "계약 본문은 `config/boot/README.md`(§7.3 을 이  [gone: §7.3]"
     ledger.save_stale_references(tmp_path, "plan", "pr-17", {"config/boot/README.md": [f"docs/glossary.md:634: {text}"]})
@@ -731,9 +743,11 @@ def test_a_stale_reference_found_at_two_line_numbers_is_listed_once(tmp_path):
     assert "docs/glossary.md:90: 다른 줄 §7.3  [gone: §7.3]  (pr-12)" in out
 
 
-def test_a_long_stale_reference_line_is_cut_around_its_target(tmp_path):
+def test_a_long_stale_reference_line_is_cut_around_its_target(tmp_path, monkeypatch):
     """project-e plan 65-3: a table row thousands of characters long was printed whole."""
     from reasona import ledger
+
+    _recorded_as_is(monkeypatch)
 
     row = "| " + "가" * 1500 + " `docs/x.md` §7.3 참조 " + "나" * 1500 + " |"
     ledger.save_stale_references(tmp_path, "plan", "pr-1", {"docs/x.md": [f"docs/glossary.md:53: {row}  [gone: §7.3]"]})
@@ -788,9 +802,10 @@ def test_no_stale_reference_section_when_none_was_found(tmp_path):
     assert plan_report.stale_references(tmp_path, [_outcome("pr-1", [], [])], plan_name="plan") == ""
 
 
-def test_build_ends_with_the_stale_references(tmp_path):
+def test_build_ends_with_the_stale_references(tmp_path, monkeypatch):
     from reasona import ledger
 
+    _recorded_as_is(monkeypatch)
     line = "a.md:1: see docs/x.md §9.6  [gone: §9.6]"
     ledger.save_stale_references(tmp_path, "plan", "pr-1", {"docs/x.md": [line]})
 

@@ -350,8 +350,9 @@ built rather than re-deriving the PR from a blank turn. The flag is opt-in per p
 carrying `--model` on a resume does not prove the tool honors it instead of replaying the model its
 conversation was created with — that has been checked only for `claude`.
 
-**Failure disposition.** A warmup failure is a hard abort, never retried — the same disposition as
-an unusable worktree. `reasona/pr_cycle.py`'s `warm_unit_sessions()` warms every role this unit
+**Failure disposition.** A warmup failure is a hard abort — the same disposition as an unusable
+worktree — once `agent.warmup.warm()`'s own retries are spent: a warmup killed at its 60-second
+timeout is tried three times, 10 seconds apart, and an exhausted account is waited out. `reasona/pr_cycle.py`'s `warm_unit_sessions()` warms every role this unit
 will dispatch that actually needs a warmup dispatch (see the exemptions above — `claude`/`ocr` never
 enter this batch, `final_audit` is never in the target list at all), concurrently, before that unit's
 cycle-0; the first target (in declaration order) whose warmup fails aborts the whole unit with

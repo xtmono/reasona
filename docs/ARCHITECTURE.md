@@ -15792,3 +15792,23 @@ Tests: `tests/test_plan_doc.py` (merges across endings, a real conflict still co
 and LF), `tests/plan/test_orchestrate.py` (copy-back, a merge with main's revision, a decision resume and both
 guards on a CRLF plan; an LF plan gains no CR), `tests/test_ship_plan.py` (a decision resume on a CRLF plan;
 a CRLF copy absorbing LF blobs; an LF plan gains no CR).
+
+## 3.338 A warmup that timed out is tried again
+
+A warmup (`agent.warmup.warm()`) asks for one word to mint a session, under a fixed 60-second timeout. A
+timeout was never retried: the unit ended `blocked`, whether the warmup ran in the batch before cycle-0 or
+at a role's first dispatch. project-e plans 66-1 and 66-6: three `codex:gpt-6.1-sol:xhigh` warmups (one review,
+one recheck, one review) timed out, and each cleared when the run was started again.
+
+- `_retry_timeouts()` tries a warmup the runner killed at its timeout three times in all
+  (`WARMUP_ATTEMPTS`), 10 seconds apart (`WARMUP_RETRY_WAIT_SECONDS`), with a console line before each
+  retry. A stop during the wait ends the tries.
+- The three values are code constants, not configuration: they bound a one-word dispatch, which does not
+  scale with a project the way the dispatch timeouts do.
+- `WarmupOutcome.timed_out` carries the runner's own report of the kill. Any other failure is not retried
+  here; an exhausted account is still waited out as before (§3.215).
+- When all three tries time out, the reason reads `warmup timed out after 60s, 3 attempts`. A warmup that
+  keeps timing out blocks its unit after 3 minutes 20 seconds (3 x 60 s + 2 x 10 s) instead of 1 minute.
+
+Tests: `tests/agent/test_warmup.py` (two timeouts then a session; three timeouts fail after two 10-second
+waits; a stop during the wait ends the tries; a warmup that succeeds at once never waits).

@@ -285,15 +285,79 @@ def test_warm_timeout_reported_as_a_failure_naming_the_timeout(tmp_path, monkeyp
     reports: list[tuple[str, str]] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
     spy = _Spy(rc=124, outfile_text="\n[TIMED OUT after 60s]\n=== REASONA-AGENT DONE 124 ===\n", timed_out=True)
+    waits: list[float] = []
     outcome = warmup.warm(
         model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
-        run_process_fn=spy,
+        run_process_fn=spy, wait_fn=lambda s: waits.append(s) and False,
     )
     assert not outcome.ok
-    assert "60" in outcome.reason
-    assert "timed out" in outcome.reason
-    assert len(spy.calls) == 1  # no retry on a timeout either
+    assert "timed out after 60s" in outcome.reason
+    assert "3 attempts" in outcome.reason
+    assert len(spy.calls) == 3
+    assert waits == [10, 10]
+    assert all(call["timeout"] == 60 for call in spy.calls)
     assert any("timed out after 60s" in msg for _, msg in reports)
+
+
+class _TimesOutThen:
+    """Fake `runner.run`: killed at the timeout `timeouts` times, then a
+    codex warmup that yields its thread id."""
+
+    def __init__(self, timeouts: int):
+        self.timeouts = timeouts
+        self.calls = 0
+
+    def __call__(self, cmd, **kwargs):
+        self.calls += 1
+        if self.calls <= self.timeouts:
+            Path(kwargs["outfile"]).write_text("[TIMED OUT after 60s]\n")
+            return RunResult(rc=124, timed_out=True)
+        Path(kwargs["outfile"]).write_text(_CODEX_OK)
+        return RunResult(rc=0, timed_out=False)
+
+
+def test_a_warmup_that_timed_out_is_tried_again_and_yields_its_session(tmp_path):
+    """project-e plans 66-1 and 66-6: three codex warmups timed out at 60s, each
+    blocked its unit, and each cleared when the run was started again."""
+    run = _TimesOutThen(timeouts=2)
+    waits: list[float] = []
+
+    outcome = warmup.warm(
+        model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=run, wait_fn=lambda s: waits.append(s) and False,
+    )
+
+    assert outcome.ok, outcome.reason
+    assert outcome.session_id == "thread-abc123"
+    assert run.calls == 3
+    assert waits == [10, 10]
+
+
+def test_a_stop_during_the_wait_ends_the_warmup_retries(tmp_path):
+    run = _TimesOutThen(timeouts=1)
+
+    outcome = warmup.warm(
+        model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=run, wait_fn=lambda s: True,
+    )
+
+    assert not outcome.ok
+    assert "timed out" in outcome.reason
+    assert run.calls == 1
+
+
+def test_a_warmup_that_succeeds_at_once_never_waits(tmp_path):
+    run = _TimesOutThen(timeouts=0)
+    waits: list[float] = []
+
+    outcome = warmup.warm(
+        model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=run, wait_fn=lambda s: waits.append(s) and False,
+    )
+
+    assert outcome.ok
+    assert run.calls == 1
+    assert waits == []
 
 
 def test_warm_failure_never_retries_on_a_timeout(tmp_path):
@@ -329,7 +393,7 @@ def test_a_warmup_the_runner_killed_is_called_a_timeout(tmp_path):
 
     outcome = warmup.warm(
         model=_model(adapter="codex"), workdir=tmp_path,
-        log_path=tmp_path / "w.log", run_process_fn=_killed,
+        log_path=tmp_path / "w.log", run_process_fn=_killed, wait_fn=lambda s: False,
     )
     assert outcome.ok is False
     assert "timed out" in outcome.reason

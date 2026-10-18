@@ -9,7 +9,7 @@ id lands where differs per tool -- see `_EXTRACTORS` below -- so, like
 `extract_result`, extraction is a pure function per tool: testable against a
 captured sample with no CLI present.
 
-This module owns exactly the warmup dispatch and its own 120s budget; the
+This module owns exactly the warmup dispatch, its timeout and its retries; the
 disposition of a failure (abort the unit, abort the run, ...) belongs to
 PR 5/PR 6, never to this module. `claude` and `cursor` are the two tools
 that never go through a *prompt* dispatch here: `claude`'s id is generated
@@ -31,6 +31,7 @@ from reasona.agent import exhaustion
 from reasona.agent.providers import registry
 from reasona.agent.providers.base import iter_json_lines, strip_done_marker
 from reasona.agent.runner import run as run_process
+from reasona.agent.runner import wait_unless_stopped
 from reasona.model_config import ResolvedModel
 
 #: The sources' own warmup budget -- independent of `dispatch.py`'s
@@ -42,6 +43,13 @@ from reasona.model_config import ResolvedModel
 #: plan-ralf's own warmup budget was left unchanged upstream, still 120s --
 #: this constant is run-plan-side only, no `plan/orchestrate.py` mirror.
 WARMUP_TIMEOUT_SECONDS = 60
+
+#: A warmup the runner killed at that timeout is tried this many times in
+#: all, this many seconds apart. project-e plans 66-1 and 66-6: three codex
+#: warmups timed out, each blocked its unit, and each cleared when the run
+#: was started again.
+WARMUP_ATTEMPTS = 3
+WARMUP_RETRY_WAIT_SECONDS = 10
 
 #: A trivial prompt -- the warmup dispatch exists to mint a session, not to
 #: do any of the role's real work, so it asks for nothing more than an
@@ -91,6 +99,8 @@ class WarmupOutcome:
     #: still none when its retries ran out, or none on the one try
     #: `OnCapacity.RETURN` allows.
     at_capacity: bool = False
+    #: The runner killed the warmup at `WARMUP_TIMEOUT_SECONDS`.
+    timed_out: bool = False
 
 
 def _spec(model: ResolvedModel) -> str:
@@ -216,7 +226,8 @@ def warm(
     warm a tool with no session concept is a bug in the caller, not a
     runtime outcome to report. A warmup that failed on an exhausted account
     or a model at capacity is waited out and re-run (`exhaustion.retry()`,
-    with `limits` and `wait_fn`); any other failure is a setup failure,
+    with `limits` and `wait_fn`); a warmup killed at its timeout is tried
+    again (`_retry_timeouts()`); any other failure is a setup failure,
     never retried, and the caller aborts on it directly. `on_capacity`
     takes the capacity wait away, and only that one.
     """
@@ -233,8 +244,9 @@ def warm(
         return WarmupOutcome(ok=True, tool=tool, spec=spec, session_id=_generate_local_session_id())
 
     def _once() -> tuple[WarmupOutcome, exhaustion.Outage | None]:
-        outcome, raw_output = _warm_once(
+        outcome, raw_output = _retry_timeouts(
             provider, model=model, workdir=workdir, log_path=log_path, run_process_fn=run_process_fn,
+            wait=wait_fn or wait_unless_stopped,
         )
         if outcome.ok:
             return outcome, None
@@ -248,6 +260,33 @@ def warm(
         return outcome, found
 
     return exhaustion.retry(_once, label=tool, spec=spec, wait_fn=wait_fn)
+
+
+def _retry_timeouts(
+    provider, *, model: ResolvedModel, workdir: Path, log_path: Path, run_process_fn, wait,
+) -> tuple[WarmupOutcome, str]:
+    """`_warm_once()`, tried again while the runner kills it at its
+    timeout: `WARMUP_ATTEMPTS` tries in all, `WARMUP_RETRY_WAIT_SECONDS`
+    apart. `wait(seconds)` returns True when a stop arrived, which ends the
+    tries with the last result."""
+    attempt = 1
+    while True:
+        outcome, raw_output = _warm_once(
+            provider, model=model, workdir=workdir, log_path=log_path, run_process_fn=run_process_fn,
+        )
+        if not outcome.timed_out:
+            return outcome, raw_output
+        if attempt == WARMUP_ATTEMPTS:
+            reason = f"warmup timed out after {WARMUP_TIMEOUT_SECONDS}s, {WARMUP_ATTEMPTS} attempts"
+            return replace(outcome, reason=reason), raw_output
+
+        attempt += 1
+        console.report(
+            model.adapter,
+            f"{_spec(model)}: warmup try {attempt}/{WARMUP_ATTEMPTS} in {WARMUP_RETRY_WAIT_SECONDS}s",
+        )
+        if wait(WARMUP_RETRY_WAIT_SECONDS):
+            return outcome, raw_output
 
 
 def _warm_once(
@@ -290,7 +329,7 @@ def _warm_once(
         return WarmupOutcome(
             ok=False, tool=tool, spec=spec,
             reason=f"warmup timed out after {WARMUP_TIMEOUT_SECONDS}s",
-            raw_tail=tail,
+            raw_tail=tail, timed_out=True,
         ), raw_output
 
     if result.rc != 0:

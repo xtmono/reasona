@@ -3280,6 +3280,56 @@ def test_a_resume_refuses_an_operator_edit_beyond_a_decision(repo, monkeypatch):
     assert plan.read_text(encoding="utf-8") == stale_text
 
 
+def _reseeded_after_an_edit(repo, monkeypatch, plan):
+    """A first run that seeds the worktree and ends before committing, an
+    operator edit, then a run that reseeds from the edited copy and opens
+    the PR. Returns the edited text."""
+    real = ship_plan._baseline_fingerprints
+    monkeypatch.setattr(
+        ship_plan, "_baseline_fingerprints",
+        lambda root: (_ for _ in ()).throw(RuntimeError("stopped")) if Path(root) != repo else real(root),
+    )
+    _stub_gh(monkeypatch)
+    first = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch))
+    assert first.passed is False
+    monkeypatch.setattr(ship_plan, "_baseline_fingerprints", real)
+
+    edited = plan.read_text(encoding="utf-8") + "\n<!-- operator's edit before the reseed -->\n"
+    plan.write_text(edited, encoding="utf-8")
+    _stub_gh(monkeypatch)
+    second = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch))
+    assert second.passed is True
+    return edited
+
+
+def test_a_resume_after_a_reseed_reads_no_edit_in_the_seeded_copy(repo, monkeypatch):
+    """The ship-plan half of 66-plan's project-e plan 66-6 report: a run that
+    reseeds from the operator's edited copy kept the first run's baseline,
+    so the resume after it read that edit -- already shipped -- as a new
+    one and refused."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    edited = _reseeded_after_an_edit(repo, monkeypatch, plan)
+
+    third = _resume(repo, monkeypatch, plan)
+
+    assert third.passed is True, third.reason
+    assert third.merged is True
+    assert plan.read_text(encoding="utf-8") == edited
+
+
+def test_a_resume_after_a_reseed_still_refuses_a_later_edit(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    edited = _reseeded_after_an_edit(repo, monkeypatch, plan)
+    plan.write_text(edited + "\n<!-- a later edit -->\n", encoding="utf-8")
+
+    third = _resume(repo, monkeypatch, plan)
+
+    assert third.passed is False
+    assert "only `decided:`" in third.reason
+
+
 def test_a_resume_takes_the_operators_decision_into_the_shipped_revision(repo, monkeypatch):
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
@@ -3378,19 +3428,19 @@ def test_an_untouched_resume_takes_nothing_from_the_operators_copy(repo, monkeyp
 def test_a_seed_copy_that_cannot_be_written_fails_the_run_rather_than_raising(repo, monkeypatch):
     """`run_ship_plan()`'s own contract is to always RETURN a
     `ShipPlanResult`, never raise -- so the seed copy, which writes into a
-    tree whose document can be read-only (`shutil.copy` carries the
-    operator's own mode across), reports the failure the way every other
-    read here does rather than becoming a traceback with no `render()`."""
+    tree whose document can be read-only, reports the failure the way
+    every other read here does rather than becoming a traceback with no
+    `render()`."""
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
-    real_copy = ship_plan.shutil.copy
+    real_write = Path.write_bytes
 
-    def _copy(src, dst, *a, **kw):
-        if ".worktrees" in str(dst):
-            raise PermissionError(13, "Permission denied", str(dst))
-        return real_copy(src, dst, *a, **kw)
+    def _write(self, data):
+        if ".worktrees" in str(self):
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_write(self, data)
 
-    monkeypatch.setattr(ship_plan.shutil, "copy", _copy)
+    monkeypatch.setattr(Path, "write_bytes", _write)
     _stub_gh(monkeypatch)
 
     result = ship_plan.run_ship_plan(
@@ -3410,13 +3460,20 @@ def test_a_baseline_capture_that_cannot_be_written_costs_the_check_not_the_run(r
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
     real_copy = ship_plan.shutil.copy
+    real_write = Path.write_bytes
 
     def _copy(src, dst, *a, **kw):
         if Path(dst).name == "draft.orig.md":
             raise PermissionError(13, "Permission denied", str(dst))
         return real_copy(src, dst, *a, **kw)
 
+    def _write(self, data):
+        if self.name == "draft.orig.md":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_write(self, data)
+
     monkeypatch.setattr(ship_plan.shutil, "copy", _copy)
+    monkeypatch.setattr(Path, "write_bytes", _write)
     _stub_gh(monkeypatch)
 
     result = ship_plan.run_ship_plan(
@@ -4056,7 +4113,8 @@ def test_a_revision_that_touches_other_sections_is_absorbed(repo):
     (repo / path).write_text("# Plan\n\n## A\nalpha edited by me\n\n## B\nbeta\n", encoding="utf-8")
 
     merged, detail = ship_plan._absorb_base_revision(
-        repo, divergence=_divergence(repo, path), base="origin/main", ship_set_path=path,
+        repo, ours=(repo / path).read_bytes(), divergence=_divergence(repo, path), base="origin/main",
+        ship_set_path=path,
     )
 
     assert merged is not None, detail
@@ -4076,7 +4134,8 @@ def test_a_revision_that_collides_with_the_edit_is_refused(repo):
     (repo / path).write_text("# Plan\n\n## A\nalpha per me\n\n## B\nbeta\n", encoding="utf-8")
 
     merged, detail = ship_plan._absorb_base_revision(
-        repo, divergence=_divergence(repo, path), base="origin/main", ship_set_path=path,
+        repo, ours=(repo / path).read_bytes(), divergence=_divergence(repo, path), base="origin/main",
+        ship_set_path=path,
     )
 
     assert merged is None
@@ -4092,7 +4151,8 @@ def test_an_absorbed_revision_is_reported(repo):
     (repo / path).write_text("# Plan\n\n## A\nalpha edited by me\n\n## B\nbeta\n", encoding="utf-8")
 
     _merged, detail = ship_plan._absorb_base_revision(
-        repo, divergence=_divergence(repo, path), base="origin/main", ship_set_path=path,
+        repo, ours=(repo / path).read_bytes(), divergence=_divergence(repo, path), base="origin/main",
+        ship_set_path=path,
     )
 
     assert path in detail and "origin/main" in detail

@@ -501,6 +501,18 @@ def _baseline_copy_path(repo_root: Path, plan_name: str) -> Path:
     return ledger.unit_dir(repo_root, plan_name, STAGE_NAME) / "draft.orig.md"
 
 
+def _rebase_baseline(draft_orig: Path, operator_bytes: bytes) -> None:
+    """The operator's bytes a new seed came from, as the baseline a resume
+    compares against (§3.335). A run that reseeds from an edited copy has
+    already shipped that edit; the first run's baseline would read it as a
+    new one. Best effort, as the capture is."""
+    try:
+        draft_orig.parent.mkdir(parents=True, exist_ok=True)
+        draft_orig.write_bytes(operator_bytes)
+    except OSError as exc:
+        console.report(STAGE_NAME, f"could not capture the baseline copy at {draft_orig}: {exc}")
+
+
 def _drop_baseline_copy(repo_root: Path, plan_name: str) -> None:
     """Retire that baseline, on the two paths that end this run's own
     history (`--restart`, and the merged path's `ledger.clear()`) -- a
@@ -845,9 +857,11 @@ def _base_divergence(
 
 
 def _absorb_base_revision(
-    repo_root: Path, *, divergence: _BaseDivergence, base: str, ship_set_path: str,
+    repo_root: Path, *, ours: bytes | None, divergence: _BaseDivergence, base: str, ship_set_path: str,
 ) -> tuple[bytes | None, str]:
-    """Merge what `base` revised into the operator's copy, or say why not.
+    """Merge what `base` revised into `ours`, the operator's copy as the
+    caller read it (`None` when unreadable), or say why not. The caller's
+    read, so the seed and the resume baseline come from the same bytes.
 
     Returns `(merged bytes, what was absorbed)` on a clean merge, and
     `(None, why it could not be)` on a conflict.
@@ -864,10 +878,9 @@ def _absorb_base_revision(
     driver ships its result without the operator reading it first -- which
     makes guessing the wrong trade to take.
     """
-    ours = repo_root / ship_set_path
     theirs = plan_doc.blob_bytes(repo_root, base, ship_set_path)
     ancestor = plan_doc.blob_bytes(repo_root, divergence.merge_base, ship_set_path)
-    if theirs is None or ancestor is None or not ours.is_file():
+    if theirs is None or ancestor is None or ours is None:
         return None, (
             f"{ship_set_path} was revised on {base} after this checkout's base commit "
             f"({divergence.merge_base[:12]}), and the three versions needed to merge that "
@@ -878,7 +891,7 @@ def _absorb_base_revision(
     # A COPY of the operator's file, never its path: this module's rule is
     # not to hand that path to a writer at all.
     merged, detail = plan_doc.merge_revision(
-        ours.read_bytes(), ancestor, theirs,
+        ours, ancestor, theirs,
         labels=(f"{ship_set_path} (your copy)", f"{ship_set_path} (common ancestor)", f"{base} (revised since)"),
     )
     if merged is None:
@@ -1622,6 +1635,7 @@ def run_ship_plan(
     # go. An ADDED one shares no ancestor version with the operator's copy,
     # so nothing can reconcile them but a person reading both.
     seed_bytes: bytes | None = None
+    operator_bytes: bytes | None = None
     absorb_detail = ""
     divergence = _base_divergence(repo_root, base=base, ship_set_path=ship_set_path, ref=ref)
     if divergence is not None:
@@ -1633,8 +1647,12 @@ def run_ship_plan(
                 "merge them against. Read both and reconcile them before shipping.",
                 state=doc_state,
             )
+        try:
+            operator_bytes = (repo_root / ship_set_path).read_bytes()
+        except OSError:
+            operator_bytes = None
         seed_bytes, absorb_detail = _absorb_base_revision(
-            repo_root, divergence=divergence, base=base, ship_set_path=ship_set_path,
+            repo_root, ours=operator_bytes, divergence=divergence, base=base, ship_set_path=ship_set_path,
         )
         if seed_bytes is None:
             return _fail(absorb_detail, state=doc_state)
@@ -1810,6 +1828,11 @@ def run_ship_plan(
     decisions_taken = False
     if not worktree_commits_ahead:
         try:
+            # The seed and the baseline come from one read (§3.335): an edit
+            # saved between two reads would reach the baseline and never the
+            # seed, and delivery would drop it.
+            if operator_bytes is None:
+                operator_bytes = repo_doc_path.read_bytes()
             wt_doc_path.parent.mkdir(parents=True, exist_ok=True)
             if seed_bytes is not None:
                 # The operator's copy with the base's own revision merged in
@@ -1818,12 +1841,13 @@ def run_ship_plan(
                 wt_doc_path.write_bytes(seed_bytes)
                 console.report(STAGE_NAME, absorb_detail)
             else:
-                shutil.copy(repo_doc_path, wt_doc_path)
+                wt_doc_path.write_bytes(operator_bytes)
         except OSError as exc:
             return _fail(
                 f"could not seed the ship set into the worktree at {wt_doc_path}: {exc}",
                 state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch,
             )
+        _rebase_baseline(draft_orig, operator_bytes)
     elif draft_orig.is_file():
         # Checked on the SAME fact seeding above just decided on --
         # `worktree_commits_ahead` non-empty means the branch, not the

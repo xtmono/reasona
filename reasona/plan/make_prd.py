@@ -29,7 +29,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import config_file, run_artifacts
+from reasona import config_file, run_artifacts, worktree
 from reasona.agent import worktree_guard
 from reasona.plan import format_gate, model_config, orchestrate, parse_plan, prompt_profile, roles
 
@@ -76,7 +76,7 @@ def paths_for(source: Path, workdir: Path) -> orchestrate.RunPaths:
         draft_orig=rundir / "draft.orig.md", cycles_path=rundir / "cycles.jsonl",
         state_path=rundir / "state.json", nb_closed_path=rundir / "non-blocking-closed.json",
         run_meta_path=rundir / "run_meta.json",
-        is_git_repo=orchestrate._git_toplevel(workdir) == workdir, worktree=workdir,
+        is_git_repo=worktree.git_toplevel(workdir) == workdir, worktree=workdir,
     )
 
 

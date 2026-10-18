@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import contextlib
 import enum
+import subprocess
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -358,3 +359,14 @@ def _reap_worktree_processes(path: Path) -> None:
     binary name either; that would match unrelated processes system-wide.
     """
     _shell.run(["pkill", "-9", "-f", f"{path}/"], path.parent, timeout=10)
+
+
+def git_toplevel(start: Path) -> Path | None:
+    """The top of the git checkout `start` is in, or `None` outside one.
+    A worktree's top is the worktree itself."""
+    proc = subprocess.run(
+        ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    out = proc.stdout.strip()
+    return Path(out) if proc.returncode == 0 and out else None

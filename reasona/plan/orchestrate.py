@@ -279,8 +279,8 @@ def paths_for(plan_file: str | Path, workdir: str | Path) -> RunPaths:
     """
     plan_file = Path(plan_file).resolve()
     workdir = Path(workdir).resolve()
-    repo_root = _git_toplevel(plan_file.parent) or plan_file.parent
-    is_git_repo = _git_toplevel(repo_root) == repo_root
+    repo_root = worktree.git_toplevel(plan_file.parent) or plan_file.parent
+    is_git_repo = worktree.git_toplevel(repo_root) == repo_root
     plan_name = plan_file.stem
     base = workdir / ".reasona" / "log"
     rundir = base / "plan" / plan_name
@@ -323,15 +323,6 @@ def _write_run_meta(paths: RunPaths, max_cycles: int) -> None:
         tmp.replace(paths.run_meta_path)
     except OSError:
         pass
-
-
-def _git_toplevel(start: Path) -> Path | None:
-    proc = subprocess.run(
-        ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
-        capture_output=True, text=True, timeout=10, check=False,
-    )
-    out = proc.stdout.strip()
-    return Path(out) if proc.returncode == 0 and out else None
 
 
 #: Under `rundir`: one directory per `--restart`, named for when it ran,

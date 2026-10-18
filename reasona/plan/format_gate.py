@@ -18,9 +18,9 @@ from __future__ import annotations
 
 import shlex
 import shutil
-import subprocess
 from pathlib import Path
 
+from reasona import worktree
 from reasona.agent import runner
 from reasona.plan import check_plan, doc_move_check
 from reasona.plan.check_plan import check
@@ -96,7 +96,7 @@ def gate(plan_file: str | Path, repo_root: str | Path | None = None) -> dict:
     """
     plan_file = Path(plan_file)
     if repo_root is None:
-        git_root = _git_toplevel(plan_file.parent)
+        git_root = worktree.git_toplevel(plan_file.parent)
         repo_root = git_root if git_root is not None else plan_file.parent
     else:
         repo_root = Path(repo_root)
@@ -118,12 +118,3 @@ def advisories(plan_file: str | Path, workdir: str | Path) -> list[str]:
     return check_plan.check(plan_file, Path(workdir)).get("advisories", []) + doc_move_check.check(plan_file, workdir)
 
 
-def _git_toplevel(start: Path) -> Path | None:
-    proc = subprocess.run(
-        ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
-        capture_output=True, text=True, timeout=10, check=False,
-    )
-    if proc.returncode == 0:
-        out = proc.stdout.strip()
-        return Path(out) if out else None
-    return None

@@ -888,11 +888,11 @@ def setup(paths: RunPaths) -> list[str]:
     paths.logdir.mkdir(parents=True, exist_ok=True)
     if not paths.draft_orig.exists():
         shutil.copy(paths.operator_plan_file, paths.draft_orig)
-        _record_operator(paths, "make-plan-start", paths.operator_plan_file)
+        _record_operator(paths, "make-plan-start", paths.operator_plan_file.read_text(encoding="utf-8"))
     elif not plan_history.has_records(paths.workdir, paths.plan_name):
         # A run this history did not exist for yet: its baseline is the
         # operator's text the run started from.
-        _record_operator(paths, "make-plan-start", paths.draft_orig)
+        _record_operator(paths, "make-plan-start", paths.draft_orig.read_text(encoding="utf-8"))
     if not paths.is_git_repo:
         return warnings
     existed = worktree.run_worktree_path(paths.workdir, paths.plan_name, segment=worktree.RunSegment.MAKE).is_dir()
@@ -922,13 +922,10 @@ def setup(paths: RunPaths) -> list[str]:
     return warnings
 
 
-def _record_operator(paths: RunPaths, event: str, source: Path) -> None:
-    """The operator's text at `source` into the plan's history
-    (`plan_history`) -- what the converged plan's decisions are compared
-    against."""
-    plan_history.record(
-        paths.workdir, paths.plan_name, event, plan_history.Source.OPERATOR, source.read_text(encoding="utf-8"),
-    )
+def _record_operator(paths: RunPaths, event: str, text: str) -> None:
+    """The operator's `text` into the plan's history (`plan_history`) --
+    what the converged plan's decisions are compared against."""
+    plan_history.record(paths.workdir, paths.plan_name, event, plan_history.Source.OPERATOR, text)
 
 
 def _take_operator_decisions(paths: RunPaths, wt_plan_file: Path) -> list[str]:
@@ -939,11 +936,13 @@ def _take_operator_decisions(paths: RunPaths, wt_plan_file: Path) -> list[str]:
 
     The 57-dev report: a decision made mid-run had no way in -- only kill,
     edit the run's own copy, resume."""
+    # One read of the operator's file for the decision, the baseline and
+    # the record: an edit saved after it would otherwise become the
+    # baseline unread, and convergence would drop it (§3.336).
+    operator = paths.operator_plan_file.read_text(encoding="utf-8")
     try:
         revised, keys = open_decisions.take_decisions(
-            paths.draft_orig.read_text(encoding="utf-8"),
-            paths.operator_plan_file.read_text(encoding="utf-8"),
-            wt_plan_file.read_text(encoding="utf-8"),
+            paths.draft_orig.read_text(encoding="utf-8"), operator, wt_plan_file.read_text(encoding="utf-8"),
         )
     except open_decisions.DecisionEditError as exc:
         raise AbortRun(
@@ -951,8 +950,8 @@ def _take_operator_decisions(paths: RunPaths, wt_plan_file: Path) -> list[str]:
             "only `decided:` tags from it; undo the other edits, or --restart to begin again from your file"
         ) from exc
     wt_plan_file.write_text(revised, encoding="utf-8")
-    shutil.copy(paths.operator_plan_file, paths.draft_orig)
-    _record_operator(paths, "make-plan-decisions", paths.operator_plan_file)
+    paths.draft_orig.write_text(operator, encoding="utf-8")
+    _record_operator(paths, "make-plan-decisions", operator)
     if not keys:
         return []
 
@@ -2002,7 +2001,7 @@ def _finish_converged(paths: RunPaths) -> list[str]:
             warnings.append(absorbed)
         if paths.operator_plan_file.is_file():
             shutil.copy(paths.operator_plan_file, paths.rundir / "operator.pre-copyback.md")
-            _record_operator(paths, "make-plan-pre-copyback", paths.operator_plan_file)
+            _record_operator(paths, "make-plan-pre-copyback", paths.operator_plan_file.read_text(encoding="utf-8"))
             # The revision replaces the operator's file whole. A decision
             # the operator wrote there while the run went, with no dev
             # dispatch after it to carry it over, would go with it (62-1-dev,

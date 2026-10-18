@@ -3194,6 +3194,32 @@ def test_a_resume_takes_the_operators_decision_into_the_run(tmp_path):
     assert any("retry" in w for w in warnings)
 
 
+def test_a_decision_resume_keeps_as_baseline_the_text_it_read(tmp_path, monkeypatch):
+    """An edit saved right after the resume read the operator's file is in
+    neither the run's revision nor -- read a second time -- anywhere the
+    next resume would see it; convergence would then drop it. The baseline
+    and the history record are the text the decision came from."""
+    repo, plan, _ = _resumable(tmp_path)
+    decided = VALID_PLAN + _SECTION + "  - decided: exponential\n"
+    plan.write_text(decided, encoding="utf-8")
+    real = orchestrate.open_decisions.take_decisions
+
+    def _then_edit(*args):
+        result = real(*args)
+        plan.write_text("A later edit.\n" + decided, encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(orchestrate.open_decisions, "take_decisions", _then_edit)
+    resumed = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(resumed)
+
+    assert resumed.draft_orig.read_text(encoding="utf-8") == decided
+    hdir = plan_history.history_dir(repo, "plan")
+    last = json.loads((hdir / plan_history.INDEX).read_text(encoding="utf-8").splitlines()[-1])
+    assert last["event"] == "make-plan-decisions"
+    assert (hdir / last["file"]).read_text(encoding="utf-8") == decided
+
+
 def test_a_resume_refuses_an_operator_edit_beyond_a_decision(tmp_path):
     repo, plan, paths = _resumable(tmp_path)
     plan.write_text(VALID_PLAN + "\nAn operator note.\n" + _SECTION + "  - decided: exponential\n", encoding="utf-8")

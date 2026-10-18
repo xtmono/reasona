@@ -1,6 +1,7 @@
 import ast
 import inspect
 import itertools
+import json
 import subprocess
 from pathlib import Path
 
@@ -3328,6 +3329,40 @@ def test_a_resume_after_a_reseed_still_refuses_a_later_edit(repo, monkeypatch):
 
     assert third.passed is False
     assert "only `decided:`" in third.reason
+
+
+def test_a_decision_resume_keeps_as_baseline_the_bytes_it_read(repo, monkeypatch):
+    """An edit saved right after the resume read the operator's copy would
+    become the baseline unread, and the next resume would never see it.
+    The baseline and the history record are what the decision came from."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan.write_text(
+        _plan_text() + "\n## Open decisions (human)\n\n- [key: retry] What retry policy?\n  - decided: none\n",
+        encoding="utf-8",
+    )
+    _ship_then_revise(repo, monkeypatch, plan)
+    decided = plan.read_text(encoding="utf-8").replace("decided: none", "decided: exponential")
+    plan.write_text(decided, encoding="utf-8")
+    real = ship_plan.open_decisions.take_decisions
+
+    def _then_edit(*args):
+        result = real(*args)
+        plan.write_text(decided + "\n<!-- a later edit -->\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(ship_plan.open_decisions, "take_decisions", _then_edit)
+    _stub_gh(monkeypatch)
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (_shipped_branch(), ""))
+    second = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch))
+
+    assert second.passed is True, second.reason
+    draft_orig = ledger.unit_dir(repo, plan.stem, ship_plan.STAGE_NAME) / "draft.orig.md"
+    assert draft_orig.read_text(encoding="utf-8") == decided
+    hdir = plan_history.history_dir(repo, plan.stem)
+    records = [json.loads(line) for line in (hdir / plan_history.INDEX).read_text(encoding="utf-8").splitlines()]
+    taken = [r for r in records if r["event"] == "ship-plan-decisions"]
+    assert (hdir / taken[-1]["file"]).read_text(encoding="utf-8") == decided
 
 
 def test_a_resume_takes_the_operators_decision_into_the_shipped_revision(repo, monkeypatch):

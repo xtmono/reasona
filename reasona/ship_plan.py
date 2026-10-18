@@ -75,6 +75,7 @@ result instead of letting it escape.
 from __future__ import annotations
 
 import enum
+import io
 import json
 import re
 import shutil
@@ -302,11 +303,10 @@ class ShipPlanResult:
         return "\n".join(lines)
 
 
-def _record_operator(repo_root: Path, plan_name: str, event: str, source: Path) -> None:
-    """The operator's text at `source` into the plan's history
-    (`plan_history`) -- what the shipped document's decisions are compared
-    against."""
-    plan_history.record(repo_root, plan_name, event, plan_history.Source.OPERATOR, source.read_text(encoding="utf-8"))
+def _record_operator(repo_root: Path, plan_name: str, event: str, text: str) -> None:
+    """The operator's `text` into the plan's history (`plan_history`) --
+    what the shipped document's decisions are compared against."""
+    plan_history.record(repo_root, plan_name, event, plan_history.Source.OPERATOR, text)
 
 
 def _audit_decisions(repo_root: Path, plan_name: str, shipped: Path) -> plan_history.Audit | None:
@@ -1693,13 +1693,13 @@ def run_ship_plan(
         try:
             draft_orig.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(repo_doc_path, draft_orig)
-            _record_operator(repo_root, plan_name, "ship-plan-start", repo_doc_path)
+            _record_operator(repo_root, plan_name, "ship-plan-start", repo_doc_path.read_text(encoding="utf-8"))
         except OSError as exc:
             console.report(STAGE_NAME, f"could not capture the baseline copy at {draft_orig}: {exc}")
     elif draft_orig.is_file() and not plan_history.has_records(repo_root, plan_name):
         # A run this history did not exist for yet: its baseline is the
         # operator's text the run started from.
-        _record_operator(repo_root, plan_name, "ship-plan-start", draft_orig)
+        _record_operator(repo_root, plan_name, "ship-plan-start", draft_orig.read_text(encoding="utf-8"))
 
     # --- create (or resume) the ship worktree, and rebind git/gh work to it ----
     try:
@@ -1874,8 +1874,15 @@ def run_ship_plan(
                     wt_doc_path.read_text(encoding="utf-8"),
                 )
                 wt_doc_path.write_text(revised, encoding="utf-8")
-                shutil.copy(repo_doc_path, draft_orig)
-                _record_operator(repo_root, plan_name, "ship-plan-decisions", repo_doc_path)
+                # The bytes the decision came from, not a second read: an
+                # edit saved after it would become the baseline unread, and
+                # delivery would drop it (§3.336). Decoded as `read_text()`
+                # does, so the record matches the other operator records.
+                draft_orig.write_bytes(current or b"")
+                _record_operator(
+                    repo_root, plan_name, "ship-plan-decisions",
+                    io.TextIOWrapper(io.BytesIO(current or b""), encoding="utf-8").read(),
+                )
             except open_decisions.DecisionEditError as exc:
                 return _fail(
                     f"{repo_doc_path} was edited since this run started ({exc}) -- a resumed ship takes only "

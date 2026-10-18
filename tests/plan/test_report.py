@@ -72,6 +72,19 @@ def test_a_converged_run_reports_outcome_pr_count_and_per_reviewer_verdict(tmp_p
     assert "per-reviewer final verdicts: reviewer 0: PASS" in text
 
 
+def test_a_wave_line_names_its_prs_without_a_concurrency_figure(tmp_path, monkeypatch):
+    # run-plan starts a unit once its dependencies ship, never waiting on a
+    # wave, so no "up to N at once" figure describes what it does.
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    monkeypatch.setattr(orchestrate, "dispatch_role", lambda *, role, **kw: REVIEW_PASS if role == "plan_reviewer" else DEV_PASS)
+    result = orchestrate.run(str(plan), workdir=tmp_path)
+    text = report.render(result)
+    assert '  Wave 0: PR 1 "Add a feature"' in text
+    assert "at once" not in text
+
+
 def test_the_report_judges_shared_files_against_the_repo_root(tmp_path, monkeypatch):
     """A `Makefile` the repository holds is reported as non-source, so the
     two units it is shared by read as concurrent."""

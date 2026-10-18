@@ -132,7 +132,7 @@ def _rerun_command(result: RunResult, paths: RunPaths) -> str:
     return f"reasona make-plan {paths.operator_plan_file} --workdir <workdir>{flag_str}"
 
 
-def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
+def render(result: RunResult) -> str:
     lines: list[str] = []
     paths = result.paths
 
@@ -193,7 +193,7 @@ def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
         lines.append("PR execution order (parallel waves):")
         for k, wave in enumerate(waves):
             names = ", ".join(f'PR {i} "{pr_title.get(i, "")}"' for i in wave)
-            lines.append(f"  Wave {k} (parallel, up to {dag_wave_job} at once): {names}")
+            lines.append(f"  Wave {k}: {names}")
 
     for a in rep.get("advisories", []):
         lines.append(f"advisory: {a}")

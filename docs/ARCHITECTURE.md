@@ -15591,3 +15591,15 @@ compliance review looks fine, LGTM". Both are read only when no bot comment matc
 
 Tests: `tests/test_gh_review_watch.py` (a heading from another account is read; reasona's reply
 and a person's prose are not).
+
+## 3.328 A wave line names no concurrency figure
+
+The make-plan summary printed each wave as `Wave k (parallel, up to 1 at once)`. The figure came from
+`plan.report.render()`'s `dag_wave_job` argument, which no caller ever passed, so it was always 1.
+project-e plans 66-4 and 66-5 ran up to 8 units at once under that line. No single figure is right:
+run-plan starts a unit once its dependencies ship rather than waiting on a wave, `run_plan: job` can
+change at run time, and `shared_source_job` (§3.325) caps units per source file on top of it.
+
+- The line is `Wave k: <PRs>`. `dag_wave_job` is deleted.
+
+Tests: `tests/plan/test_report.py` (a wave line names its PRs and no concurrency figure).

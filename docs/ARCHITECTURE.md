@@ -15905,3 +15905,19 @@ make-plan's dev turns.
 Tests: `tests/test_plan_history.py` (the delivered plan is authorized whole, edited or not; the authorization
 names what it authorized; an operator record after a run's end merges again; the merge tests moved from a
 make-plan delivery to a run's end).
+
+## 3.343 A plan names the documents a PR changes in `files` alone
+
+`plan-format.md`'s authoring step told the author to name every document stating a fact a PR changes "in Items
+and in `files`" (§3.269). The reviewers' invariants say otherwise: SINGLE AUTHORITY (a fact has one location)
+and ITEMS ARE THE MERGE CONTRACT (a unit's branch changing an Item's sentence holds the merge). project-e plan 66-1:
+a reviewer flagged the Items' path lists as a copy of `files`, and dev removed them. One NON_BLOCKING finding in
+six plans, but the guidance and the invariants disagreed.
+
+- The step now lists each document in `files`, and the Item states the fact those documents must reflect.
+- Only authors read this text; it sits outside the ROLE-INVARIANTS fence, so no reviewer or dev prompt
+  changes, and no verdict moves.
+- To watch: a missing-document BLOCKING finding (26 of 161 in project-e plans 66-1 to 66-6) rising once Items
+  stop naming paths.
+
+Tests: none; prose read only by a plan's author.

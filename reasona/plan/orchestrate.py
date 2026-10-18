@@ -1653,8 +1653,10 @@ def _tag_recurrence(
 
 def _collapse_codedepth(findings: list[Finding]) -> list[Finding]:
     """SKILL.md: at `boundary_reached`, collapse ALL remaining repo-scoped
-    BLOCKING into ONE deferral entry instead of fixing each individually."""
-    repo_findings = [f for f in findings if f.key and f.scope == "repo"]
+    BLOCKING into ONE deferral entry instead of fixing each individually.
+    A `REGRESSION` finding is not code detail: it stays blocking (§3.286)
+    and reaches dev as itself."""
+    repo_findings = [f for f in findings if f.key and f.scope == "repo" and f.tag != "REGRESSION"]
     if not repo_findings:
         return findings
     other = [f for f in findings if f not in repo_findings]

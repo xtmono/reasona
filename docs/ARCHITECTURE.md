@@ -15603,3 +15603,23 @@ change at run time, and `shared_source_job` (§3.325) caps units per source file
 - The line is `Wave k: <PRs>`. `dag_wave_job` is deleted.
 
 Tests: `tests/plan/test_report.py` (a wave line names its PRs and no concurrency figure).
+
+## 3.329 The codedepth collapse keeps a `REGRESSION` finding
+
+At `boundary_reached`, `_collapse_codedepth()` folds the remaining repo-scoped findings into one
+deferral entry. It folded every repo-scoped finding, a `REGRESSION:` one included, though §3.286 keeps
+that one blocking. The widening to `blocking + review.demoted` (A-2) assumed every repo-scoped finding
+had already been demoted out of `kept`; a `REGRESSION` finding never is.
+
+project-e plan 66-4's make-plan reached the boundary at cycle 2, the cycle in which codex raised two
+`REGRESSION:` findings: a split had dropped a source file from §PR 72's and §PR 75's `files`. dev received
+the deferral line alone. At cycle 3 codex restated both without the tag, code-scope demotion took them,
+and the review passed. Final-audit pass 1 raised them again, at the cost of a dev fix, a review cycle and
+a second pass (about 10 minutes, estimated).
+
+- `_collapse_codedepth()` leaves a `REGRESSION` finding out of the fold; it reaches dev as itself.
+- Code-scope demotion is unchanged. Keeping a restated repo-scoped key from demotion was weighed and
+  left out: it would also send code-level findings meant for the per-PR review to the operator.
+
+Tests: `tests/plan/test_orchestrate.py` (at the boundary a `REGRESSION` finding reaches dev beside the
+deferral line, while the code-detail findings fold into it).

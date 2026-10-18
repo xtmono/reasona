@@ -1183,6 +1183,35 @@ def test_codedepth_boundary_dispatches_one_deferral_entry_to_dev_and_only_once(t
     assert not any("(code-scope demoted)" in p for p in dev_prompts)
 
 
+def test_codedepth_boundary_keeps_a_regression_finding_for_dev(tmp_path, monkeypatch):
+    """A `REGRESSION:` repo finding stays blocking (§3.286); the collapse at
+    the boundary folds only the code-detail findings, never that one."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    dev_prompts = []
+    regression = "REGRESSION: the split dropped src/scan_set.py from PR 1 files"
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        if label == "consolidate":
+            return DEV_PASS
+        if role == "plan_reviewer":
+            lines = [f"src/fresh_{cycle}.py:1 — a fresh code-level nit at cycle {cycle}"]
+            if cycle >= 1:
+                lines.append(f"src/scan_set.py:build — {regression}")
+            return _review_fail_lines(*lines)
+        dev_prompts.append(prompt)
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    orchestrate.run(str(plan), workdir=tmp_path, max_cycles=4)
+
+    boundary = [p for p in dev_prompts if "reconciliation depth boundary" in p]
+    assert len(boundary) == 1
+    assert "dropped src/scan_set.py" in boundary[0]
+    assert "a fresh code-level nit" not in boundary[0]
+
+
 def test_advisories_are_threaded_into_the_dev_fix_prompt(tmp_path, monkeypatch):
     plan = tmp_path / "plan.md"
     plan.write_text(TWO_PR_SHARED_FILE_PLAN, encoding="utf-8")

@@ -1037,6 +1037,32 @@ def evaluate(
         total_cap = limits.get("total_fix_cycles", MAX_TOTAL_FIX_CYCLES)
         return GateDecision("fail", f"{stage} budget exhausted ({budget.total_used}/{total_cap})")
 
+    # The inputs the escalation decision below is about to weigh, recorded
+    # next to its verdict. Without them, a row saying "no trigger fired" is
+    # indistinguishable from one where a trigger had no matching input to
+    # fire on -- and the two call for opposite responses. That distinction
+    # is not academic here: `observed_recurrence` has never fired once in
+    # this repo's 240 recorded decisions, and the only way to tell a
+    # correctly-quiet trigger from a dead one is to see the keys it
+    # compared. target-dev-plugins hit the same wall from the other side
+    # (2026-08-29) and could not settle, after the fact, whether its own
+    # trigger was broken or simply had nothing to report.
+    # Built before the retries and the unmoved-tree exits below, which
+    # return before that weighing: their rows record the pairing too
+    # (§3.275), and their fix reads `recurring_keys` (§3.331). `diverging`
+    # stays None on those rows -- the convergence window is recorded only
+    # past them.
+    current_keys = {f.key() for f in result.must_fix}
+    evidence = {
+        "must_fix_keys": len(current_keys),
+        "recurring_keys": sorted(k for k in current_keys if recurrence.survived.get(k, 0) >= 1),
+        "restated_keys": {k: v for k, v in sorted(recurrence.restated.items()) if k in current_keys},
+        "convergent_keys": sorted((convergent_keys or set()) & current_keys),
+        "route_full": route_full,
+        "diverging": None,
+        "escalations_spent": recurrence.escalation_count,
+    }
+
     # See this function's own docstring for `desc_fix_retry`. Checked before
     # BOTH the no-op fast-fail immediately below and `observed_recurrence`'s
     # own fail paths further down -- a repeated finding whose previous fix
@@ -1049,6 +1075,7 @@ def evaluate(
             f"{_block_prefix(gate, len(result.must_fix), round_num, cycle)}, and the previous "
             "cycle's PR-DESCRIPTION-FIX block was not applied -- retrying with the pending reason "
             "before recurrence/no-op accounting could end the stage on it",
+            evidence=evidence,
         )
 
     # See this function's own docstring for `unchanged_since_last_fix`.
@@ -1086,6 +1113,7 @@ def evaluate(
                     f"{prefix}, and the previous fix cycle's work was discarded by the CI "
                     f"gate ({last_fix_discarded[:12]}) -- retrying once from the pre-fix tree "
                     "with that CI output in the prompt",
+                    evidence=evidence,
                 )
             return GateDecision(
                 "fail",
@@ -1094,6 +1122,7 @@ def evaluate(
                 f"{ci_gate.DISCARDED_REF_PREFIX}/{last_fix_discarded}) -- "
                 "the surface this verdict re-checks never saw it, so "
                 "dispatching another fix would repeat the same discard",
+                evidence=evidence,
             )
         if last_fix_uncommitted:
             # Did the work, skipped the commit -- see this function's
@@ -1113,6 +1142,7 @@ def evaluate(
                     f"file(s) modified and never committed in the worktree ({named}) -- "
                     "retrying once with those files named, so the role can review them "
                     "and commit what belongs to its fix",
+                    evidence=evidence,
                 )
             return GateDecision(
                 "fail",
@@ -1120,6 +1150,7 @@ def evaluate(
                 f"but never committed ({named}), after a retry that named them -- the "
                 "work is still in the worktree, uncommitted; another dispatch would "
                 "repeat the omission",
+                evidence=evidence,
             )
         if unseen_findings and not unseen_retry_used:
             budget.spend(stage)
@@ -1128,6 +1159,7 @@ def evaluate(
                 f"{prefix}, and the previous fix cycle made no new commit, but this verdict "
                 "holds finding(s) that fix never received -- dispatching once so dev sees them "
                 "before failing",
+                evidence=evidence,
             )
         if all_settled_by_account and not settled_retry_used:
             budget.spend(stage)
@@ -1137,6 +1169,7 @@ def evaluate(
                 "reason, or claimed fixed) and made no new commit -- reconfirming with the "
                 "reviewer against the current tree once, with dev's stated account in view, "
                 "before failing",
+                evidence=evidence,
             )
         if not meta_landed:
             return GateDecision(
@@ -1146,6 +1179,7 @@ def evaluate(
                 "same no-op. Still open: "
                 + name_paths([_finding_gist(f) for f in result.must_fix], sep="; ")
                 + _outside_scope_note(result.must_fix, scope),
+                evidence=evidence,
             )
         # See this function's own docstring for `meta_landed`. Neither
         # discard nor uncommitted explains the unmoved tree above, so
@@ -1167,17 +1201,6 @@ def evaluate(
     if convergence is not None:
         convergence.record(len(result.must_fix))
 
-    # The inputs the escalation decision below is about to weigh, recorded
-    # next to its verdict. Without them, a row saying "no trigger fired" is
-    # indistinguishable from one where a trigger had no matching input to
-    # fire on -- and the two call for opposite responses. That distinction
-    # is not academic here: `observed_recurrence` has never fired once in
-    # this repo's 240 recorded decisions, and the only way to tell a
-    # correctly-quiet trigger from a dead one is to see the keys it
-    # compared. target-dev-plugins hit the same wall from the other side
-    # (2026-08-29) and could not settle, after the fact, whether its own
-    # trigger was broken or simply had nothing to report.
-    current_keys = {f.key() for f in result.must_fix}
     # The exit recurrence structurally cannot reach on its own: findings
     # that keep changing identity every cycle never accumulate a survival
     # count. Computed here, fed into `escalation_decision()` below as its
@@ -1185,15 +1208,7 @@ def evaluate(
     # unconditional fail -- see that method's own docstring on the
     # incident this closes.
     diverging = convergence is not None and convergence.diverging(convergence_window)
-    evidence = {
-        "must_fix_keys": len(current_keys),
-        "recurring_keys": sorted(k for k in current_keys if recurrence.survived.get(k, 0) >= 1),
-        "restated_keys": {k: v for k, v in sorted(recurrence.restated.items()) if k in current_keys},
-        "convergent_keys": sorted((convergent_keys or set()) & current_keys),
-        "route_full": route_full,
-        "diverging": diverging,
-        "escalations_spent": recurrence.escalation_count,
-    }
+    evidence["diverging"] = diverging
 
     action, trigger = recurrence.escalation_decision(
         result.must_fix, convergent_keys=convergent_keys, route_full=route_full,

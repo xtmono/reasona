@@ -15645,3 +15645,22 @@ in project-e since 7404af0 (measured).
 
 Tests: `tests/test_pr_cycle.py` (a fix that committed nothing, a stop, and a resume: the next fix is
 ordinary).
+
+## 3.331 Every fix-required decision records its evidence
+
+§3.275 says `evidence["restated_keys"]` records each pairing in `cycles.jsonl`. `evaluate()` built
+`evidence` only on the way to the escalation decision. The decisions before it -- the
+PR-DESCRIPTION-FIX retry, and on an unmoved tree the discard and uncommitted retries and fails, the unseen
+dispatch, `recheck_settled` and the no-op fail -- returned with `evidence` None. Their fix prompt reads
+`evidence["recurring_keys"]` for the "survived your own prior fix" note, so a retried fix lost it.
+
+project-e plan 66-4 pr-48: the recurrence judge ran and paired the finding with the previous one at cycles 4, 5,
+7 and 8, and the decision rows of all four hold `evidence: null`. The unseen dispatches at cycles 4 and 7
+went to dev without the note.
+
+- `evidence` is built before those decisions and attached to each. `diverging` is None on them: the
+  convergence window is recorded only past them.
+- The escalation decision is unchanged; the recurrence tracker already counted the pairing.
+
+Tests: `tests/test_cycle_gate.py` (each early decision on a recurring finding records `recurring_keys`,
+with `diverging` None).

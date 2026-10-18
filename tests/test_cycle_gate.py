@@ -640,6 +640,30 @@ def test_evidence_names_the_key_that_actually_triggered_the_escalation():
     assert d.evidence["escalations_spent"] == 0
 
 
+@pytest.mark.parametrize(("flags", "action"), [
+    ({"unseen_findings": True}, "spawn_fix"),
+    ({"all_settled_by_account": True}, "recheck_settled"),
+    ({}, "fail"),
+    ({"last_fix_discarded": "a" * 40}, "spawn_fix"),
+    ({"last_fix_uncommitted": ["src/a.rs"]}, "spawn_fix"),
+    ({"desc_fix_retry": True}, "spawn_fix"),
+])
+def test_an_early_decision_records_the_recurrence_it_saw(flags, action):
+    """§3.275: each decision row carries the pairing. A decision on an
+    unmoved tree returns before the escalation weighing, and its fix still
+    reads `recurring_keys` to tell dev the finding survived its own fix."""
+    tracker = RecurrenceTracker()
+    f = _mf()
+    tracker.record_cycle([f])
+    tracker.record_cycle([f])
+
+    d = evaluate(_result_with([f]), FixBudget(), "review", tracker, 0, unchanged_since_last_fix=True, **flags)
+
+    assert d.action == action
+    assert d.evidence["recurring_keys"] == [f.key()]
+    assert d.evidence["diverging"] is None
+
+
 def test_no_evidence_outside_a_fix_required_cycle():
     """A PASS/ERROR cycle never reaches the escalation decision, so there
     are no compared keys to record and an empty dict would read as

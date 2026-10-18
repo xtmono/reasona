@@ -15664,3 +15664,20 @@ went to dev without the note.
 
 Tests: `tests/test_cycle_gate.py` (each early decision on a recurring finding records `recurring_keys`,
 with `diverging` None).
+
+## 3.332 A citing paragraph counts once
+
+`drift()` and `cited_text_changed()` compared a key's citing units as sorted lists, so one paragraph held
+twice on one side and once on the other read as a change. `drift()` lists what is gone and added by
+presence, so both lists came out empty: the stage report showed the key as `(-0 +0)`, and its section in
+the drift file was empty.
+
+project-e plan 66-4's run-plan-end drift listed 48 keys; 20 were this case. Its `authorized.md` held each of
+their citing paragraphs twice (§3.333), the final plan once. No other of the 12 plan histories in project-e and
+project-d has such a key (measured).
+
+- `_cited_units()` returns the distinct units. A paragraph duplicated or deduplicated is no longer drift,
+  as a moved one is not.
+
+Tests: `tests/test_open_decisions.py` (a citing paragraph left once of two is no drift and no cited-text
+change).

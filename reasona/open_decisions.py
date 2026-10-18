@@ -600,7 +600,9 @@ def _citing(plan_text: str, key: str) -> list[tuple[str, str]]:
 
 
 def _cited_units(plan_text: str, key: str) -> list[str]:
-    return sorted(_flat(unit) for _, unit in _citing(plan_text, key))
+    """The distinct citing units: one paragraph held twice and once is no
+    change, as `drift()` lists what is gone and added by presence."""
+    return sorted({_flat(unit) for _, unit in _citing(plan_text, key)})
 
 
 def _list_items(block: str) -> list[str]:

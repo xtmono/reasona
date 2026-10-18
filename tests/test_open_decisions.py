@@ -755,6 +755,17 @@ def test_moved_citing_body_text_is_not_drift():
     assert drift(_BODY_DECIDED, moved).clean
 
 
+def test_a_citing_paragraph_left_once_of_two_is_not_drift():
+    """project-e plan 66-4: an authorized text holding one citing paragraph twice
+    against a final text holding it once listed the key as changed, with
+    nothing gone and nothing added to show."""
+    paragraph = "- Item one cites [key: retry-cap] for its budget.\n"
+    doubled = _BODY_DECIDED.replace("An unrelated paragraph.\n", "An unrelated paragraph.\n\n" + paragraph)
+
+    assert drift(doubled, _BODY_DECIDED).clean
+    assert cited_text_changed(doubled, _BODY_DECIDED) == []
+
+
 #: A PR section quoting the Open decisions format as an example, in a fence.
 _FENCED_EXAMPLE = PLAN_NO_SECTION + """
 ```markdown

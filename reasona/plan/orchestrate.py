@@ -2357,7 +2357,7 @@ def run(
                             outcome="CONVERGED", cycles=st.cycle, final_verdict="PASS", warnings=run_warnings,
                             non_blocking_closed=nb_closed_log, paths=paths,
                             decision_audit=plan_history.audit(
-                                paths.workdir, paths.plan_name, "make-plan-converged",
+                                paths.workdir, paths.plan_name, plan_history.MAKE_PLAN_CONVERGED,
                                 paths.operator_plan_file.read_text(encoding="utf-8"),
                             ),
                             **result_kwargs,

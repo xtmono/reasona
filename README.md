@@ -191,7 +191,8 @@ per run in `summary.jsonl` beside it; a rerun appends below the earlier one.
 
 `<repo>/.reasona/log/plan-history/<plan>/` keeps every version of the plan document that `make-plan`,
 `ship-plan` and `run-plan` read or produced, marked `operator` or `reasona`, and `authorized.md`: the
-original plan plus only the operator's own edits and accepted plan changes. Each command's summary
+plan the operator authorized -- the original, the plan `make-plan` delivered once the operator's next
+command reads it, and the operator's own edits and accepted plan changes. Each command's summary
 ends by comparing the plan's decisions against it (`decisions: ...`, and `decisions` in
 `summary.jsonl`); `<stamp>-<event>.drift.md` beside them holds both wordings of whatever changed.
 

@@ -136,13 +136,13 @@ def test_a_decision_reworded_again_is_new(tmp_path, clock):
 
 
 def test_a_dev_revision_stays_unauthorized_across_a_later_operator_edit(tmp_path, clock):
-    """The operator reads and edits dev's converged plan before the next
-    stage; only their own edit joins the authorized plan."""
-    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    """A run's units revised the plan, and the operator edits it before
+    starting the run again; only their own edit joins the authorized plan."""
+    plan_history.record(tmp_path, PLAN, "run-plan-start", Source.OPERATOR, ORIGINAL)
     revised = ORIGINAL.replace("(i) 3 (ii) 5", "(i) 3 (ii) 5 (iii) a config key").replace(
         "follows [key: retry-cap].", "follows [key: retry-cap], five retries."
     )
-    plan_history.record(tmp_path, PLAN, "make-plan-converged", Source.REASONA, revised)
+    plan_history.record(tmp_path, PLAN, "run-plan-end", Source.REASONA, revised)
     edited = revised + "  - decided: (ii)\n"
     plan_history.record(tmp_path, PLAN, "run-plan-start", Source.OPERATOR, edited)
 
@@ -155,9 +155,9 @@ def test_a_dev_revision_stays_unauthorized_across_a_later_operator_edit(tmp_path
 
 
 def test_the_operators_side_wins_a_clash_with_dev(tmp_path, clock):
-    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.record(tmp_path, PLAN, "run-plan-start", Source.OPERATOR, ORIGINAL)
     plan_history.record(
-        tmp_path, PLAN, "make-plan-converged", Source.REASONA,
+        tmp_path, PLAN, "run-plan-end", Source.REASONA,
         ORIGINAL.replace("Unrelated body text.", "Dev's body text."),
     )
     plan_history.record(
@@ -171,14 +171,13 @@ def test_the_operators_side_wins_a_clash_with_dev(tmp_path, clock):
 
 
 def test_a_clash_is_reported_and_counted(tmp_path, clock, monkeypatch):
-    """project-e plan 66-4: a clash resolved to the operator's side left dev's
-    converged body beside the operator's skeleton in `authorized.md`, and
-    nothing said a clash had happened."""
+    """A clash resolved to the operator's side keeps what `authorized.md`
+    held around it, and nothing said a clash had happened (project-e plan 66-4)."""
     reports = []
     monkeypatch.setattr(plan_history.console, "report", lambda plan, msg: reports.append(msg))
-    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.record(tmp_path, PLAN, "run-plan-start", Source.OPERATOR, ORIGINAL)
     plan_history.record(
-        tmp_path, PLAN, "make-plan-converged", Source.REASONA,
+        tmp_path, PLAN, "run-plan-end", Source.REASONA,
         ORIGINAL.replace("Unrelated body text.", "Dev's body text."),
     )
     plan_history.record(
@@ -193,13 +192,75 @@ def test_a_clash_is_reported_and_counted(tmp_path, clock, monkeypatch):
 def test_a_clean_merge_reports_no_clash(tmp_path, clock, monkeypatch):
     reports = []
     monkeypatch.setattr(plan_history.console, "report", lambda plan, msg: reports.append(msg))
-    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.record(tmp_path, PLAN, "run-plan-start", Source.OPERATOR, ORIGINAL)
     revised = ORIGINAL.replace("Unrelated body text.", "Dev's body text.")
-    plan_history.record(tmp_path, PLAN, "make-plan-converged", Source.REASONA, revised)
+    plan_history.record(tmp_path, PLAN, "run-plan-end", Source.REASONA, revised)
     plan_history.record(tmp_path, PLAN, "run-plan-start", Source.OPERATOR, revised + "  - decided: (ii)\n")
 
     assert all("clashes" not in e for e in _index(tmp_path))
     assert reports == []
+
+
+_SKELETON = _HEAD.replace("Unrelated body text.", "A skeleton's body.") + _SCOPE
+_CONVERGED = ORIGINAL.replace("follows [key: retry-cap].", "follows [key: retry-cap], five retries.")
+
+
+def test_the_plan_make_plan_delivered_is_authorized_whole_by_the_next_operator_record(tmp_path, clock):
+    """project-e plan 66-4: the operator's skeleton, make-plan's rewrite of it,
+    and the operator's few edits to that rewrite merged with five clashes
+    into a plan neither of them wrote. The operator's file after make-plan
+    delivers is the plan they received and kept."""
+    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, _SKELETON)
+    plan_history.audit(tmp_path, PLAN, "make-plan-converged", _CONVERGED)
+    shipped = _CONVERGED + "  - decided: (ii)\n"
+
+    plan_history.record(tmp_path, PLAN, "ship-plan-start", Source.OPERATOR, shipped)
+    audit = plan_history.audit(tmp_path, PLAN, "ship-plan-merged", shipped)
+
+    assert plan_history.authorized(tmp_path, PLAN) == shipped
+    assert audit.drift.clean
+    assert "clashes" not in _index(tmp_path)[-2]
+
+
+def test_an_unedited_delivered_plan_is_authorized_too(tmp_path, clock):
+    """Equal to the record before it, and recorded all the same: skipped,
+    the authorized plan would stay the skeleton."""
+    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, _SKELETON)
+    plan_history.audit(tmp_path, PLAN, "make-plan-converged", _CONVERGED)
+
+    plan_history.record(tmp_path, PLAN, "run-plan-start", Source.OPERATOR, _CONVERGED)
+
+    assert plan_history.authorized(tmp_path, PLAN) == _CONVERGED
+    assert [e["event"] for e in _index(tmp_path)] == ["make-plan-start", "make-plan-converged", "run-plan-start"]
+
+
+def test_authorizing_the_delivered_plan_reports_what_it_authorizes(tmp_path, clock, monkeypatch):
+    reports = []
+    monkeypatch.setattr(plan_history.console, "report", lambda plan, msg: reports.append(msg))
+    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.audit(tmp_path, PLAN, "make-plan-converged", _CONVERGED)
+
+    plan_history.record(tmp_path, PLAN, "ship-plan-start", Source.OPERATOR, _CONVERGED)
+
+    entry = _index(tmp_path)[-1]
+    assert entry["authorized_whole"] is True
+    assert len(reports) == 1
+    assert "ship-plan-start" in reports[0] and "1 decision change" in reports[0]
+    detail = reports[0].split("detail: ")[1].rstrip(")")
+    assert "[key: retry-cap]" in open(detail, encoding="utf-8").read()
+
+
+def test_an_operator_record_after_the_authorized_delivery_merges_again(tmp_path, clock):
+    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.audit(tmp_path, PLAN, "make-plan-converged", _CONVERGED)
+    plan_history.record(tmp_path, PLAN, "ship-plan-start", Source.OPERATOR, _CONVERGED)
+    by_dev = _CONVERGED.replace("Unrelated body text.", "Dev's body text.")
+    plan_history.audit(tmp_path, PLAN, "run-plan-end", by_dev)
+
+    plan_history.record(tmp_path, PLAN, "run-plan-start", Source.OPERATOR, by_dev + "  - decided: (ii)\n")
+
+    assert plan_history.authorized(tmp_path, PLAN) == _CONVERGED + "  - decided: (ii)\n"
+    assert "authorized_whole" not in _index(tmp_path)[-1]
 
 
 def test_an_accepted_change_joins_the_authorized_plan_alone(tmp_path, clock):

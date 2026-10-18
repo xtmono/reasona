@@ -15847,7 +15847,7 @@ cannot be told apart.
 Tests: `tests/plan/test_doc_move_check.py` (a plan beside the run worktree's copy is never a referencer; a plan
 outside any checkout, and a `workdir` below the checkout's top, keep their paths).
 
-## 3.343 A deleted document's remaining citations are reported
+## 3.341 A deleted document's remaining citations are reported
 
 run-plan's doc-move check (`doc_move_check.check_diff()`) compares a doc's outline at the merge base with
 HEAD. A doc the unit deleted is no file at HEAD, so the check returned nothing; a renamed doc's old path was
@@ -15875,3 +15875,33 @@ the doc exists or for a doc the base never had, none in `files:` or a plan doc, 
 fixed line dropped from the re-check), `tests/test_pr_cycle.py` (the reviewers are shown a deleted or renamed
 doc's citations and no finding is raised; no note without a deletion), `tests/test_plan_report.py` (the
 listing tests read entries back as recorded).
+
+## 3.342 The plan make-plan delivered is authorized by the operator's next record
+
+§3.256 kept every dev revision unauthorized: an operator record merged only what changed since the last whole
+record into `authorized.md`. After make-plan, that merge applies the operator's few edits to the converged plan
+onto the operator's original, and when make-plan rewrote the original the two share little. project-e plan 66-4: a
+24-unit skeleton, an 80-unit converged plan, and 24 lines the operator edited before shipping merged with five
+clashes into a plan neither wrote, the converged §PR 1-54 followed by the skeleton, §PR 55-80 missing (a replay
+reproduced it byte for byte). The operator's `decided:` line sat in a clash and was lost. Every operator record
+that followed a reasona record in the target's plan histories clashed (seven, five plans); each clash
+authorized a fragment of dev's text unseen.
+
+- An operator record whose last whole record is make-plan's audit (`plan_history.MAKE_PLAN_CONVERGED`)
+  authorizes its text whole. make-plan copied its plan over the operator's file, so the file is the plan the
+  operator received and kept, with their edits: ship-plan-start, run-plan-start, or a later make-plan's start
+  or pre-copyback record.
+- It is recorded even when equal to the converged text, with `authorized_whole: true` in `index.jsonl`.
+  Skipped, an unedited delivery left the skeleton authorized.
+- The console line names what it authorized: the drift from the plan authorized before, with a
+  `<stamp>-<event>-authorized.drift.md` detail. make-plan's own report showed the same changes once already.
+- Any other operator record merges as before: a run's unit revisions stay unauthorized when the operator's
+  file is read again.
+
+What it gives up: a plan shipped without being read authorizes make-plan's changes. They are reported twice,
+by make-plan's drift and by the authorization line, but not held. Decided entries stay guarded inside
+make-plan's dev turns.
+
+Tests: `tests/test_plan_history.py` (the delivered plan is authorized whole, edited or not; the authorization
+names what it authorized; an operator record after a run's end merges again; the merge tests moved from a
+make-plan delivery to a run's end).

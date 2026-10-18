@@ -17,15 +17,19 @@ This history outlives both -- one directory per plan, never cleared:
         <stamp>-<event>.drift.md    a stage's drift, when it found any
         last-audit.json             the latest stage's event and drift items
 
-The authorized plan moves only by the operator's own edits. An operator
-record merges what changed since the last whole record -- whoever wrote
-that one -- into `authorized.md` (`git merge-file`, the operator's side
-winning a clash), so a revision dev made stays unauthorized across every
-later stage that reads the operator's file again:
+The authorized plan moves by the operator's own records. One that follows
+make-plan's delivery authorizes the operator's file whole: make-plan copied
+its plan over that file, so the file is the plan the operator received and
+kept, with their edits. Any other operator record merges what changed since
+the last whole record -- whoever wrote that one -- into `authorized.md`
+(`git merge-file`, the operator's side winning a clash), so a revision a
+run's units made stays unauthorized across a later read of the file:
 
     make-plan-start (operator)  ──► authorized = original
-    make-plan-converged (dev)       record only
-    run-plan-start (operator)   ──► authorized += (run-plan-start − make-plan-converged)
+    make-plan-converged (dev)       record only, audited against original
+    ship-plan-start (operator)  ──► authorized = ship-plan-start, whole
+    run-plan-end (dev)              record only
+    run-plan-start (operator)   ──► authorized += (run-plan-start − run-plan-end)
 
 Nothing here ever fails the run it records: a write that fails is
 reported and dropped, the same disposition as `console`'s own log.
@@ -46,6 +50,11 @@ from reasona import _shell, console, open_decisions
 INDEX = "index.jsonl"
 AUTHORIZED = "authorized.md"
 LAST_AUDIT = "last-audit.json"
+
+#: make-plan's audit of the plan it delivered over the operator's file. That
+#: file is the operator's copy of it from then on, so the operator record
+#: after this one authorizes its text whole rather than merging it.
+MAKE_PLAN_CONVERGED = "make-plan-converged"
 
 _clock = time.time
 
@@ -164,15 +173,45 @@ def audit(workdir: str | Path, plan_name: str, event: str, final: str) -> Audit 
 def _record(workdir: Path, plan_name: str, event: str, source: Source, text: str) -> None:
     hdir = history_dir(workdir, plan_name)
     last = _last_whole(hdir)
-    if last is not None and last == text:
+    current = authorized(workdir, plan_name) if source is Source.OPERATOR else None
+    delivered = current is not None and last is not None and last[0] == MAKE_PLAN_CONVERGED
+    if last is not None and last[1] == text and not delivered:
         return
-    clashes = 0
-    if source is Source.OPERATOR:
-        current = authorized(workdir, plan_name)
-        merged, clashes = (text, 0) if current is None or last is None else _merge(current, last, text)
-        _write_authorized(hdir, merged)
+    if source is not Source.OPERATOR:
+        _append(hdir, event, source, text, whole=True)
+        return
+
+    if delivered:
+        accepted = open_decisions.drift(current, text)
+        _write_authorized(hdir, text)
+        _append(hdir, event, source, text, whole=True, authorized_whole=True)
+        _report_delivered(hdir, plan_name, event, accepted)
+        return
+
+    merged, clashes = (text, 0) if current is None or last is None else _merge(current, last[1], text)
+    _write_authorized(hdir, merged)
     _append(hdir, event, source, text, whole=True, clashes=clashes)
     _report_clashes(plan_name, event, clashes)
+
+
+def _report_delivered(hdir: Path, plan_name: str, event: str, accepted: open_decisions.DecisionDrift) -> None:
+    """What authorizing make-plan's delivered plan whole authorized: its
+    drift from the plan authorized before, the operator's own up to then.
+    The make-plan report showed the same changes once already."""
+    if accepted.clean:
+        console.report(
+            plan_name,
+            f"plan history: {event} authorizes the plan make-plan delivered -- "
+            "no decision changed against the plan authorized before",
+        )
+        return
+    detail = _write_detail(hdir, f"{event}-authorized", accepted)
+    count = len(_items(accepted))
+    console.report(
+        plan_name,
+        f"plan history: {event} authorizes the plan make-plan delivered -- {count} decision change(s) "
+        f"against the plan authorized before (detail: {detail})",
+    )
 
 
 def _report_clashes(plan_name: str, event: str, clashes: int) -> None:
@@ -187,16 +226,22 @@ def _report_clashes(plan_name: str, event: str, clashes: int) -> None:
         )
 
 
-def _last_whole(hdir: Path) -> str | None:
+def _last_whole(hdir: Path) -> tuple[str, str] | None:
+    """The last whole record's event and text."""
     index = hdir / INDEX
     if not index.is_file():
         return None
     entries = [json.loads(line) for line in index.read_text(encoding="utf-8").splitlines() if line.strip()]
     whole = [e for e in entries if e.get("whole", True)]
-    return (hdir / whole[-1]["file"]).read_text(encoding="utf-8") if whole else None
+    if not whole:
+        return None
+    return whole[-1]["event"], (hdir / whole[-1]["file"]).read_text(encoding="utf-8")
 
 
-def _append(hdir: Path, event: str, source: Source, text: str, *, whole: bool, clashes: int = 0) -> None:
+def _append(
+    hdir: Path, event: str, source: Source, text: str, *, whole: bool, clashes: int = 0,
+    authorized_whole: bool = False,
+) -> None:
     hdir.mkdir(parents=True, exist_ok=True)
     path = _unique(hdir, event, ".md")
     path.write_text(text, encoding="utf-8")
@@ -206,6 +251,8 @@ def _append(hdir: Path, event: str, source: Source, text: str, *, whole: bool, c
     }
     if clashes:
         entry["clashes"] = clashes
+    if authorized_whole:
+        entry["authorized_whole"] = True
     with (hdir / INDEX).open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 

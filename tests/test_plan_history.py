@@ -170,6 +170,38 @@ def test_the_operators_side_wins_a_clash_with_dev(tmp_path, clock):
     assert "The operator's body text." in authorized and "Dev's" not in authorized
 
 
+def test_a_clash_is_reported_and_counted(tmp_path, clock, monkeypatch):
+    """project-e plan 66-4: a clash resolved to the operator's side left dev's
+    converged body beside the operator's skeleton in `authorized.md`, and
+    nothing said a clash had happened."""
+    reports = []
+    monkeypatch.setattr(plan_history.console, "report", lambda plan, msg: reports.append(msg))
+    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.record(
+        tmp_path, PLAN, "make-plan-converged", Source.REASONA,
+        ORIGINAL.replace("Unrelated body text.", "Dev's body text."),
+    )
+    plan_history.record(
+        tmp_path, PLAN, "run-plan-start", Source.OPERATOR,
+        ORIGINAL.replace("Unrelated body text.", "The operator's body text."),
+    )
+
+    assert [e.get("clashes") for e in _index(tmp_path)] == [None, None, 1]
+    assert len(reports) == 1 and "run-plan-start" in reports[0] and "1 clash" in reports[0]
+
+
+def test_a_clean_merge_reports_no_clash(tmp_path, clock, monkeypatch):
+    reports = []
+    monkeypatch.setattr(plan_history.console, "report", lambda plan, msg: reports.append(msg))
+    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    revised = ORIGINAL.replace("Unrelated body text.", "Dev's body text.")
+    plan_history.record(tmp_path, PLAN, "make-plan-converged", Source.REASONA, revised)
+    plan_history.record(tmp_path, PLAN, "run-plan-start", Source.OPERATOR, revised + "  - decided: (ii)\n")
+
+    assert all("clashes" not in e for e in _index(tmp_path))
+    assert reports == []
+
+
 def test_an_accepted_change_joins_the_authorized_plan_alone(tmp_path, clock):
     """A held unit's plan change, accepted: only its own diff from the
     unit's base is the operator's -- not what another unit merged before

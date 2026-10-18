@@ -10,7 +10,8 @@ baseline (`draft.orig.md`) is moved by a restart or replaced on a resume.
 This history outlives both -- one directory per plan, never cleared:
 
     .reasona/log/plan-history/<plan>/
-        index.jsonl                 one line per record: at, event, source, file, sha256
+        index.jsonl                 one line per record: at, event, source, file, sha256,
+                                    and clashes when its merge had any
         <stamp>-<event>.md          the text as recorded
         authorized.md               the plan the operator authorized so far
         <stamp>-<event>.drift.md    a stage's drift, when it found any
@@ -86,8 +87,10 @@ def accept(workdir: str | Path, plan_name: str, event: str, *, base: str, text: 
     try:
         hdir = history_dir(workdir, plan_name)
         current = authorized(workdir, plan_name)
-        _write_authorized(hdir, text if current is None else _merge(current, base, text))
-        _append(hdir, event, Source.OPERATOR, text, whole=False)
+        merged, clashes = (text, 0) if current is None else _merge(current, base, text)
+        _write_authorized(hdir, merged)
+        _append(hdir, event, Source.OPERATOR, text, whole=False, clashes=clashes)
+        _report_clashes(plan_name, event, clashes)
     except OSError as exc:
         console.report(plan_name, f"plan history: could not record {event}: {exc}")
 
@@ -163,11 +166,25 @@ def _record(workdir: Path, plan_name: str, event: str, source: Source, text: str
     last = _last_whole(hdir)
     if last is not None and last == text:
         return
+    clashes = 0
     if source is Source.OPERATOR:
         current = authorized(workdir, plan_name)
-        merged = text if current is None or last is None else _merge(current, last, text)
+        merged, clashes = (text, 0) if current is None or last is None else _merge(current, last, text)
         _write_authorized(hdir, merged)
-    _append(hdir, event, source, text, whole=True)
+    _append(hdir, event, source, text, whole=True, clashes=clashes)
+    _report_clashes(plan_name, event, clashes)
+
+
+def _report_clashes(plan_name: str, event: str, clashes: int) -> None:
+    """A clash kept the operator's side whole, and what the authorized plan
+    held around it stays: project-e plan 66-4's `authorized.md` held dev's
+    converged body beside the operator's skeleton, unreported."""
+    if clashes:
+        console.report(
+            plan_name,
+            f"plan history: {event} merged into the authorized plan with {clashes} clash(es), "
+            "each resolved to the operator's side -- check authorized.md",
+        )
 
 
 def _last_whole(hdir: Path) -> str | None:
@@ -179,7 +196,7 @@ def _last_whole(hdir: Path) -> str | None:
     return (hdir / whole[-1]["file"]).read_text(encoding="utf-8") if whole else None
 
 
-def _append(hdir: Path, event: str, source: Source, text: str, *, whole: bool) -> None:
+def _append(hdir: Path, event: str, source: Source, text: str, *, whole: bool, clashes: int = 0) -> None:
     hdir.mkdir(parents=True, exist_ok=True)
     path = _unique(hdir, event, ".md")
     path.write_text(text, encoding="utf-8")
@@ -187,6 +204,8 @@ def _append(hdir: Path, event: str, source: Source, text: str, *, whole: bool) -
         "at": _stamp(), "event": event, "source": source.value, "file": path.name,
         "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "whole": whole,
     }
+    if clashes:
+        entry["clashes"] = clashes
     with (hdir / INDEX).open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
@@ -196,19 +215,29 @@ def _write_authorized(hdir: Path, text: str) -> None:
     (hdir / AUTHORIZED).write_text(text, encoding="utf-8")
 
 
-def _merge(ours: str, base: str, theirs: str) -> str:
-    """`ours` with the change `base` -> `theirs` applied; `theirs` wins a
-    clash. Raises `OSError` when git cannot produce it."""
+#: `git merge-file` exits with the clash count below this, an error at or
+#: above it.
+_MERGE_FILE_ERROR = 128
+
+
+def _merge(ours: str, base: str, theirs: str) -> tuple[str, int]:
+    """`ours` with the change `base` -> `theirs` applied, `theirs` winning a
+    clash, and how many clashes it resolved so. Raises `OSError` when git
+    cannot produce it."""
     with tempfile.TemporaryDirectory() as tmp:
         paths = []
         for name, text in (("ours", ours), ("base", base), ("theirs", theirs)):
             path = Path(tmp) / name
             path.write_text(text, encoding="utf-8")
             paths.append(str(path))
+        # `--theirs` exits 0 whatever it resolved; the plain run counts.
+        clashes, _, err = _shell.run(["git", "merge-file", "-p", *paths], Path(tmp), timeout=30)
+        if clashes >= _MERGE_FILE_ERROR or clashes < 0:
+            raise OSError(f"git merge-file exited {clashes}: {err.strip()[:200]}")
         code, out, err = _shell.run(["git", "merge-file", "-p", "--theirs", *paths], Path(tmp), timeout=30)
     if code != 0:
         raise OSError(f"git merge-file exited {code}: {err.strip()[:200]}")
-    return out
+    return out, clashes
 
 
 def _write_detail(hdir: Path, event: str, drift: open_decisions.DecisionDrift) -> Path:

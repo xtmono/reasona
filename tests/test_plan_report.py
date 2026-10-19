@@ -79,6 +79,38 @@ def test_a_qualified_name_whose_qualifier_does_not_exist_is_still_reported(tmp_p
     assert r.absent["1"] == ["GhReviewResult.reason"]
 
 
+def test_a_call_chain_whose_parts_share_a_file_is_not_reported(tmp_path):
+    """project-e plan 66-7: `route.selection.grades.effective_subject()` was
+    reported though the code reaches it through bindings, never by that
+    spelling."""
+    (tmp_path / "src.rs").write_text(
+        "let selection = &route.selection;\nlet subject = selection.grades.effective_subject();\n"
+    )
+    units = [_unit(section="Read `route.selection.grades.effective_subject()`.")]
+    assert plan_report.completeness(tmp_path, units).clean
+
+
+def test_a_call_chain_whose_parts_are_in_different_files_is_still_reported(tmp_path):
+    (tmp_path / "a.rs").write_text("let selection = &route.selection;\n")
+    (tmp_path / "b.rs").write_text("let subject = grades.effective_subject();\n")
+    units = [_unit(section="Read `route.selection.grades.effective_subject()`.")]
+    assert plan_report.completeness(tmp_path, units).absent["1"] == ["route.selection.grades.effective_subject"]
+
+
+def test_a_call_chain_whose_parts_are_only_file_paths_is_still_reported(tmp_path):
+    for name in ("route.txt", "selection.txt", "grades.txt", "effective_subject.txt"):
+        (tmp_path / name).write_text("x\n")
+    units = [_unit(section="Read `route.selection.grades.effective_subject()`.")]
+    assert plan_report.completeness(tmp_path, units).absent["1"] == ["route.selection.grades.effective_subject"]
+
+
+def test_a_file_name_whose_parts_share_a_file_is_still_reported(tmp_path):
+    """`app.config.yaml` is a file to create, not a call chain."""
+    (tmp_path / "src.py").write_text("app = load(config, 'yaml')\n")
+    units = [_unit(section="Create `app.config.yaml`.")]
+    assert plan_report.completeness(tmp_path, units).absent["1"] == ["app.config.yaml"]
+
+
 def test_a_name_present_only_in_another_units_output_still_counts(tmp_path):
     """Plan-level, not per-PR: a plan legitimately names something a LATER
     unit builds, which is exactly why dev-ralf abandoned the per-PR variant

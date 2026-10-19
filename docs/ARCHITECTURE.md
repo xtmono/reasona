@@ -16022,3 +16022,27 @@ these 47 lines, with no held-out set, and the three-character word is that fit's
 Tests: `tests/plan/test_doc_move_check.py` (a target joined by one short word, a link's closing parenthesis or list
 punctuation is the doc's; one past a longer gap, the referencing file's own section, a plan's section or a statute is
 not; an escaped `|` stays in the cell).
+
+## 3.348 A dotted chain's parts are looked for in one file
+
+`plan_report._qualified_name_present()` counted a dotted name as present when its qualifier appeared verbatim and its
+last part as a word. Code reaches a call chain through bindings and never spells it whole, so project-e plan 66-7's
+`route.selection.grades.effective_subject()` was reported absent although `effective_subject` exists.
+
+- When the qualifier is never spelled, the name is present if every part appears as a word in one searched file
+  (`_parts_share_a_file()`). The tracked-path list is not a file, and a name ending in a searched file type
+  (`app.config.yaml`) is no chain.
+- The corpus marks where each file's text starts (`_FILE_START`) so the files can be told apart.
+- The same rule applies to the tree the plan was committed on, which decides `removed`.
+
+Measured on project-e plans 13 to 67: of 439 absent names, 12 count as present, each with every part in one code file, and
+12 move to `removed` (config keys such as `flow_recipes.*` that the tree held when the plan was committed and a later
+plan deleted). Nothing became absent. Parts anywhere in the corpus, the rule first proposed, would have counted those
+12 as present.
+
+What it changes: the closing report's completeness line lists fewer names. A chain a plan promised and never built
+is missed when its parts happen to share a file: `audit.output.path` has all three in 107 files, so its count is weak
+evidence. The report blocks nothing.
+
+Tests: `tests/test_plan_report.py` (a chain whose parts share a file is present; parts in different files, only in
+file paths, or a three-part file name are still reported).

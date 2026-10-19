@@ -234,7 +234,13 @@ def _corpus_text(workdir: Path, plan_paths: frozenset[Path] = frozenset(), commi
         and not (plan_paths and (workdir / rel).resolve() in plan_paths)
     ]
     texts = _worktree_texts(workdir, searched) if commit is None else _commit_texts(workdir, commit, searched)
-    return "\n".join([*files, *texts])
+    return "\n".join(files) + "".join(f"\n{_FILE_START}{text}" for text in texts)
+
+
+#: Starts each searched file's text in the corpus (`_corpus_text()`), after the
+#: tracked-path list, so `_parts_share_a_file()` can tell one file from the
+#: next. No name contains it.
+_FILE_START = "\0"
 
 
 #: Splits a qualified/dotted name's final segment off from its qualifier --
@@ -253,15 +259,52 @@ def _qualified_name_present(name: str, corpus: str) -> bool:
     name as present when its qualifier (`GhReviewResult`) appears anywhere
     AND its bare final segment (`reason`) appears as its own word -- weaker
     than an exact substring match, but still requires both halves of the
-    claim to show up somewhere, not just any word in the corpus.
+    claim to show up somewhere, not just any word in the corpus. A
+    qualifier the corpus never spells gets `_parts_share_a_file()`.
     """
     m = _QUALIFIER_SPLIT_RE.match(name)
     if m is None:
         return False
     qualifier, attr = m.group(1), m.group(2)
     if qualifier not in corpus:
-        return False
+        return _parts_share_a_file(name, corpus)
     return re.search(rf"\b{re.escape(attr)}\b", corpus) is not None
+
+
+def _parts_share_a_file(name: str, corpus: str) -> bool:
+    """Whether every part of a dotted chain appears as a word in one searched
+    file. Code reaches a chain through bindings and never spells it whole:
+    `let selection = &route.selection;` then `selection.grades.effective_subject()`
+    for `route.selection.grades.effective_subject` (project-e plan 66-7). Parts
+    spread over several files, or found only in the tracked-path list, are
+    no evidence, and a file name (`app.config.yaml`) is no chain.
+
+    Measured on project-e plans 13 to 67: of 439 absent names, 12 count as
+    present, each with every part in one code file, and 12 more as
+    `removed`, held together in a file of the tree the plan was committed
+    on (config keys a later plan deleted). Parts anywhere in the corpus,
+    not in one file, would have counted those 12 as present.
+    """
+    if not _QUALIFIED_RE.match(name) or Path(name).suffix.lower() in _CORPUS_EXT:
+        return False
+
+    *others, last = re.split(r"[.:]+", name)
+    first_file = corpus.find(_FILE_START)
+    if first_file < 0:
+        return False
+
+    # Each file holding the last part, once: does it hold the others too?
+    seen: set[int] = set()
+    for hit in re.compile(rf"\b{re.escape(last)}\b").finditer(corpus, first_file):
+        start = corpus.rfind(_FILE_START, 0, hit.start())
+        if start in seen:
+            continue
+        seen.add(start)
+        end = corpus.find(_FILE_START, hit.end())
+        text = corpus[start:end if end >= 0 else len(corpus)]
+        if all(re.search(rf"\b{re.escape(part)}\b", text) for part in others):
+            return True
+    return False
 
 
 def completeness(workdir: str | Path, units, *, plan_path: str | Path | None = None) -> CompletenessReport:

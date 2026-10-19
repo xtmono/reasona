@@ -132,11 +132,15 @@ _LABEL_NOTE_RE = re.compile(r"\s+\([^()]+\)$")
 # A heading's number, after any symbol it leads with: `## ⚠ 3. N+3` is §3.
 _LEADING_NUMBER_RE = re.compile(r"^[^\w\s]*\s*(\d+(?:\.\d+)*)\.?(?:\s|$)")
 # What a reference can point at inside a doc, when written right after its
-# path: `doc.md#anchor`, `doc.md §2.1`, `doc.md 「heading」`.
+# path: `doc.md#anchor`, `doc.md §2.1`, `doc.md 「heading」`, `` doc.md §`name` ``.
 _ANCHOR_RE = re.compile(r"#([^\s)\]>`'\"]+)")
-_SECTION_RE = re.compile(r"§\s*(\d+(?:\.\d+)*)")
-_SECTION_NAME_RE = re.compile(r"§\s*`([^`\n]+)`")
-_NAME_RE = re.compile(r"「([^」]+)」")
+_TARGET_RE = re.compile(r"§\s*`(?P<named>[^`\n]+)`|「(?P<name>[^」]+)」|§\s*(?P<number>\d+(?:\.\d+)*)")
+# What may stand between a doc's path and its first target, and between two
+# targets: quote, link and list punctuation, then at most one word of up to
+# three characters -- `「A」의 「B」`, `§1.1 and §2.1`, `doc.md(§7.3`. A longer
+# gap starts another phrase, whose target is not the doc's: `「A」, plan §3.9`,
+# `「A」가 정의한다. 이 문서 §5.5`.
+_TARGET_GAP_RE = re.compile(r"(?:[`'\"*\s,;/·&+()]|\]\([^)]*\))*(?:[^\s「」§#`,;()\[\]]{1,3}\s+)?")
 # Any doc path: where one doc's reference ends and the next one's begins.
 _DOC_PATH_RE = re.compile(r"[\w.-]*[\w-](?:/[\w.-]+)*\.(?:md|rst|adoc)\b")
 # A table cell's end, unless escaped: a doc's reference stays in its cell.
@@ -210,13 +214,15 @@ def _links_elsewhere(line: str, mention: re.Match[str], doc: str, rel: str) -> b
 
 def _targets(line: str, doc: str, rel: str) -> list[str]:
     """What `line`, a line of the file `rel`, points at inside `doc`: `#anchor`,
-    `§N`, `「name」` and `` §`name` `` written after a mention of its path and
-    before the next doc path or table cell. A `§N` inside a `「name」` is
-    part of the name, and one after another doc's path is that doc's --
-    read otherwise, `glossary.md
-    §4.25 and implementation.md §12.4` checked `§4.25` against the second
-    doc (project-e plan 63, 268 of 314 flagged lines). One in the next cell is
-    not the doc's either (project-e plan 66-3, `| axes.md §8 | 이 문서 §4.14 |`)."""
+    `§N`, `「name」` and `` §`name` `` written right after a mention of its
+    path, each joined to the one before by `_TARGET_GAP_RE`, before the next
+    doc path or table cell. A `§N` inside a `「name」` is part of the name,
+    and one after another doc's path is that doc's -- read otherwise,
+    `glossary.md §4.25 and implementation.md §12.4` checked `§4.25` against
+    the second doc (project-e plan 63, 268 of 314 flagged lines). One in the next
+    cell is not the doc's either (project-e plan 66-3, `| axes.md §8 | 이 문서 §4.14 |`),
+    nor one past a longer gap (project-e plans 65-1 to 66-8: 27 of 47 stale targets
+    past the first one, and 2 of the other 20 lost)."""
     targets: list[str] = []
     for mention in _mentions(line, doc, rel):
         next_doc = next(
@@ -225,11 +231,18 @@ def _targets(line: str, doc: str, rel: str) -> list[str]:
         )
         cell_end = _CELL_END_RE.search(line, mention.end())
         end = min(next_doc, cell_end.start()) if cell_end else next_doc
-        segment = line[mention.end():end]
-        if anchor := re.match(_ANCHOR_RE, segment):
+
+        pos = mention.end()
+        if anchor := _ANCHOR_RE.match(line, pos, end):
             targets.append("#" + anchor.group(1))
-        targets += [f"「{name}」" for name in _NAME_RE.findall(segment) + _SECTION_NAME_RE.findall(segment)]
-        targets += ["§" + number for number in _SECTION_RE.findall(_NAME_RE.sub("", segment))]
+            pos = anchor.end()
+
+        # Each target, then the gap to the next: the chain ends at the first gap
+        # no target follows.
+        while target := _TARGET_RE.match(line, _TARGET_GAP_RE.match(line, pos, end).end(), end):
+            number, name = target["number"], target["named"] or target["name"]
+            targets.append(f"§{number}" if number else f"「{name}」")
+            pos = target.end()
     return targets
 
 

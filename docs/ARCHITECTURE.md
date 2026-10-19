@@ -15995,3 +15995,30 @@ a `**X (…)**` label is not `broken` either, as a `**X**` label already was not
 
 Tests: `tests/plan/test_doc_move_check.py` (a name citing a label without its closing note, or with it, is not
 dangling; a part of the name, a note mid-label, an unspaced note, and a note-only label still are).
+
+## 3.347 A doc reference's targets are read as one chain from its path
+
+`doc_move_check._targets()` read every `「name」` and `§N` between a doc's path and the next doc path or table cell
+as that doc's. A phrase later in the same sentence or cell named something else, and the closing report listed it as
+dangling: project-e plan 66-8's `docs/glossary.md` row cited `schema-plan.md` 「점수 · 밴드 · tier 계약」 and then the
+glossary's own `이 문서 §5.5`, and another row the statute 「정보공개법」 after `schema-plan.md`.
+
+- A target counts as the doc's when it stands right after the path, or right after another of the doc's targets,
+  with only quote, link and list punctuation and at most one word of up to three characters between
+  (`_TARGET_GAP_RE`): `「A」의 「B」`, `` `doc.md` 의 「B」 ``, `doc.md(§7.3`, `§1.1 and §2.1`. The chain ends at the
+  first gap no target follows. The next doc path and the cell's end still end it.
+- `#anchor` still counts only directly after the path.
+
+Measured on every doc-reference line reasona recorded on project-e plans 65-1 to 66-8: all 297 `broken` targets stood
+right after the path, and still count. Of 135 `stale` targets, 88 did too. The other 47 were judged by hand: 27 named
+something else (the referencing file's own section, `plan §3.9`, a statute), and none counts now; 20 pointed into the
+doc, and 18 still count. The two lost are one line recorded twice, `같은 문서 「배치 항목 수 초과 레코드」`, written a
+sentence after the path.
+
+What it changes: the closing report stops listing a target a later phrase names. A target the doc did lose, written
+past a longer gap, is no longer checked: it is neither reported `stale` nor blocks as `broken`. The rule was fitted to
+these 47 lines, with no held-out set, and the three-character word is that fit's.
+
+Tests: `tests/plan/test_doc_move_check.py` (a target joined by one short word, a link's closing parenthesis or list
+punctuation is the doc's; one past a longer gap, the referencing file's own section, a plan's section or a statute is
+not; an escaped `|` stays in the cell).

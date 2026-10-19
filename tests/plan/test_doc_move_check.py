@@ -455,18 +455,45 @@ def test_a_reference_whose_target_remains_is_not_broken(tmp_path):
 def test_another_docs_section_on_the_same_line_is_not_the_docs(tmp_path):
     """project-e plan 63 PR 17: `validation.md:468` named schema-routing.md's two
     remaining headings and SoT's `§7.4.0`, which schema-routing.md never
-    had; reading every `§N` on the line as the doc's own raised it. A `§N`
-    naming no path (`plan §3.9`) cannot be told apart and reads as stale,
-    which only a report shows, never as broken."""
+    had; reading every `§N` on the line as the doc's own raised it."""
+    repo = _edited_doc_repo(tmp_path, "`docs/glossary.md` §4.25 and `docs/deployment.md` §1.1\n")
+
+    refs = _check(repo)
+
+    assert (refs.broken, refs.stale) == ([], [])
+
+
+def test_a_target_joined_by_one_short_word_is_the_docs(tmp_path):
+    """project-e plans 65-1 to 66-8: 18 of the 20 stale targets past the doc's first
+    one pointed into it this way."""
     repo = _edited_doc_repo(tmp_path, (
-        "`docs/glossary.md` §4.25 and `docs/deployment.md` §1.1\n"
-        "`docs/deployment.md` 「Build」 · plan §3.9\n"
+        "see docs/deployment.md 「Build」의 「Ports」\n"
+        "see `docs/deployment.md` 의 「Ports」\n"
+        "see docs/deployment.md(§2.1 참조)\n"
+        "see docs/deployment.md §1.1 and §2.1\n"
+    ))
+
+    assert _check(repo).broken == [
+        "a.md:1: see docs/deployment.md 「Build」의 「Ports」  [gone: 「Ports」]",
+        "a.md:2: see `docs/deployment.md` 의 「Ports」  [gone: 「Ports」]",
+        "a.md:3: see docs/deployment.md(§2.1 참조)  [gone: §2.1]",
+        "a.md:4: see docs/deployment.md §1.1 and §2.1  [gone: §2.1]",
+    ]
+
+
+def test_a_target_past_a_longer_gap_is_not_the_docs(tmp_path):
+    """project-e plans 65-1 to 66-8: 27 stale targets past the doc's first one named
+    the referencing file's own section, a plan's, or a statute."""
+    repo = _edited_doc_repo(tmp_path, (
+        "`docs/deployment.md` 「Build」가 정의한다. 폐기 철자는 이 문서 §2.1\n"
+        "`docs/deployment.md` 「Build」 · plan §2.1\n"
+        "`docs/deployment.md` 「Build」가, 옛 §9 Observability 는\n"
+        "`docs/deployment.md` 「Build」가 정한다. 근거는 「정보공개법」 제9조\n"
     ))
 
     refs = _check(repo)
 
-    assert refs.broken == []
-    assert refs.stale == ["a.md:2: `docs/deployment.md` 「Build」 · plan §3.9  [gone: §3.9]"]
+    assert (refs.broken, refs.stale) == ([], [])
 
 
 def test_a_target_already_missing_on_base_is_stale_not_broken(tmp_path):
@@ -908,11 +935,11 @@ def test_a_table_cell_ends_the_docs_reference(tmp_path):
 
 
 def test_a_target_in_the_docs_own_cell_is_still_the_docs(tmp_path):
-    repo = _edited_doc_repo(tmp_path, "| docs/deployment.md §2.1 | other |\nsee docs/deployment.md a \\| b §2.1\n")
+    repo = _edited_doc_repo(tmp_path, "| docs/deployment.md §2.1 | other |\n| docs/deployment.md §1.1 \\| §2.1 |\n")
 
     assert _check(repo).broken == [
         "a.md:1: | docs/deployment.md §2.1 | other |  [gone: §2.1]",
-        "a.md:2: see docs/deployment.md a \\| b §2.1  [gone: §2.1]",
+        "a.md:2: | docs/deployment.md §1.1 \\| §2.1 |  [gone: §2.1]",
     ]
 
 

@@ -304,6 +304,16 @@ class CiRun:
         target, section = self._failure()
         return "\n".join(([f"target={target}"] if target else []) + section)
 
+    @property
+    def host_fault(self) -> str:
+        """The line saying the machine, not the change, failed this run --
+        `""` for a pass, or for a failure that printed none
+        (`_HOST_FAULT`)."""
+        if self.outcome is not CiOutcome.FAIL:
+            return ""
+        match = _HOST_FAULT.search(self.output or self.tail)
+        return match.group(0).strip() if match else ""
+
     def _failure(self) -> tuple[str | None, list[str]]:
         if self.outcome is not CiOutcome.FAIL:
             return None, []
@@ -333,6 +343,21 @@ class CiRun:
 # A make recipe that failed. `make -j` runs gates side by side, so the
 # failing one's line comes first and the outer `make: *** [ci]` last.
 # make 3.81 prints `[clippy]`, make 4 `[Makefile:159: clippy]`.
+#: A line the build printed because the host failed it: the toolchain's own
+#: directory gone, the disk full, the kernel killing a process. No edit
+#: answers one. Each alternative is a shape measured on target-repo
+#: (plan 64 pr-4/14/35/54, plan 66-4 pr-58) -- Xcode's developer directory
+#: briefly missing, a full disk and memory pressure while units built side
+#: by side -- and each cleared within a minute. The whole phrase is
+#: matched, not a bare `SIGKILL` or `space`, so a test named for either
+#: still reads as the code's failure.
+_HOST_FAULT = re.compile(
+    r"^.*(?:developer directory '[^']*' isn't accessible"
+    r"|\bNo space left on device\b"
+    r"|\(signal: 9, SIGKILL\b).*$",
+    re.MULTILINE,
+)
+
 _MAKE_FAILED = re.compile(r"^make(?:\[\d+\])?: \*\*\* \[(?:.*?:\d+: )?([^\]]+)\] Error")
 # The first line of an error: rustc/clippy `error:` / `error[E0308]:`,
 # pytest's `FAILED`, a Rust panic; `go test`'s `--- FAIL:` and the package

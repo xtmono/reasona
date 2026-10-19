@@ -1675,13 +1675,16 @@ def _process_unit(
         cycle0_ci = cycle0_fixes.ci
 
         if not cycle0_ci.passed:
+            summary = ci_fix.block_summary(cycle0_ci, log_base / up.stage_name)
+            if cycle0_fixes.stop is ci_fix.CiStop.HOST:
+                reason = f"cycle-0 CI {summary} -- {ci_fix.host_block(cycle0_ci)}"
+            else:
+                reason = (
+                    f"cycle-0 CI {summary} -- still failing after {cycle0_fixes.rounds} fix round(s), "
+                    + ("unchanged by the last one" if cycle0_fixes.stop is ci_fix.CiStop.REPEAT else "budget exhausted")
+                )
             outcome = UnitOutcome(
-                unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
-                reason=(
-                    f"cycle-0 CI {ci_fix.block_summary(cycle0_ci, log_base / up.stage_name)} -- still failing after "
-                    f"{cycle0_fixes.rounds} fix round(s), "
-                    + ("unchanged by the last one" if cycle0_fixes.repeat else "budget exhausted")
-                ),
+                unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked", reason=reason,
             )
             ledger.mark_unit_terminal(
                 workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,

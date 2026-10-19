@@ -2017,6 +2017,30 @@ def test_a_failing_cycle0_ci_check_blocks_the_unit_without_running_review(tmp_pa
     assert kept and Path(kept.group(1)).is_file()
 
 
+def test_a_cycle0_ci_check_the_host_keeps_failing_blocks_naming_the_host(tmp_path, monkeypatch):
+    """target-repo plan 64 pr-4/pr-14: a full disk failed the
+    skeleton's CI and a dev dispatch answered NO_CHANGE. One that persists
+    past its rerun is the operator's to clear, not a fix round's."""
+    from reasona import ci_fix
+
+    monkeypatch.setattr(ci_fix, "wait_unless_stopped", lambda seconds: False)
+    workdir = _repo(tmp_path)
+    (workdir / ".reasona" / "reasona.yml").write_text(
+        "dev-profile: rust-dev\n"
+        "dev-profile-map:\n"
+        '  "crates/**": rust\n'
+        "ci:\n"
+        "  fast: \"echo 'error: No space left on device (os error 28)'; false\"\n"
+    )
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir)
+
+    reason = result.outcomes[0].reason
+    assert result.outcomes[0].status == "blocked"
+    assert "No space left on device" in reason and "fix the host" in reason
+    assert "fix round" not in reason
+
+
 def test_ci_checks_pr_skips_the_cycle0_ci_check(tmp_path):
     """The same failing `ci.fast` that blocks a unit under the default
     runs no check at all under `ci.checks: pr`, so review starts."""

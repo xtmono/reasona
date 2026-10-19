@@ -16,10 +16,17 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 from reasona import ci_gate, console
+from reasona.agent.runner import wait_unless_stopped
 from reasona.cycle_gate import FixBudget
+
+#: How long a failure the host caused (`ci_gate.CiRun.host_fault`) waits
+#: before its one rerun. Measured: each one cleared within the ~20 seconds
+#: a NO_CHANGE dev dispatch took before the rerun that passed.
+HOST_RETRY_WAIT_SECONDS = 30
 
 #: Said on every CI-fix prompt, because the shape is the same at every
 #: stage: the output below is the FIRST gate that failed, not the only one
@@ -83,19 +90,38 @@ def note_formatted(ci: ci_gate.CiRun, *, subject: str, what: str) -> ci_gate.CiR
     return ci
 
 
+class CiStop(str, Enum):
+    """Why a run of CI-fix rounds ended. Each failing one calls for
+    different words in a blocked reason, and only the loop knows which."""
+
+    PASSED = "passed"
+    #: The last dispatch left the failure unchanged.
+    REPEAT = "repeat"
+    #: The paying stage's allowance ran out.
+    BUDGET = "budget"
+    #: The host failed the run again after its rerun (`host_block()`).
+    HOST = "host"
+
+
 @dataclass(frozen=True)
 class CiFixOutcome:
     """Where a run of CI-fix rounds ended.
 
     `ci` is the last gate run. `rounds` is how many fix dispatches were
-    spent. `repeat` says the loop stopped on a failure the last dispatch
-    left unchanged, rather than on an empty allowance -- the two call for
-    different words in a blocked reason, and only the loop knows which.
+    spent.
     """
 
     ci: ci_gate.CiRun
     rounds: int
-    repeat: bool
+    stop: CiStop
+
+
+def host_block(ci: ci_gate.CiRun) -> str:
+    """The blocked reason's tail for a run that stopped on `CiStop.HOST`."""
+    return (
+        f"the host failed it again after {HOST_RETRY_WAIT_SECONDS}s ({ci.host_fault[:200]}) "
+        "-- fix the host, then resume"
+    )
 
 
 def run_rounds(
@@ -111,6 +137,7 @@ def run_rounds(
     stage: str | None = None,
     max_rounds: int | None = None,
     preserve_dir: Path | None = None,
+    wait: Callable[[float], bool] | None = None,
 ) -> CiFixOutcome:
     """Spend fix rounds until `ci` passes.
 
@@ -132,20 +159,47 @@ def run_rounds(
     A failure identical to the previous round's ends the loop before
     another round is spent on it -- see `ci_gate.is_repeat_failure()` for
     why byte identity, and why it under-reports on purpose.
+
+    A failure the host caused (`ci_gate.CiRun.host_fault`) is no edit's to
+    fix. It is run again once, `HOST_RETRY_WAIT_SECONDS` later and with no
+    round spent; failed by the host again, the loop ends on `CiStop.HOST`
+    without a dispatch. Measured on target-repo (plan 64, plan
+    66-4): five such failures each drew a dev dispatch that answered
+    NO_CHANGE, and the rerun after it passed. `wait(seconds)` returns True
+    when a stop arrived, which ends the loop with no rerun.
     """
     if (stage is None) == (max_rounds is None):
         raise ValueError("run_rounds() takes exactly one of `stage` and `max_rounds`")
 
+    wait = wait or wait_unless_stopped
     rounds = 0
     previous: str | None = None
+    host_rerun = False
     while not ci.passed:
+        fault = ci.host_fault
+        if fault and host_rerun:
+            console.report(subject, f"{what} failed on the host again ({fault[:200]}) -- not dispatching a fix")
+            return CiFixOutcome(ci, rounds, CiStop.HOST)
+        if fault:
+            host_rerun = True
+            console.report(
+                subject,
+                f"{what} failed on the host ({fault[:200]}) -- "
+                f"running it again in {HOST_RETRY_WAIT_SECONDS}s, no round spent",
+            )
+            if wait(HOST_RETRY_WAIT_SECONDS):
+                return CiFixOutcome(ci, rounds, CiStop.HOST)
+            ci = note_formatted(rerun(), subject=subject, what=what)
+            continue
+        host_rerun = False
+
         if ci_gate.is_repeat_failure(previous, ci.tail):
             console.report(
                 subject,
                 f"{what} failed unchanged after fix {rounds} "
                 "-- stopping rather than spending the rest of the budget on it",
             )
-            return CiFixOutcome(ci, rounds, repeat=True)
+            return CiFixOutcome(ci, rounds, CiStop.REPEAT)
 
         stage_limits = limits()
         if stage is None:
@@ -153,7 +207,7 @@ def run_rounds(
         else:
             allowed = budget.can_spend(stage, limits=stage_limits)
         if not allowed:
-            return CiFixOutcome(ci, rounds, repeat=False)
+            return CiFixOutcome(ci, rounds, CiStop.BUDGET)
 
         if stage is None:
             budget.spend_total()
@@ -174,7 +228,7 @@ def run_rounds(
         previous = ci.tail
         ci = note_formatted(rerun(), subject=subject, what=what)
 
-    return CiFixOutcome(ci, rounds, repeat=False)
+    return CiFixOutcome(ci, rounds, CiStop.PASSED)
 
 
 def block_summary(ci: ci_gate.CiRun, preserve_dir: Path | None) -> str:

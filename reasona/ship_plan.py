@@ -212,6 +212,10 @@ NOT_ON_DOCUMENT_PATH: dict[str, str] = {
         "words the run_full() failure that refuses a PR, keeping its output "
         "whole -- and run_full() never runs here, per its own entry above."
     ),
+    "host_block": (
+        "words the run_full() failure the host caused again after its rerun "
+        "-- and run_full() never runs here, per its own entry above."
+    ),
     "fold_uncommitted": (
         "called only after a pre-PR CI fix round (see run_rounds above), and "
         "those rounds never run on this path. gh-review's own fold is off here "

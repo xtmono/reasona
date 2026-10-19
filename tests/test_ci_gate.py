@@ -992,3 +992,40 @@ def test_restore_history_leaves_an_unknown_start_alone(tmp_path):
 
     assert ci_gate.restore_history(repo, "0" * 40) is None
     assert _head(repo) == head
+
+
+# --- a failure the host caused, not the code --------------------------------
+
+#: The lines target-repo's local CI printed when the machine, not
+#: the change, failed the run (plan 64 pr-4/14/35/54, plan 66-4 pr-58).
+#: Each cleared within a minute, and a dev dispatch changed nothing.
+_HOST_LINES = [
+    "cc: error: developer directory '/Applications/Xcode.app/Contents/Developer' isn't accessible "
+    "(errno=No such file or directory)",
+    'error: couldn\'t create a temp dir: No space left on device (os error 28) at path "/w/target/debug/deps/x"',
+    "  process didn't exit successfully: `/w/target/debug/deps/catalogs_authoring-066202ea` (signal: 9, SIGKILL: kill)",
+]
+
+
+@pytest.mark.parametrize("line", _HOST_LINES)
+def test_a_failure_the_host_caused_names_its_line(line):
+    output = f"   Compiling target-engine v0.1.0\n{line}\nmake: *** [Makefile:12: coverage] Error 1\n"
+
+    run = ci_gate.CiRun(ci_gate.CiOutcome.FAIL, output[-ci_gate.TAIL_BYTES:], output=output)
+
+    assert run.host_fault == line.strip()
+
+
+@pytest.mark.parametrize("output", [
+    "error[E0308]: mismatched types\n --> src/x.rs:4:9\n",
+    "test sigkill_is_forwarded_to_the_child ... FAILED\n",
+    "assertion failed: free_space_left_on_device(&disk)\n",
+])
+def test_a_failure_the_code_caused_names_no_host_line(output):
+    assert ci_gate.CiRun(ci_gate.CiOutcome.FAIL, output, output=output).host_fault == ""
+
+
+def test_a_run_that_did_not_fail_names_no_host_line():
+    output = f"{_HOST_LINES[1]}\nretried, all tests passed\n"
+
+    assert ci_gate.CiRun(ci_gate.CiOutcome.PASS, output, output=output).host_fault == ""

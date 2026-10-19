@@ -501,8 +501,11 @@ def run_sync_cycle(
             subject=pr_title, what=f"{label}: sync CI", preserve_dir=rundir,
         )
         if not sync_fixes.ci.passed:
-            why = "unchanged by the last fix" if sync_fixes.repeat else "budget exhausted"
-            return f"sync CI {ci_fix.block_summary(sync_fixes.ci, rundir)} and {why}"
+            summary = ci_fix.block_summary(sync_fixes.ci, rundir)
+            if sync_fixes.stop is ci_fix.CiStop.HOST:
+                return f"sync CI {summary} -- {ci_fix.host_block(sync_fixes.ci)}"
+            why = "unchanged by the last fix" if sync_fixes.stop is ci_fix.CiStop.REPEAT else "budget exhausted"
+            return f"sync CI {summary} and {why}"
         return None
 
     while True:

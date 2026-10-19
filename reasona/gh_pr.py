@@ -1804,6 +1804,11 @@ def _base_failure_reason(
     that did not finish, or a base that could not be run (`base_ci.py`)."""
     if full_ci.outcome is not ci_gate.CiOutcome.FAIL or not command:
         return None
+    # The host failed it: that says nothing about whose code did, and a
+    # base run minutes later finds a host already recovered (§3.344).
+    # `ci_fix.run_rounds()` runs it again instead.
+    if full_ci.host_fault:
+        return None
 
     console.report(stage_name, "gh-pr: full CI failed -- running it on the base to tell whose failure it is")
     answer = base_ci.run_on_base(
@@ -2066,7 +2071,7 @@ def run_gh_pr(
             # `run_full()` folds nothing of its own, unlike `run_fast()`.
             ci_gate.fold_uncommitted(workdir, pre_fix_head)
 
-        full_ci = ci_fix.run_rounds(
+        preship = ci_fix.run_rounds(
             full_ci,
             rerun=lambda: ci_gate.run_full(workdir, ci_command, timeout=ci_timeout),
             dispatch=_preship_fix, lead=PRESHIP_CI_FIX_LEAD,
@@ -2076,7 +2081,14 @@ def run_gh_pr(
                 project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
             ),
             subject=stage_name, what="gh-pr: full CI",
-        ).ci
+        )
+        full_ci = preship.ci
+        if preship.stop is ci_fix.CiStop.HOST:
+            return GhPrResult(
+                passed=False,
+                reason=f"full CI {ci_fix.block_summary(full_ci, rundir)} -- {ci_fix.host_block(full_ci)}",
+                issue_num=issue_num, branch=branch,
+            )
 
     if not full_ci.passed:
         return GhPrResult(

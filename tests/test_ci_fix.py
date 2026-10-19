@@ -125,3 +125,115 @@ def test_a_gate_that_did_not_fail_keeps_nothing(tmp_path):
     failed = ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "boom", output="boom")
     assert ci_fix.block_summary(failed, None) == failed.summary()
     assert list(tmp_path.iterdir()) == []
+
+
+# --- a failure the host caused earns one rerun, not a dispatch ----------------
+
+_HOST_OUTPUT = "error: couldn't create a temp dir: No space left on device (os error 28)\n"
+_HOST = ci_gate.CiRun(ci_gate.CiOutcome.FAIL, _HOST_OUTPUT, output=_HOST_OUTPUT)
+_CODE = ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "error[E0308]: mismatched types\n")
+
+
+def _rounds_over(runs, *, stop_on_wait=False):
+    """`run_rounds()` from `runs[0]`, each rerun handing back the next."""
+    reruns = iter(runs[1:])
+    dispatched: list[int] = []
+    waited: list[float] = []
+    budget = FixBudget()
+
+    def _wait(seconds):
+        waited.append(seconds)
+        return stop_on_wait
+
+    outcome = ci_fix.run_rounds(
+        runs[0], rerun=lambda: next(reruns),
+        dispatch=lambda round_num, prompt, fail_log: dispatched.append(round_num),
+        lead="fix it", budget=budget, stage="sync", limits=lambda: {},
+        subject="pr-1", what="sync CI", wait=_wait,
+    )
+    return outcome, dispatched, waited, budget
+
+
+def test_a_host_failure_that_clears_is_rerun_without_a_dispatch(monkeypatch):
+    """target-repo plan 66-4 pr-58: the linker could not open
+    Xcode's developer directory, a dev dispatch answered NO_CHANGE, and the
+    rerun after it passed. Plan 64 met disk-full and SIGKILL the same way."""
+    reports = _reports(monkeypatch)
+
+    outcome, dispatched, waited, budget = _rounds_over([_HOST, ci_gate.CiRun(ci_gate.CiOutcome.PASS, "")])
+
+    assert outcome.ci.passed
+    assert dispatched == [] and outcome.rounds == 0
+    assert waited == [ci_fix.HOST_RETRY_WAIT_SECONDS]
+    assert budget.sync_cycles == 0 and budget.total_used == 0
+    assert any("No space left on device" in m for m in reports), reports
+
+
+def test_a_host_failure_that_persists_stops_without_a_dispatch(monkeypatch):
+    """No edit fixes a full disk; the operator does. Stopping on the
+    unchanged-failure rule instead would name a fix that never ran."""
+    _reports(monkeypatch)
+
+    outcome, dispatched, waited, budget = _rounds_over([_HOST, _HOST])
+
+    assert outcome.stop is ci_fix.CiStop.HOST
+    assert not outcome.ci.passed
+    assert dispatched == [] and budget.total_used == 0
+    assert waited == [ci_fix.HOST_RETRY_WAIT_SECONDS]
+    assert "No space left on device" in ci_fix.host_block(outcome.ci)
+
+
+def test_a_host_failure_that_turns_into_a_code_failure_is_fixed(monkeypatch):
+    _reports(monkeypatch)
+
+    outcome, dispatched, waited, budget = _rounds_over([_HOST, _CODE, ci_gate.CiRun(ci_gate.CiOutcome.PASS, "")])
+
+    assert outcome.ci.passed
+    assert dispatched == [1]
+    assert budget.sync_cycles == 1
+
+
+def test_a_code_failure_is_dispatched_without_a_wait(monkeypatch):
+    _reports(monkeypatch)
+
+    outcome, dispatched, waited, _budget = _rounds_over([_CODE, ci_gate.CiRun(ci_gate.CiOutcome.PASS, "")])
+
+    assert outcome.ci.passed and outcome.stop is ci_fix.CiStop.PASSED
+    assert dispatched == [1] and waited == []
+
+
+def test_a_host_failure_after_a_fix_earns_its_own_rerun(monkeypatch):
+    """Each host failure gets its one rerun: one met after a fix round is
+    not charged against the rerun an earlier one already had."""
+    _reports(monkeypatch)
+    passed = ci_gate.CiRun(ci_gate.CiOutcome.PASS, "")
+
+    outcome, dispatched, waited, _budget = _rounds_over([_HOST, _CODE, _HOST, passed])
+
+    assert outcome.ci.passed
+    assert dispatched == [1]
+    assert len(waited) == 2
+
+
+def test_a_stop_during_the_wait_reruns_nothing(monkeypatch):
+    _reports(monkeypatch)
+
+    outcome, dispatched, waited, _budget = _rounds_over([_HOST], stop_on_wait=True)
+
+    assert outcome.stop is ci_fix.CiStop.HOST and outcome.ci is _HOST
+    assert dispatched == []
+
+
+def test_the_unchanged_and_budget_stops_keep_their_names(monkeypatch):
+    _reports(monkeypatch)
+
+    repeat, _d, _w, _b = _rounds_over([_CODE, _CODE])
+    assert repeat.stop is ci_fix.CiStop.REPEAT
+
+    budget = FixBudget()
+    budget.sync_cycles = 99
+    exhausted = ci_fix.run_rounds(
+        _CODE, rerun=lambda: _CODE, dispatch=lambda *a: None, lead="fix it",
+        budget=budget, stage="sync", limits=lambda: {}, subject="pr-1", what="sync CI",
+    )
+    assert exhausted.stop is ci_fix.CiStop.BUDGET

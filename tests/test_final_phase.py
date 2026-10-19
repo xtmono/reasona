@@ -5451,6 +5451,38 @@ def test_sync_cycle_stops_when_the_merge_ci_failure_never_changes(tmp_path, monk
     assert budget.sync_cycles < MAX_SYNC_CYCLES
 
 
+def test_sync_cycle_blocks_naming_the_host_when_the_host_keeps_failing_its_ci(tmp_path, monkeypatch):
+    """A full disk fails the sync CI before and after its one rerun: no
+    dev is asked to fix it, and the reason says the host is what failed."""
+    work = _repo_with_conflicting_origin(tmp_path)
+    host = "error: couldn't create a temp dir: No space left on device (os error 28)\n"
+    monkeypatch.setattr(
+        final_phase.ci_gate, "run_fast",
+        lambda *a, **kw: ci_gate.CiRun(ci_gate.CiOutcome.FAIL, host, output=host),
+    )
+    monkeypatch.setattr(final_phase.ci_fix, "wait_unless_stopped", lambda seconds: False)
+    titles = []
+
+    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        titles.append(title)
+        if "resolve merge conflict" in title:
+            (workdir / "a.txt").write_text("resolved\n")
+            _git(["add", "a.txt"], workdir)
+            _git(["commit", "-q", "--no-edit"], workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    budget = FixBudget()
+    status, reason, _dispatches, _changed, _substantive = final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=budget, run_role_fn=_resolve,
+    )
+    assert status == "blocked"
+    assert "No space left on device" in reason and "fix the host" in reason
+    assert [t for t in titles if "CI" in t] == []
+
+
 _LINES = "".join(f"line {n}\n" for n in range(1, 11))
 
 

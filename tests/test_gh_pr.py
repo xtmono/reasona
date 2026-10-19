@@ -2545,6 +2545,64 @@ def test_a_full_ci_failure_the_base_does_not_share_is_fixed_as_before(tmp_path, 
     assert budget.total_used == 1
 
 
+def _host_check(tmp_path, monkeypatch, *, runs_after):
+    """`run_gh_pr()` with its full CI failed by the host (a full disk) and
+    each rerun answering the next of `runs_after`; returns the result, the
+    fix titles dispatched, the base runs asked for, and the budget."""
+    _stub_shell(monkeypatch)
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  full: whatever\n")
+    host = "error: couldn't create a temp dir: No space left on device (os error 28)\n"
+    runs = iter([ci_gate.CiRun(ci_gate.CiOutcome.FAIL, host, output=host), *runs_after])
+    asked = []
+    monkeypatch.setattr(gh_pr.ci_gate, "run_full", lambda workdir, command, **kw: next(runs))
+    monkeypatch.setattr(gh_pr.base_ci, "run_on_base", lambda workdir, **kw: asked.append(kw))
+    monkeypatch.setattr(gh_pr.ci_fix, "wait_unless_stopped", lambda seconds: False)
+    monkeypatch.setattr(final_phase, "create_pr", lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"))
+    dispatched = []
+
+    def _fix(**kwargs):
+        dispatched.append(kwargs.get("title", ""))
+        return RoleRunResult(
+            role="backend", cycle=kwargs.get("cycle", 1),
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=tmp_path / "out.txt",
+        )
+
+    budget = FixBudget()
+    result = gh_pr.run_gh_pr(
+        workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name="plan",
+        resolved=_RESOLVED, rundir=tmp_path / "r", run_role_fn=_fix, budget=budget,
+    )
+    fixes = [title for title in dispatched if "pre-PR full CI failure" in title]
+    return result, fixes, asked, budget
+
+
+def test_a_full_ci_failure_the_host_caused_is_rerun_without_the_base_or_a_fix(tmp_path, monkeypatch):
+    """target-repo plan 66-4 pr-58: the linker could not open
+    Xcode's developer directory. The base run four minutes later passed,
+    so the failure was called the unit's and a dev dispatch answered
+    NO_CHANGE. A host failure says nothing about whose code failed."""
+    result, dispatched, asked, budget = _host_check(
+        tmp_path, monkeypatch, runs_after=[ci_gate.CiRun(ci_gate.CiOutcome.PASS, "ok")],
+    )
+
+    assert result.passed is True
+    assert asked == [] and dispatched == []
+    assert budget.total_used == 0
+
+
+def test_a_full_ci_failure_the_host_keeps_causing_blocks_naming_the_host(tmp_path, monkeypatch):
+    host = "error: couldn't create a temp dir: No space left on device (os error 28)\n"
+    result, dispatched, asked, budget = _host_check(
+        tmp_path, monkeypatch, runs_after=[ci_gate.CiRun(ci_gate.CiOutcome.FAIL, host, output=host)],
+    )
+
+    assert result.passed is False
+    assert "No space left on device" in result.reason and "fix the host" in result.reason
+    assert asked == [] and dispatched == []
+    assert budget.total_used == 0
+
+
 def test_a_passing_full_ci_runs_nothing_on_the_base(tmp_path, monkeypatch):
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()

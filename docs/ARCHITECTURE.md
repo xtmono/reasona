@@ -15921,3 +15921,35 @@ six plans, but the guidance and the invariants disagreed.
   stop naming paths.
 
 Tests: none; prose read only by a plan's author.
+
+## 3.344 A CI failure the host caused is run again, not handed to dev
+
+A local CI gate handed every failure to dev. Five failed because of the host, not the change. project-e plan 64 had
+two full disks at cycle-0 (pr-4, pr-14) and two SIGKILLs at the full CI (pr-35, pr-54). project-e plan 66-4 pr-58's
+full CI hit a linker that could not open Xcode's developer directory. Each drew a dev dispatch that answered
+NO_CHANGE in about 20 seconds, and the rerun after it passed. At pr-58 the base comparison (§3.311) ran four
+minutes later, found the host recovered, and named the failure the unit's.
+
+- `ci_gate.CiRun.host_fault` names the line a failed run printed for the measured shapes: Xcode's developer
+  directory not accessible, `No space left on device`, `(signal: 9, SIGKILL`.
+- `ci_fix.run_rounds()` waits `HOST_RETRY_WAIT_SECONDS` (30) and runs such a failure again once, spending no
+  round. Failed by the host again, it stops on `CiStop.HOST` with no dispatch. A different failure goes on as
+  before, and each later host failure gets its own rerun. `CiStop` replaces `CiFixOutcome.repeat`.
+- cycle-0, sync and the pre-PR full CI block on `CiStop.HOST` with `the host failed it again after 30s (<line>)
+  -- fix the host, then resume`.
+- The pre-PR full CI skips the base comparison for a host failure.
+- A dev fix's CI repair rounds (`pr_cycle`) get the rerun too. One still failed by the host is discarded as an
+  unrepaired failure, as before (project-e plan 56 pr-10's escalated fix met one SIGKILL there).
+
+What it changes: a host failure costs a 30-second wait and one CI run instead of a dispatch and a fix round. One
+that persists blocks the unit, where it used to stop as `unchanged by the last fix` after a wasted dispatch. A
+dev's `cargo clean` freed the disk at plan 64 pr-4; that path is gone, and the operator clears the disk. A test
+that is itself killed by SIGKILL, or prints one of these lines on failure, blocks naming the host instead of
+reaching dev. None of the measured cases was that.
+
+Tests: `tests/test_ci_gate.py` (each measured line is named; a code failure or a pass names none),
+`tests/test_ci_fix.py` (a cleared host failure is rerun without a dispatch or a round; a persisting one stops on
+`CiStop.HOST`; one turning into a code failure is fixed; each host failure after a fix gets its own rerun; a stop
+during the wait reruns nothing; the other stops keep their names), `tests/test_gh_pr.py` (the base is not asked
+and no fix is dispatched; a persisting one blocks naming the host), `tests/test_final_phase.py` and
+`tests/test_orchestrate.py` (sync and cycle-0 block naming the host).

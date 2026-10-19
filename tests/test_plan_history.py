@@ -250,6 +250,44 @@ def test_authorizing_the_delivered_plan_reports_what_it_authorizes(tmp_path, clo
     assert "[key: retry-cap]" in open(detail, encoding="utf-8").read()
 
 
+def _delivered_detail(tmp_path, monkeypatch, converged, shipped):
+    """The detail authorizing `shipped`, delivered as `converged`, writes."""
+    reports = []
+    monkeypatch.setattr(plan_history.console, "report", lambda plan, msg: reports.append(msg))
+    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.audit(tmp_path, PLAN, "make-plan-converged", converged)
+    reports.clear()
+
+    plan_history.record(tmp_path, PLAN, "ship-plan-start", Source.OPERATOR, shipped)
+
+    detail = reports[0].split("detail: ")[1].rstrip(")")
+    return open(detail, encoding="utf-8").read()
+
+
+def test_a_decision_the_operator_typed_after_delivery_is_not_self_decided(tmp_path, clock, monkeypatch):
+    """project-e plan 66-8: two decisions the operator answered after make-plan
+    converged were listed as decided without the operator."""
+    detail = _delivered_detail(tmp_path, monkeypatch, _CONVERGED, _CONVERGED + "  - decided: (ii)\n")
+
+    assert "Decided without the operator" not in detail
+
+
+def test_a_decision_the_operator_changed_after_delivery_is_not_self_decided(tmp_path, clock, monkeypatch):
+    detail = _delivered_detail(
+        tmp_path, monkeypatch, _CONVERGED + "  - decided: (i)\n", _CONVERGED + "  - decided: (ii)\n",
+    )
+
+    assert "Decided without the operator" not in detail
+
+
+def test_a_decision_make_plan_delivered_is_self_decided(tmp_path, clock, monkeypatch):
+    converged = _CONVERGED + "  - decided: (ii)\n"
+
+    detail = _delivered_detail(tmp_path, monkeypatch, converged, converged)
+
+    assert "## Decided without the operator\n\n- [key: scope] decided: (ii)" in detail
+
+
 def test_an_operator_record_after_the_authorized_delivery_merges_again(tmp_path, clock):
     plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
     plan_history.audit(tmp_path, PLAN, "make-plan-converged", _CONVERGED)

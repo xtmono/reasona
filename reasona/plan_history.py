@@ -41,7 +41,7 @@ import hashlib
 import json
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 
@@ -182,7 +182,7 @@ def _record(workdir: Path, plan_name: str, event: str, source: Source, text: str
         return
 
     if delivered:
-        accepted = open_decisions.drift(current, text)
+        accepted = _delivered_drift(current, last[1], text)
         _write_authorized(hdir, text)
         _append(hdir, event, source, text, whole=True, authorized_whole=True)
         _report_delivered(hdir, plan_name, event, accepted)
@@ -192,6 +192,17 @@ def _record(workdir: Path, plan_name: str, event: str, source: Source, text: str
     _write_authorized(hdir, merged)
     _append(hdir, event, source, text, whole=True, clashes=clashes)
     _report_clashes(plan_name, event, clashes)
+
+
+def _delivered_drift(before: str, converged: str, text: str) -> open_decisions.DecisionDrift:
+    """`text`'s drift from the plan authorized `before` it. A decision the
+    plan make-plan `converged` on does not hold with the same choice is the
+    operator's own, typed after delivery, and not decided without them
+    (project-e plan 66-8: two answered after convergence were listed so)."""
+    drift = open_decisions.drift(before, text)
+    typed = set(open_decisions.unbacked_decisions(text, converged))
+    kept = {key: value for key, value in drift.self_decided.items() if key not in typed}
+    return replace(drift, self_decided=kept)
 
 
 def _report_delivered(hdir: Path, plan_name: str, event: str, accepted: open_decisions.DecisionDrift) -> None:

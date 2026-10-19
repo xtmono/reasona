@@ -16046,3 +16046,22 @@ evidence. The report blocks nothing.
 
 Tests: `tests/test_plan_report.py` (a chain whose parts share a file is present; parts in different files, only in
 file paths, or a three-part file name are still reported).
+
+## 3.349 A decision the operator typed after make-plan is not self-decided
+
+Authorizing the plan make-plan delivered (§3.342) reports its drift from the plan authorized before, the operator's
+original. A decision that original never records is listed under "Decided without the operator", whoever typed it.
+project-e plan 66-8: the operator answered two open decisions in their file after make-plan converged, and the
+ship-plan-start detail listed both as decided without the operator. Neither was in the converged plan or its drift.
+
+- `plan_history._delivered_drift()` leaves out of "Decided without the operator" a decision the converged plan does
+  not hold with the same choice: one the operator added or changed after delivery.
+- A decision make-plan delivered and the operator kept is listed as before. The other categories are unchanged.
+
+Replayed on project-e plans 66-8 and 66-9: the two 66-8 decisions leave the list; nothing else moves.
+
+What it changes: the authorization line's change count and its detail drop those decisions. An operator decision is
+not reported back to them.
+
+Tests: `tests/test_plan_history.py` (a decision the operator typed or changed after delivery is not self-decided;
+one make-plan delivered still is).

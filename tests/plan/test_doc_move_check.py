@@ -979,6 +979,45 @@ def test_only_a_whole_label_at_a_lines_start_is_cited(tmp_path):
     ]
 
 
+_NOTED = (
+    "# D\n\n## 1.1 Build\n\n**observe 선택 근거 (D4, 2026-07-14 갱신)**: text\n\n**(D5)** text\n"
+    "\n**Gate (old) rule** text\n\n**양성(D6)** text\n"
+)
+
+
+def test_a_name_citing_a_label_without_its_closing_note_is_not_dangling(tmp_path):
+    """project-e plan 66-7, `scanner-backend-activation.md`: 「observe 선택 근거」
+    cited `**observe 선택 근거 (D4, 2026-07-14 Relevance 재보정으로 갱신)**`."""
+    repo = _edited_doc_repo(
+        tmp_path,
+        "see docs/deployment.md 「observe 선택 근거」\n"
+        "see docs/deployment.md 「observe 선택 근거 (D4, 2026-07-14 갱신)」\n",
+        base_doc=_NOTED + "\n## 2.1 Gone\n", head_doc=_NOTED,
+    )
+
+    refs = _check(repo)
+
+    assert (refs.broken, refs.stale) == ([], [])
+
+
+def test_only_a_closing_note_is_dropped_from_a_label(tmp_path):
+    """A part of the name, a note mid-label, a note with no space before it,
+    and a label that is only a note still name no label."""
+    repo = _edited_doc_repo(
+        tmp_path,
+        "see docs/deployment.md 「observe 선택」\nsee docs/deployment.md 「Gate rule」\nsee docs/deployment.md 「D5」\n"
+        "see docs/deployment.md 「양성」\n",
+        base_doc=_NOTED + "\n## 2.1 Gone\n", head_doc=_NOTED,
+    )
+
+    assert _check(repo).stale == [
+        "a.md:1: see docs/deployment.md 「observe 선택」  [gone: 「observe 선택」]",
+        "a.md:2: see docs/deployment.md 「Gate rule」  [gone: 「Gate rule」]",
+        "a.md:3: see docs/deployment.md 「D5」  [gone: 「D5」]",
+        "a.md:4: see docs/deployment.md 「양성」  [gone: 「양성」]",
+    ]
+
+
 def test_a_label_the_diff_removed_is_stale_not_broken(tmp_path):
     """A label is no heading: a PR removing one a line cites is reported,
     and blocks nothing a heading would not."""

@@ -126,6 +126,9 @@ _HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.MULTILINE)
 # A paragraph's bold label at its line's start, its own `.`/`:` dropped:
 # `**X**.`, `**X.**`, `- **X** —`.
 _LABEL_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?\*\*([^*\n]+?)[.:]?\*\*", re.MULTILINE)
+# A label's closing note, which a citation leaves out: `**X (D4, 2026-07-14)**`
+# is cited 「X」. Set off by a space: `**양성(D6)**` and `**f()**` keep theirs.
+_LABEL_NOTE_RE = re.compile(r"\s+\([^()]+\)$")
 # A heading's number, after any symbol it leads with: `## ⚠ 3. N+3` is §3.
 _LEADING_NUMBER_RE = re.compile(r"^[^\w\s]*\s*(\d+(?:\.\d+)*)\.?(?:\s|$)")
 # What a reference can point at inside a doc, when written right after its
@@ -162,11 +165,13 @@ class _Outline:
     @classmethod
     def of(cls, text: str) -> "_Outline":
         headings = _HEADING_RE.findall(text)
+        labels = _LABEL_RE.findall(text)
+        unnoted = (_LABEL_NOTE_RE.sub("", label) for label in labels)
         return cls(
             slugs=frozenset(_slug(h) for h in headings),
             numbers=frozenset(m.group(1) for h in headings if (m := _LEADING_NUMBER_RE.match(h.strip()))),
             names=tuple(_norm(h) for h in headings),
-            labels=frozenset(_norm(label) for label in _LABEL_RE.findall(text)),
+            labels=frozenset(_norm(label) for label in [*labels, *unnoted] if label.strip()),
         )
 
     def has(self, target: str) -> bool:
@@ -180,10 +185,11 @@ class _Outline:
 
     def finds(self, target: str) -> bool:
         """`has()`, or a `「name」` that is a paragraph's whole bold label
-        (project-e plan 66-3, six lines). Asked of the tree a line points into
-        now, never of the base: a label is no heading, so removing one is
-        reported (`stale`) and never blocks (`broken`). Whole, since a doc
-        holds many short labels (project-e: 12,285, 941 of four characters or
+        (project-e plan 66-3, six lines), with or without its closing note
+        (`_LABEL_NOTE_RE`; project-e plan 66-7). Asked of the tree a line points
+        into now, never of the base: a label is no heading, so removing one
+        is reported (`stale`) and never blocks (`broken`). Whole, since a
+        doc holds many short labels (project-e: 12,285, 941 of four characters or
         fewer) that a part of a name would match by chance."""
         return self.has(target) or (target[0] == "「" and _norm(target.strip("「」")) in self.labels)
 

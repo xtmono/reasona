@@ -15976,3 +15976,22 @@ discarded in its place. A fix whose own test is killed by SIGKILL is found only 
 
 Tests: `tests/test_pr_cycle.py` (a fix the host keeps failing is kept unverified with no repair round; one the
 host failed once is judged by its rerun; `budget=None` keeps a host failure and still discards a code failure).
+
+## 3.346 A label's closing note is left out of its name
+
+project-e plan 66-7's closing report listed `docs/runbook/scanner-backend-activation.md`'s 「observe 선택 근거」 as
+dangling. The doc holds it as the bold label `**observe 선택 근거 (D4, 2026-07-14 Relevance 재보정으로 갱신)**`,
+and a label was found only whole (§3.318, `_Outline.finds()`).
+
+- A label ending in a parenthesized note set off by a space is also found without that note
+  (`doc_move_check._LABEL_NOTE_RE`). The whole label is still found.
+- A note with no space before it (`**양성(D6)**`, `**f()**`), a note mid-label, and a part of the name still name
+  no label. A label that is only a note gives no shorter name.
+
+What it changes: a line citing such a label by its bare name is no longer reported `stale`. Since `finds()` is
+asked of HEAD in `check_diff()` and `still_dangling()`, a heading 「X」 the diff removed while the same doc keeps
+a `**X (…)**` label is not `broken` either, as a `**X**` label already was not. project-e docs hold 13,247 such labels;
+1,272 end in a spaced note, and 31 of those are four characters or fewer without it (`대안`, `배경`).
+
+Tests: `tests/plan/test_doc_move_check.py` (a name citing a label without its closing note, or with it, is not
+dangling; a part of the name, a note mid-label, an unspaced note, and a note-only label still are).

@@ -2558,7 +2558,8 @@ def _run_dev_fix(
     failing after them is reverted to `pre_fix_head` (`ci_gate.discard()`)
     -- a fix that does not even compile must not survive into the next
     cycle's diff. `budget=None` spends no round: the failure reverts at
-    once. `pre_fix_head`
+    once. A failure the host caused (`ci_gate.CiRun.host_fault`) is kept
+    unverified instead, like a run that did not finish. `pre_fix_head`
     MUST be captured by the caller BEFORE this dispatch (the pattern every
     call site already follows for `_safe_recheck_route()`'s own diffing) --
     this function never computes it itself, so a caller that omits it
@@ -2773,8 +2774,8 @@ def _gate_fix(
     the outcome on `result`. `what` names the fix in its reports
     (`"dev fix c3"`).
 
-    A run that did not finish reverts nothing and leaves
-    `result.ci_unfinished` for the caller. `on_unfinished` says whether the
+    A run that did not finish, or one the host failed, reverts nothing and
+    leaves `result.ci_unfinished` for the caller. `on_unfinished` says whether the
     gate is run once more first; that second run's outcome is then the
     fix's own, a failure included."""
     _restore_history(workdir, pre_fix_head, pr_title=pr_title, what=what)
@@ -2856,7 +2857,13 @@ def _gate_fix(
         # output goes beside this dispatch's own logs, where an operator
         # reading the run is already looking -- `tail` below is what a PROMPT
         # can carry, the file is what a person reads afterwards.
-        ci_run = ci_gate.discard(workdir, ci_run, pre_fix_head=pre_fix_head, preserve_dir=rundir)
+        #
+        # A failure the host caused judged nothing about the fix, so it is
+        # kept unverified like a run that did not finish (§3.345). Thrown
+        # away, the retry its discard earned met the same host.
+        host_fault = ci_run.host_fault
+        if not host_fault:
+            ci_run = ci_gate.discard(workdir, ci_run, pre_fix_head=pre_fix_head, preserve_dir=rundir)
         result.ci_discarded = ci_run.discarded
         result.ci_discard_tail = ci_run.tail if ci_run.discarded else None
         result.ci_discard_log = ci_run.discard_log
@@ -2864,7 +2871,12 @@ def _gate_fix(
             # An UNKNOWN run reverted nothing (`ci_gate.discard()`'s own docstring),
             # so the note must not imply it did -- an operator reading
             # "reverted" would go looking for a commit that is still on HEAD.
-            if ci_run.outcome is ci_gate.CiOutcome.UNKNOWN:
+            if host_fault:
+                aftermath = "the fix commit was kept, unverified"
+                result.ci_unfinished = (
+                    f"{ci_run.summary()} -- failed on the host ({host_fault[:200]}), fix the host, then resume"
+                )
+            elif ci_run.outcome is ci_gate.CiOutcome.UNKNOWN:
                 aftermath = "the fix commit was kept, unverified"
                 result.ci_unfinished = ci_run.summary()
             elif ci_run.discarded_uncommitted:

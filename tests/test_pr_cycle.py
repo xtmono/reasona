@@ -4959,6 +4959,90 @@ def test_a_rerun_that_fails_is_a_verdict_on_the_fix(tmp_path, rust_dev_prompts, 
     assert fix.ci_unfinished is None
 
 
+_HOST_LINE = "error: couldn't create a temp dir: No space left on device (os error 28)"
+
+
+def _fix_through_host_gate(tmp_path, monkeypatch, runs, **kw):
+    """One dev fix whose gate answers `runs` in turn ("host", "code" or
+    "pass"): the fix, how many runs the gate took, and the CI-fix rounds."""
+    left = list(runs)
+    taken: list[str] = []
+    outputs = {"host": f"{_HOST_LINE}\n", "code": "error[E0308]: mismatched types\n"}
+
+    def _run_fast(*a, **k):
+        kind = left.pop(0)
+        taken.append(kind)
+        if kind == "pass":
+            return pr_cycle.ci_gate.CiRun(_CI.PASS, "ok")
+        return pr_cycle.ci_gate.CiRun(_CI.FAIL, outputs[kind], output=outputs[kind])
+
+    monkeypatch.setattr(pr_cycle.ci_gate, "run_fast", _run_fast)
+    monkeypatch.setattr(pr_cycle.ci_gate, "classify_change", lambda *a, **k: "source")
+    monkeypatch.setattr(pr_cycle.ci_fix, "wait_unless_stopped", lambda seconds: False)
+    monkeypatch.setattr(
+        pr_cycle.ci_gate, "discard",
+        lambda workdir, run, **k: (
+            pr_cycle.ci_gate.CiRun(run.outcome, run.tail, discarded="39f5b503aa11bb22cc33dd44ee55ff6677889900")
+            if run.outcome is _CI.FAIL else run
+        ),
+    )
+    titles: list[str] = []
+
+    def _role(**k):
+        titles.append(k.get("title", ""))
+        return RoleRunResult(
+            role="backend", cycle=1, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=Path("/dev/null"),
+        )
+
+    fix = _run_dev_fix(
+        workdir=tmp_path, pr_title="PR 1", findings=[],
+        dev_model=_RESOLVED["dev"], escalated_model=None, rundir=tmp_path / "r", cycle=1,
+        run_role_fn=_role, pre_fix_head="0" * 40, ci_fast_command="make ci-fast", **kw,
+    )
+    return fix, taken, [t for t in titles if "CI failure" in t]
+
+
+def test_a_fix_the_host_keeps_failing_is_kept_unverified(tmp_path, rust_dev_prompts, monkeypatch):
+    """A host failure says nothing about the fix. Discarding it lost the
+    work, and the retry the discard earned met the same host and ended the
+    unit naming a CI failure rather than the host."""
+    fix, taken, rounds = _fix_through_host_gate(
+        tmp_path, monkeypatch, ["host", "host"], budget=FixBudget(), limits={},
+    )
+
+    assert taken == ["host", "host"] and rounds == []
+    assert fix.ci_discarded is None
+    assert _HOST_LINE in fix.ci_unfinished and "fix the host" in fix.ci_unfinished
+    assert "kept, unverified" in fix.error_detail
+
+
+def test_a_fix_the_host_failed_once_is_judged_by_its_rerun(tmp_path, rust_dev_prompts, monkeypatch):
+    fix, taken, rounds = _fix_through_host_gate(
+        tmp_path, monkeypatch, ["host", "pass"], budget=FixBudget(), limits={},
+    )
+
+    assert taken == ["host", "pass"] and rounds == []
+    assert fix.ci_unfinished is None and fix.error_detail is None
+
+
+def test_a_fix_the_host_failed_with_no_budget_is_kept_unverified(tmp_path, rust_dev_prompts, monkeypatch):
+    """`budget=None` runs no round and no rerun; a host failure still
+    leaves the fix in place."""
+    fix, taken, _rounds = _fix_through_host_gate(tmp_path, monkeypatch, ["host"])
+
+    assert taken == ["host"]
+    assert fix.ci_discarded is None
+    assert _HOST_LINE in fix.ci_unfinished
+
+
+def test_a_fix_the_code_failed_with_no_budget_is_still_discarded(tmp_path, rust_dev_prompts, monkeypatch):
+    fix, taken, _rounds = _fix_through_host_gate(tmp_path, monkeypatch, ["code"])
+
+    assert fix.ci_discarded == "39f5b503aa11bb22cc33dd44ee55ff6677889900"
+    assert fix.ci_unfinished is None
+
+
 def test_a_run_that_finished_is_not_run_again(tmp_path, rust_dev_prompts, monkeypatch):
     fix, taken = _fix_through_gate(
         tmp_path, monkeypatch, [_CI.PASS, _CI.PASS], on_unfinished=pr_cycle.ci_gate.OnUnfinished.RERUN,

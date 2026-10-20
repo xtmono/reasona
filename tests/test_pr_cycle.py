@@ -5354,6 +5354,121 @@ def test_a_new_finding_on_an_unmoved_tree_is_dispatched_before_failing(
     assert calls["fix"] == 2
 
 
+def _scan_scripted(script, prompts=None):
+    """A run_role_fn whose review passes and whose bugbot answers `script`
+    in turn, PASS once it runs out; compliance always passes."""
+    calls = {"bugbot": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role != "bugbot":
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                                 raw_output_path=Path("/dev/null"))
+        if prompts is not None:
+            prompts.append(prompt)
+        idx = calls["bugbot"]
+        calls["bugbot"] += 1
+        verdict = parse_text_contract(script[idx] if idx < len(script) else PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=verdict, raw_output_path=Path("/dev/null"))
+
+    return _fn, calls
+
+
+def _declining_fix(account_file, calls=None):
+    def _fix(**kw):
+        if calls is not None:
+            calls["fix"] = calls.get("fix", 0) + 1
+        return RoleRunResult(
+            role="backend", cycle=kw["cycle"],
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=account_file,
+        )
+    return _fix
+
+
+def test_a_scan_finding_declined_with_no_commit_earns_one_scanner_reconfirmation(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """project-e plan 67 PR 1: dev declined a bugbot MUST_FIX with a reason and
+    made no commit, and the scan stage failed on the no-op at once -- the
+    review stage would have asked the reviewer to re-check first."""
+    repo = _repo_at(tmp_path)
+    prompts: list[str] = []
+    _fn, calls = _scan_scripted([MUST_FIX_TEXT, MUST_FIX_TEXT, PASS_TEXT], prompts)
+    account_file = tmp_path / "fix-out.txt"
+    account_file.write_text("- not fixed: src/a.rs:10 -- the plan assigns this to PR 2\n")
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _declining_fix(account_file))
+
+    result = run_pr_cycle(
+        workdir=repo, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    assert calls["bugbot"] == 3, "initial scan, then exactly one reconfirmation"
+    assert "the plan assigns this to PR 2" in prompts[-1]
+    assert "the plan assigns this to PR 2" not in prompts[1]
+
+
+def test_a_scan_reconfirmation_that_holds_fails_like_an_ordinary_no_op(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    repo = _repo_at(tmp_path)
+    _fn, calls = _scan_scripted([MUST_FIX_TEXT] * 6)
+    account_file = tmp_path / "fix-out.txt"
+    account_file.write_text("- not fixed: src/a.rs:10 -- the plan assigns this to PR 2\n")
+    fixes: dict = {}
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _declining_fix(account_file, fixes))
+
+    result = run_pr_cycle(
+        workdir=repo, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert result.verdict == "FAIL" and result.stage == "scan"
+    assert "no-op" in result.reason
+    assert calls["bugbot"] == 3 and fixes["fix"] == 1
+
+
+def test_a_scan_finding_with_no_reason_still_fails_on_the_no_op(tmp_path, rust_dev_prompts, monkeypatch):
+    """No account settles the finding, so no reconfirmation is offered."""
+    repo = _repo_at(tmp_path)
+    _fn, calls = _scan_scripted([MUST_FIX_TEXT] * 6)
+    account_file = tmp_path / "fix-out.txt"
+    account_file.write_text("nothing to account for\n")
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _declining_fix(account_file))
+
+    result = run_pr_cycle(
+        workdir=repo, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert result.verdict == "FAIL" and "no-op" in result.reason
+    assert calls["bugbot"] == 2
+
+
+def test_a_new_scan_finding_on_an_unmoved_tree_is_dispatched_before_failing(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    repo = _repo_at(tmp_path)
+    new_finding = MUST_FIX_TEXT.replace(
+        "\nVERDICT: FAIL\n",
+        "- [MEDIUM] src/b.rs:3 bar\n  || contract: c2\n  || scenario: s2\n  || fix: f2\n\nVERDICT: FAIL\n",
+    )
+    _fn, _ = _scan_scripted([MUST_FIX_TEXT, new_finding, PASS_TEXT])
+    account_file = tmp_path / "fix-out.txt"
+    account_file.write_text("nothing to account for\n")
+    fixes: dict = {}
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _declining_fix(account_file, fixes))
+
+    result = run_pr_cycle(
+        workdir=repo, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    assert fixes["fix"] == 2
+
+
 def test_a_reverted_uncommitted_fix_says_so_on_the_console(tmp_path, rust_dev_prompts, monkeypatch):
     """The console line has to say WHAT was reverted: an uncommitted edit
     that the gate snapshotted is not "the fix commit", and the rescue ref

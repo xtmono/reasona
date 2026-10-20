@@ -4297,6 +4297,13 @@ def run_pr_cycle(
         scan_discard_retry_used = False
         scan_uncommitted: tuple[str, ...] = ()
         scan_uncommitted_retry_used = False
+        # The review loop's dev account, reconfirmation and unseen-finding
+        # bounds, scoped to this stage (project-e plan 67 PR 1: a reasoned
+        # decline failed the scan on the no-op at once).
+        scan_settled_account: list[fix_account.AccountLine] = []
+        scan_settled_retry_used = False
+        scan_unseen_retry_used = False
+        scan_settled_addendum = ""
         # Same per-stage, in-process bound as the review loop's own
         # `review_session_lost_retried`, scoped to `bugbot`/`compliance`.
         # Keyed by `(model.role, r.role)` too, for the same reason the
@@ -4353,9 +4360,10 @@ def run_pr_cycle(
                     review_cycles=review_cycles_used, scan_cycles=cycle - 1, role_results=role_results,
                 )
             bugbot_prompt = (
-                None if docs_only else bugbot_profile_base + memory_block + pr_context_block
+                None if docs_only else bugbot_profile_base + memory_block + pr_context_block + scan_settled_addendum
             )
-            compliance_prompt = compliance_profile_base + memory_block + pr_context_block
+            compliance_prompt = compliance_profile_base + memory_block + pr_context_block + scan_settled_addendum
+            scan_settled_addendum = ""  # consumed for exactly this one cycle
             # Every `bugbot_all` element and compliance dispatch
             # CONCURRENTLY in one batch (`_dispatch_batch()`), each with its
             # own prompt and phase. A docs-only cycle leaves every bugbot out
@@ -4455,6 +4463,11 @@ def run_pr_cycle(
                 (m.role, r.role) for r, m in scanned
                 if r.review_result.role_status is RoleStatus.SESSION_LOST
             }
+            scan_all_settled = not scan_fix_landed and fix_account.all_settled(
+                merged.must_fix, scan_settled_account,
+            )
+            dispatched_keys = {f.key() for f in scan_prior_must_fix}
+            scan_unseen = not scan_fix_landed and any(f.key() not in dispatched_keys for f in merged.must_fix)
             decision = evaluate(
                 merged, budget, "scan", recurrence,
                 scope=files,
@@ -4468,6 +4481,10 @@ def run_pr_cycle(
                 discard_retry_used=scan_discard_retry_used,
                 last_fix_uncommitted=scan_uncommitted,
                 uncommitted_retry_used=scan_uncommitted_retry_used,
+                all_settled_by_account=scan_all_settled,
+                settled_retry_used=scan_settled_retry_used,
+                unseen_findings=scan_unseen,
+                unseen_retry_used=scan_unseen_retry_used,
                 limits=dev_limits,
                 # Intersection, never subset -- see the review loop's
                 # identical `session_retry_used` derivation above for why: a
@@ -4482,6 +4499,21 @@ def run_pr_cycle(
                 scan_discard_retry_used = True
             if scan_uncommitted and not scan_discarded and decision.action == "spawn_fix":
                 scan_uncommitted_retry_used = True
+            if scan_unseen and not scan_discarded and not scan_uncommitted and decision.action == "spawn_fix":
+                scan_unseen_retry_used = True
+            if decision.action == "recheck_settled":
+                scan_settled_retry_used = True
+                scan_settled_addendum = _build_settled_addendum(scan_settled_account)
+                console.report(
+                    stage_name or pr_title,
+                    f"scan cycle {cycle}: dev's account settles every surviving finding "
+                    "(declined with a reason, or claimed fixed) and made no new commit -- "
+                    "reconfirming with the scanners against the current tree once before failing",
+                )
+                _log_decision("scan", cycle, decision)
+                _snapshot(phase="scan", review_cycle=review_cycles_used, route="FULL",
+                          pending_confirm=[], scan_cycle=cycle, scope_suffix=scope_suffix)
+                continue  # re-run the scanners with dev's reasons in view, no dev dispatch
             if decision.action == "session_retry":
                 scan_session_lost_retried |= this_cycle_session_lost
             _log_decision("scan", cycle, decision)
@@ -4559,6 +4591,9 @@ def run_pr_cycle(
             post_fix_head = _head_sha(workdir)
             scan_fix_landed = post_fix_head is None or post_fix_head != pre_fix_head
             scan_uncommitted = fix_result.uncommitted_paths
+            scan_settled_account = fix_account.account_lines(
+                fix_result.raw_output_path, merged.must_fix, merged.advisory,
+            )
             if not scan_fix_landed:
                 _report_unmoved_head(stage_name or pr_title, cycle, fix_result)
             # The fix, then any CI-fix rounds its gate earned -- each its own dispatch.

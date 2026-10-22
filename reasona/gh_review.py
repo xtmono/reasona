@@ -192,7 +192,7 @@ from pathlib import Path
 from reasona import _shell, base_ci, ci_gate, config_file, console, cycles_log, gh_review_watch as watch, ledger, plan_compile
 from reasona.cycle_gate import FixBudget, name_paths
 from reasona.model_config import ResolvedModel
-from reasona.pr_cycle import RoleRunResult, _head_sha, _restore_history, _uncommitted_paths, run_role
+from reasona.pr_cycle import RoleRunResult, _head_sha, _restore_history, _uncommitted_paths, repo_bound, run_role
 
 POLL_INTERVAL_SECONDS = 30
 #: A STALL budget (see `run_gh_review()`'s docstring), so this only needs to
@@ -1368,6 +1368,7 @@ def run_gh_review(
     # function's own poll loop below. Omitted (every pre-existing caller/
     # test), falls back to `workdir` -- unchanged prior behavior.
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
+    run_role_fn = repo_bound(run_role_fn, repo_workdir)
     rundir = Path(rundir)
     # Taken before any fix: what the PR changes now is what its review saw.
     fix_scope = (

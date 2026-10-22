@@ -75,7 +75,7 @@ from reasona import _shell, base_ci, ci_fix, ci_gate, config_file, console, cycl
 from reasona.model_config import ResolvedModel
 from reasona.cycle_gate import FixBudget, name_paths
 from reasona.plan_compile import PRUnit
-from reasona.pr_cycle import ModelUnavailableAbort, _head_sha, _uncommitted_paths
+from reasona.pr_cycle import ModelUnavailableAbort, _head_sha, _uncommitted_paths, repo_bound, run_role
 
 MAX_PR_REPAIR_ATTEMPTS = config_file.RUN_PLAN_DEFAULTS["pr_repair_attempts"]
 
@@ -1879,6 +1879,7 @@ def run_gh_pr(
     """
     workdir = Path(workdir)
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
+    run_role_fn = repo_bound(run_role if run_role_fn is None else run_role_fn, repo_workdir)
     # Resolved ONCE per `run_gh_pr()` call (this function runs once per PR
     # unit, not in a cycle loop) -- both the issue-repair and PR-repair/CI
     # call sites below reuse it, same shape as `pr_cycle.py`'s own

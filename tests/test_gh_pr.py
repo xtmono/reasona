@@ -3624,3 +3624,41 @@ def test_close_pr_reports_gh_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: (1, "", "not authenticated"))
     ok, detail = gh_pr.close_pr(tmp_path, 42, comment="restarted")
     assert not ok and "not authenticated" in detail
+
+
+class _StopAfterSummary(Exception):
+    pass
+
+
+def test_the_pr_summary_dispatch_reads_the_top_level_repo_s_limits(tmp_path, monkeypatch):
+    """A unit's own worktree carries no `.reasona/reasona.yml`, so the
+    summary dispatch reads `run_plan:` from the top-level repo."""
+    from reasona.agent import dispatch as agent_dispatch
+    from tests.conftest import write_result_log
+
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    repo = tmp_path / "repo"
+    (repo / ".reasona").mkdir(parents=True)
+    (repo / ".reasona" / "reasona.yml").write_text("run_plan:\n  review_dispatch_timeout_s: 4000\n")
+    seen = {}
+
+    def fake(*, role, log_path, limits=None, **_):
+        seen[role] = limits
+        write_result_log(log_path, "TITLE: x\n")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    def stop(_summary):
+        raise _StopAfterSummary
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake)
+    monkeypatch.setattr(gh_pr, "find_duplicate_pr", lambda *a, **k: (None, None))
+    monkeypatch.setattr(gh_pr, "_title_from_summary", stop)
+
+    with pytest.raises(_StopAfterSummary):
+        gh_pr.run_gh_pr(
+            workdir=worktree, repo_workdir=repo, stage_name="pr-1", unit=UNIT,
+            plan_name=None, resolved=_RESOLVED, rundir=tmp_path / "r",
+        )
+
+    assert seen["backend"]["review_dispatch_timeout_s"] == 4000

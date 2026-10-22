@@ -16090,3 +16090,29 @@ name the decision.
 Tests: `tests/test_pr_cycle.py` (a declined scan finding earns one scanner reconfirmation; a reconfirmation that
 holds fails on the no-op; a finding with no reason still fails at once; a new finding on an unmoved tree is
 dispatched first).
+
+## 3.351 Every dispatch from a unit worktree reads the top-level repo's `run_plan:` limits
+
+`pr_cycle.run_role()` resolves `run_plan:` from `repo_workdir`, and falls back to `workdir` when it is not given.
+Since §3.58 a unit's own worktree carries no `.reasona/reasona.yml`, so that fallback reads no file and every limit is
+the stock default. Only `run_pr_cycle()` bound `repo_workdir` before dispatching; the final stage, the PR step,
+gh-review and cycle-0 passed the bare function. project-c plan 004 PR 6 set `dev_dispatch_timeout_s: 7200`, and
+its final-audit fix and ship fix were still killed at 3600s, five times.
+
+- `pr_cycle.repo_bound()` returns `run_role` with `repo_workdir` filled in. A test double, or a function already
+  bound, comes back unchanged -- the same identity check `run_pr_cycle()` makes.
+- `final_phase.run_sync_cycle()`, `run_final_audit()`, `run_ship_cycle()`, `run_final_phase()`,
+  `run_final_stage()`, `gh_pr.run_gh_pr()` and `gh_review.run_gh_review()` bind it on entry. The dispatches they
+  hand on (`_run_dev_fix()`, the conflict and CI fixes, the PR summary) inherit it.
+- `orchestrate._process_unit()` binds it for the cycle-0 CI fix only. The unit's `run_pr_cycle()` still receives the
+  bare function and wraps it itself.
+
+What it changes: on those paths `dev_dispatch_timeout_s`, `review_dispatch_timeout_s`, `exhausted_retry_wait_s` and
+`exhausted_retries` now come from the top-level repo's `.reasona/reasona.yml`. A repo that sets none of them sees no
+change. A repo that set them now gets them on the final audit and its fixes, the ship and sync fixes, the PR summary,
+gh-review fixes and the cycle-0 CI fix. The binding adds no session store use: `plan_name`/`stage_name` are still not
+passed there. A run-plan process started before this change keeps its old code until it is restarted.
+
+Tests: `tests/test_pr_cycle.py` (the bound function reads the repo's limits; a test double and a missing repo are left
+alone), `tests/test_final_phase.py` (the final-audit, ship-fix and sync-conflict-fix dispatches read the repo's limits;
+without a repo the audit keeps the defaults), `tests/test_gh_pr.py` (the PR summary dispatch reads the repo's limits).

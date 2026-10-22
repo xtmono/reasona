@@ -6338,3 +6338,39 @@ def test_a_unit_without_shared_sections_gets_no_shared_block():
     )
 
     assert "Shared plan sections" not in block
+
+
+def test_repo_bound_run_role_reads_the_top_level_repo_s_limits(tmp_path, monkeypatch):
+    """The real `run_role` comes back with `repo_workdir` filled in, so a
+    caller dispatching from a unit's own worktree -- which carries no
+    `.reasona/reasona.yml` -- still runs on the repo's `run_plan:` limits."""
+    captured = {}
+
+    def fake_dispatch_run_role(*, log_path, limits=None, **_):
+        captured["limits"] = limits
+        write_result_log(log_path, PASS_TEXT)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+    unit_worktree = tmp_path / "worktree"
+    unit_worktree.mkdir()
+    top_level_repo = tmp_path / "repo"
+    (top_level_repo / ".reasona").mkdir(parents=True)
+    (top_level_repo / ".reasona" / "reasona.yml").write_text("run_plan:\n  dev_dispatch_timeout_s: 9000\n")
+
+    bound = pr_cycle.repo_bound(run_role, top_level_repo)
+    bound(
+        workdir=unit_worktree, role="backend", title="t", prompt="p",
+        model=ResolvedModel("dev", "sonnet", "claude", "high", "default"),
+        rundir=tmp_path / "run", cycle=1,
+    )
+
+    assert captured["limits"]["dev_dispatch_timeout_s"] == 9000
+
+
+def test_repo_bound_leaves_a_test_double_and_a_missing_repo_alone(tmp_path):
+    def double(**_):
+        return None
+
+    assert pr_cycle.repo_bound(double, tmp_path) is double
+    assert pr_cycle.repo_bound(run_role, None) is run_role

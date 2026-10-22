@@ -9838,3 +9838,99 @@ def test_an_unusable_round_judgment_is_recorded_as_such(tmp_path, rust_dev_promp
 
     assert status == "passed", reason
     assert [r["restated_keys"] for r in rows] == [None]
+
+
+# -- the top-level repo's `run_plan:` limits reach the final stage's dispatches --
+#
+# A unit's own worktree carries no `.reasona/reasona.yml` (§3.58), so a
+# dispatch that read its limits there ran on the stock defaults: project-c
+# set `dev_dispatch_timeout_s: 7200` and its final-audit fix still timed out at
+# 3600s.
+
+
+def _split_repo(tmp_path):
+    """A unit worktree with no config beside a top-level repo whose
+    `run_plan:` limits differ from every default."""
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    repo = tmp_path / "repo"
+    (repo / ".reasona").mkdir(parents=True)
+    (repo / ".reasona" / "reasona.yml").write_text(
+        "run_plan:\n  dev_dispatch_timeout_s: 9000\n  review_dispatch_timeout_s: 4000\n"
+    )
+    return worktree, repo
+
+
+def _capture_limits(monkeypatch, text):
+    """Each real dispatch's `limits`, keyed by role, answering `text`."""
+    from reasona.agent import dispatch as agent_dispatch
+    from tests.conftest import write_result_log
+
+    seen = {}
+
+    def fake(*, role, log_path, limits=None, **_):
+        seen[role] = limits
+        write_result_log(log_path, text)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake)
+    return seen
+
+
+def test_the_final_audit_dispatch_reads_the_top_level_repo_s_limits(tmp_path, monkeypatch):
+    worktree, repo = _split_repo(tmp_path)
+    seen = _capture_limits(monkeypatch, PASS_TEXT)
+
+    final_phase.run_final_audit(
+        workdir=worktree, repo_workdir=repo, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(),
+    )
+
+    assert seen["compliance"]["review_dispatch_timeout_s"] == 4000
+
+
+def test_the_final_audit_dispatch_without_a_top_level_repo_keeps_the_defaults(tmp_path, monkeypatch):
+    worktree, _ = _split_repo(tmp_path)
+    seen = _capture_limits(monkeypatch, PASS_TEXT)
+
+    final_phase.run_final_audit(
+        workdir=worktree, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(),
+    )
+
+    assert seen["compliance"]["review_dispatch_timeout_s"] == 1800
+
+
+def test_a_ship_fix_dispatch_reads_the_top_level_repo_s_limits(tmp_path, monkeypatch):
+    worktree, repo = _split_repo(tmp_path)
+    seen = _capture_limits(monkeypatch, "done\n")
+    calls = {"n": 0}
+
+    def ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None, plan_name=None):
+        calls["n"] += 1
+        return _ship_fn(passed=calls["n"] > 1, reason="AC-1 failed")(
+            workdir, stage_name, cycle_verdict=cycle_verdict
+        )
+
+    final_phase.run_ship_cycle(
+        workdir=worktree, repo_workdir=repo, stage_name="pr-1", pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        cycle_verdict="PASS", ship_gate_fn=ship_gate,
+    )
+
+    assert seen["backend"]["dev_dispatch_timeout_s"] == 9000
+
+
+def test_a_sync_conflict_fix_dispatch_reads_the_top_level_repo_s_limits(tmp_path, monkeypatch):
+    work = _repo_with_conflicting_origin(tmp_path)
+    _, repo = _split_repo(tmp_path)
+    seen = _capture_limits(monkeypatch, "done\n")
+
+    final_phase.run_sync_cycle(
+        workdir=work, repo_workdir=repo, pr_title="t", resolved=_RESOLVED,
+        rundir=tmp_path / "r", budget=FixBudget(),
+    )
+
+    assert seen["backend"]["dev_dispatch_timeout_s"] == 9000

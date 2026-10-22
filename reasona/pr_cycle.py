@@ -43,6 +43,7 @@ import hashlib
 import json
 import re
 import subprocess
+from functools import partial
 from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -1168,9 +1169,8 @@ def run_role(
     )
 
     # `log_workdir`, not `workdir` -- `workdir` here is this unit's own
-    # worktree, and `.reasona/reasona.yml` inside it is only a synced
-    # COPY of the top-level repo's (`worktree._sync_reasona_config()`),
-    # same split every other live `dev-limits` read in this project makes.
+    # worktree, which carries no `.reasona/reasona.yml` (§3.58); a caller
+    # handed the bare function binds `repo_workdir` with `repo_bound()`.
     log_workdir = repo_workdir if repo_workdir is not None else workdir
     dev_limits = config_file.resolve_limits(
         config_file.RUN_PLAN, project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
@@ -1378,6 +1378,21 @@ def run_role(
         returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
         started_at=dispatch.started_at, timed_out=dispatch.timed_out,
     )
+
+
+def repo_bound(run_role_fn, repo_workdir: str | Path | None):
+    """`run_role` with `repo_workdir` filled in, for a caller that dispatches
+    from a unit's own worktree but receives the bare function.
+
+    That worktree carries no `.reasona/reasona.yml` (§3.58), so `run_role()`
+    left to default `repo_workdir` to it reads no `run_plan:` limits at all:
+    a repo's `dev_dispatch_timeout_s: 7200` became the stock 3600s. Any other
+    callable -- a test double, or one already bound -- comes back unchanged,
+    the same identity check `run_pr_cycle()` makes before wrapping its own.
+    """
+    if run_role_fn is not run_role or repo_workdir is None:
+        return run_role_fn
+    return partial(run_role, repo_workdir=Path(repo_workdir))
 
 
 def restated_keys(

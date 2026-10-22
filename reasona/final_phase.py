@@ -120,6 +120,7 @@ from reasona.pr_cycle import (
     _carry_fingerprint,
     _manifest_fingerprint,
     _uncommitted_notice,
+    repo_bound,
     restated_keys,
     run_role,
 )
@@ -419,6 +420,7 @@ def run_sync_cycle(
     `docs/ARCHITECTURE.md` §3.14.4).
     """
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
+    run_role_fn = repo_bound(run_role_fn, repo_workdir)
     naming_phase, naming_scope = (
         ("final", f"r{round_num}") if round_num is not None else (phase, None)
     )
@@ -2624,6 +2626,7 @@ def run_final_audit(
     """
     convergence = convergence if convergence is not None else ConvergenceTracker()
     log_workdir = repo_workdir if repo_workdir is not None else workdir
+    run_role_fn = repo_bound(run_role_fn, repo_workdir)
     prompt = resolve_prompt("final_audit", profile=profile, workdir=log_workdir)
     if prompt is None:
         # B-7: this used to silently PASS a missing prompt ("the profile's
@@ -3395,6 +3398,7 @@ def run_ship_cycle(
     outside, to no activity at all.
     """
     log_workdir = repo_workdir if repo_workdir is not None else workdir
+    run_role_fn = repo_bound(run_role_fn, repo_workdir)
     dispatches: list[RoleRunResult] = []
     changed = False
     cycle = 0
@@ -3633,6 +3637,7 @@ def run_final_phase(
     other interruption.
     """
     log_workdir = repo_workdir if repo_workdir is not None else workdir
+    run_role_fn = repo_bound(run_role_fn, repo_workdir)
     dispatches: list[RoleRunResult] = []
     # Every MUST_FIX key any round's `final_audit` has EVER reported, kept
     # across round boundaries deliberately -- what actually distinguishes a
@@ -4072,6 +4077,7 @@ def run_final_stage(
     """
     workdir = Path(workdir)
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
+    run_role_fn = repo_bound(run_role_fn, repo_workdir)
     rundir = Path(rundir)
     live_manifest = _live_manifest(workdir, log_workdir, plan_path, unit, stage_name, base)
     entry_fingerprint = _entry_fingerprint(workdir, log_workdir, plan_path, unit, stage_name, base, plan_name)

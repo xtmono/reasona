@@ -76,6 +76,7 @@ from reasona.pr_cycle import (
     _current_unit_manifest,
     _head_sha,
     _manifest_changed,
+    repo_bound,
     run_pr_cycle,
     run_role,
     warm_unit_sessions,
@@ -1634,7 +1635,9 @@ def _process_unit(
         def _cycle0_fix(round_num: int, prompt: str, fail_log: str | None) -> None:
             nonlocal cycle0_pre_fix
             cycle0_pre_fix = _head_sha(unit_workdir)
-            fix_result = run_role_fn(
+            # Bound here, not for the whole unit: `run_pr_cycle()` needs the
+            # bare `run_role` to recognise it and wrap its own.
+            fix_result = repo_bound(run_role_fn, workdir)(
                 workdir=unit_workdir, role="backend", label="backend",
                 title=f"PR {up.index}: {up.title} -- fix cycle-0 CI failure c{round_num}",
                 # `ci` alone: the suffix vocabulary is pinned by

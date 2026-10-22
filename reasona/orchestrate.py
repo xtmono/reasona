@@ -1156,10 +1156,8 @@ def dispatch_unit_cycle0(
     try:
         # `profile_cfg_workdir=workdir`: profile validation reads
         # `dev-profile`/`dev-profile-map` from the TOP-LEVEL repo, not this
-        # unit's own worktree -- `.reasona/reasona.yml` there is a synced
-        # COPY (`worktree._sync_reasona_config()`), not the source of
-        # truth, and reading the copy makes correctness depend on the sync
-        # having already run. No acceptance file: `_process_unit()` writes
+        # unit's own worktree, which carries no `.reasona/reasona.yml`
+        # (§3.58). No acceptance file: `_process_unit()` writes
         # it on every run, since a resumed unit never reaches cycle-0 again.
         units = compile_plan_units(
             plan_text, workdir=worktree_path, only_index=only_index, profile_cfg_workdir=workdir,

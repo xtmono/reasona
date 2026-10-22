@@ -530,12 +530,10 @@ def compile_plan_units(
 
     `profile_cfg_workdir`, when given, is used ONLY for `validate_profiles`'s
     `dev-profile`/`dev-profile-map` lookup, instead of `workdir` -- a unit's
-    own worktree is a synced COPY of the top-level repo's `.reasona/
-    reasona.yml` (`reasona.worktree._sync_reasona_config()`), not the
-    source of truth for it; a caller resolving one unit's profile from
-    inside that worktree (`orchestrate.dispatch_unit_cycle0()`) passes the
-    real top-level repo here instead, so this never depends on the sync
-    having already happened. Defaults to `workdir` for every other caller,
+    own worktree carries no `.reasona/reasona.yml` (§3.58); a caller
+    resolving one unit's profile from inside that worktree
+    (`orchestrate.dispatch_unit_cycle0()`) passes the real top-level repo
+    here instead. Defaults to `workdir` for every other caller,
     which already IS the top-level repo.
     """
     workdir = Path(workdir) if workdir is not None else Path.cwd()

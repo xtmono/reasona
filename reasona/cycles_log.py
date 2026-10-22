@@ -72,10 +72,8 @@ def cycles_path(workdir: str | Path) -> Path:
     """`<workdir>/.reasona/log/cycles.jsonl` -- `workdir` here MUST be the
     TOP-LEVEL target repo, never a per-PR-unit worktree (see the
     `log_workdir` parameter on every `record_*()` function below for why).
-    `.reasona/log/` is the boundary nothing ever copies into a worktree
-    (`worktree._sync_reasona_config()`'s own allowlist never names it) --
-    naming this file's parent directory `log/` makes that boundary the
-    same word in both places, not just a fact you have to already know.
+    Nothing under `.reasona/` is copied into a worktree (§3.58), so a
+    unit worktree's own `.reasona/log/` would be a second, unread log.
     """
     return Path(workdir) / ".reasona" / "log" / "cycles.jsonl"
 

@@ -397,9 +397,8 @@ def run_sync_cycle(
     `repo_workdir`, when given, is the top-level target repo -- used only
     for the post-fix `ci: fast:` command lookup below, same reasoning as
     `run_pr_cycle()`'s own `workdir` vs `repo_workdir` split: `workdir`
-    here is this unit's own worktree, and `.reasona/reasona.yml` inside
-    it is only a synced COPY of the top-level repo's, not the source of
-    truth. Defaults to `workdir` when not given.
+    here is this unit's own worktree, which carries no
+    `.reasona/reasona.yml` (§3.58). Defaults to `workdir` when not given.
 
     Returns `(status, reason, dispatches, changed, substantive)`. `status`
     is `"ok"` (in sync, whether or not a conflict needed resolving),

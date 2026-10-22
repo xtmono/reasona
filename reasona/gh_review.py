@@ -1361,11 +1361,9 @@ def run_gh_review(
     # `workdir`-is-this-unit's-own-worktree / `repo_workdir`-is-the-
     # source-of-truth split `pr_cycle.run_pr_cycle()`/`final_phase.
     # run_sync_cycle()` already make for `dev-limits:` resolution.
-    # `.reasona/reasona.yml` inside `workdir` is only a synced COPY
-    # (`worktree._sync_reasona_config()`, made once at worktree creation),
-    # not the source of truth -- reading it instead of `repo_workdir`
-    # would mean a `reasona.yml` edit made mid-run never reaches this
-    # function's own poll loop below. Omitted (every pre-existing caller/
+    # `workdir` carries no `.reasona/reasona.yml` (§3.58) -- reading it
+    # instead of `repo_workdir` would run this function's own poll loop
+    # below on the stock defaults. Omitted (every pre-existing caller/
     # test), falls back to `workdir` -- unchanged prior behavior.
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
     run_role_fn = repo_bound(run_role_fn, repo_workdir)

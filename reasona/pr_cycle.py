@@ -3127,12 +3127,10 @@ def run_pr_cycle(
     history, across every PR unit that ever ran, not reset per unit, and
     `orchestrate.py` deletes a unit's worktree outright on a successful
     merge -- `worktree.remove_unit_worktree()`) AND for `resolve_prompt()`/
-    `config_file.load_project()`: `.reasona/reasona.yml`/`.reasona/
-    prompts/` inside a unit's own worktree are only a synced COPY
-    (`worktree._sync_reasona_config()`) of the top-level repo's own, not
-    the source of truth, so reading the copy made correctness depend on
-    the sync having already run rather than always reading the real
-    config. Defaulting `repo_workdir` to `workdir` when not given keeps
+    `config_file.load_project()`: a unit's own worktree carries no
+    `.reasona/reasona.yml`/`.reasona/prompts/` (§3.58), so reading it
+    there would run on the defaults. Defaulting `repo_workdir` to
+    `workdir` when not given keeps
     every caller that does not care about this distinction working
     exactly as before; production callers (`orchestrate.py`) must pass the
     real top-level repo or the exact loss this parameter exists to
@@ -3281,9 +3279,8 @@ def run_pr_cycle(
     # re-resolving it per dispatch would only be waste, not a correctness
     # concern either way. Read from `log_workdir` (the top-level repo), not
     # `workdir` (this unit's own worktree) -- `ci: fast:` is a repo-wide
-    # operator setting, and `.reasona/reasona.yml` inside the worktree is
-    # only a synced COPY of it (`worktree._sync_reasona_config()`), not the
-    # source of truth. `ci.doc` substitutes for `ci.fast` on a markdown-only
+    # operator setting, and the worktree carries no `.reasona/reasona.yml`
+    # (§3.58). `ci.doc` substitutes for `ci.fast` on a markdown-only
     # unit, never falling back to `ci_fast_command` when `ci.doc` itself is
     # unconfigured -- see `ci_gate.classify_change()`'s own docstring. WHICH
     # of the two commands actually runs is decided per fix dispatch, not

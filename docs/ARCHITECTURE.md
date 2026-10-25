@@ -16139,3 +16139,28 @@ progress for <N>s` prefix; nothing in reasona reads the parenthesised part.
 Tests: `tests/test_gh_review.py` (a failing streak is reported once and its recovery counted; a timeout while every
 fetch fails names the error; a timeout on a readable pending head keeps `(pending state)` and reports no fetch
 failure).
+
+## 3.353 A session entry records its cwd relative to the repo
+
+A `claude`/`muse` session entry's `created_in` held the creating dispatch's absolute cwd, and the probe looked for the
+conversation under that path. project-e was renamed to project-a on 2026-10-25, its directory with it. Every stored entry
+still named `/Users/.../target-repo/...`, so after a move the probe asked about the old location while a
+resume runs from the new one. For a make-plan reviewer entry the old directory still holds the conversation, so the
+probe would answer PRESENT and every resume from the new path would fail. No run hit it: every plan written before the
+rename had finished.
+
+- `agent.dispatch.confirm_session()` stores `created_in` relative to `workdir`, the repo the store lives in, when the cwd
+  sits inside it: `.worktrees/<plan>/<stage>` for a dev unit, `.reasona/log/plan/<plan>/review-worktrees/review-N`
+  for a make-plan reviewer. A cwd outside the repo stays absolute.
+- `agent.dispatch.probe_and_drop_session()` reads it back against the repo's current path before asking the provider,
+  so the probe looks where a resume from the current cwd will look. The provider's own probe is unchanged.
+
+What it changes: only how new entries spell `created_in`, and where the probe looks after the repo has moved. In a repo
+that has not moved, the probe gets the same absolute path as before. An entry already on disk keeps its absolute value
+and is probed exactly as before: joining an absolute path onto the repo path returns it unchanged. After a move the
+conversation itself still has to be found under the new path; a `claude` conversation directory that was not moved
+with the repo reads as before (no directory: NOT_KNOWN).
+
+Tests: `tests/agent/test_dispatch.py` (a cwd inside the repo is stored relative and one outside stays absolute; after the
+repo is renamed the probe finds a conversation under the new path, and drops an entry whose conversation is missing
+there), `tests/plan/test_orchestrate.py` (the reviewer's stored cwd, read back against the repo, is its own worktree).

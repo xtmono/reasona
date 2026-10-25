@@ -80,7 +80,8 @@ unit's session table.
 enough provenance to make sense of the file by hand: the tool, the
 resolved model, when it was warmed, and, for a locally minted id
 (`confirm_session()`'s own entries), the directory the creating dispatch
-ran in (`created_in`). A warmup-route entry never carries `created_in`,
+ran in (`created_in`), relative to the repo when it sits inside it
+(`agent.dispatch._stored_cwd()`). A warmup-route entry never carries `created_in`,
 because the save site cannot recover the creating cwd: the warmup runs in
 the unit worktree (dev half, `pr_cycle.resolve_unit_session()`'s
 `_warm_in_unit_worktree` closure discards the `workdir` it is handed and

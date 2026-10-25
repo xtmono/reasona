@@ -1813,6 +1813,61 @@ def test_probe_and_drop_session_absent_drops_the_entry_and_reports_once_naming_t
     assert str(entry_path) in message
 
 
+def _confirm(repo: Path, created_in: Path) -> None:
+    dispatch.confirm_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=repo,
+        plan_name="plan", stage_name="pr-1", session_id="sess-1", created_in=created_in,
+    )
+
+
+def _probe(repo: Path) -> SessionExistence:
+    return dispatch.probe_and_drop_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=repo,
+        plan_name="plan", stage_name="pr-1",
+    )
+
+
+def test_confirm_session_records_a_cwd_inside_the_repo_relative_to_it(tmp_path):
+    repo = tmp_path / "repo"
+    _confirm(repo, repo / ".worktrees" / "plan" / "pr-1")
+
+    entry = session_store.load_session(repo, "plan", "pr-1", "main", "reviewer", 1)
+    assert entry["created_in"] == str(Path(".worktrees") / "plan" / "pr-1")
+
+
+def test_confirm_session_keeps_a_cwd_outside_the_repo_absolute(tmp_path):
+    repo = tmp_path / "repo"
+    _confirm(repo, tmp_path / "elsewhere")
+
+    entry = session_store.load_session(repo, "plan", "pr-1", "main", "reviewer", 1)
+    assert entry["created_in"] == str(tmp_path / "elsewhere")
+
+
+def test_a_moved_repo_probes_its_conversation_under_the_new_path(tmp_path, monkeypatch):
+    """The repo is renamed after the session was confirmed, and `claude`'s
+    conversation directory is moved with it. The entry must lead the probe
+    to the new path, where a resume from the new cwd will look."""
+    old_repo = tmp_path / "old-name"
+    _confirm(old_repo, old_repo / ".worktrees" / "plan" / "pr-1")
+    new_repo = tmp_path / "new-name"
+    old_repo.rename(new_repo)
+    project_dir = _claude_project_dir(tmp_path, monkeypatch, str(new_repo / ".worktrees" / "plan" / "pr-1"))
+    (project_dir / "sess-1.jsonl").write_text("{}\n")
+
+    assert _probe(new_repo) is SessionExistence.PRESENT
+
+
+def test_a_moved_repo_drops_a_conversation_missing_under_the_new_path(tmp_path, monkeypatch):
+    old_repo = tmp_path / "old-name"
+    _confirm(old_repo, old_repo / ".worktrees" / "plan" / "pr-1")
+    new_repo = tmp_path / "new-name"
+    old_repo.rename(new_repo)
+    _claude_project_dir(tmp_path, monkeypatch, str(new_repo / ".worktrees" / "plan" / "pr-1"))  # no sess-1.jsonl
+
+    assert _probe(new_repo) is SessionExistence.ABSENT
+    assert session_store.load_session(new_repo, "plan", "pr-1", "main", "reviewer", 1) is None
+
+
 def test_probe_and_drop_session_not_known_resumes_and_reports_once_with_the_reason(tmp_path, monkeypatch):
     """An entry with no `created_in` is the shape `[key: probe-unknown-default]`
     itself names -- the `claude` probe cannot derive a project key from
@@ -2115,7 +2170,7 @@ def test_resolve_session_pre_plan_drop_is_judged_only_once(tmp_path):
     )
 
     entry = session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
-    assert entry["created_in"] == str(tmp_path / "unit-worktree")
+    assert entry["created_in"] == "unit-worktree"  # relative to the repo it sits in
     assert dispatch._pre_plan_entry(claude_provider.ClaudeProvider(), entry) is False
 
 
@@ -2365,7 +2420,7 @@ def test_confirm_session_writes_the_entry_with_created_in(tmp_path):
     stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
     assert stored["session_id"] == "sess-1"
     assert stored["tool"] == "claude"
-    assert stored["created_in"] == str(tmp_path / "unit-worktree")
+    assert stored["created_in"] == "unit-worktree"  # relative to the repo it sits in
 
 
 def test_confirm_session_for_the_same_session_id_is_a_no_op(tmp_path):

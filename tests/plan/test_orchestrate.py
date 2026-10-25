@@ -1904,8 +1904,10 @@ def test_dispatch_role_confirms_a_locally_minted_session_after_a_successful_disp
     )
     assert dispatched_in == [reviewer_worktree]
     assert stored is not None
-    assert stored["created_in"] == str(reviewer_worktree)
-    assert stored["created_in"] != str(paths.workdir)
+    # Stored relative to the repo; read back against it, it names the
+    # reviewer's own worktree, never the repo root.
+    assert paths.workdir / stored["created_in"] == reviewer_worktree
+    assert paths.workdir / stored["created_in"] != paths.workdir
     assert not (reviewer_worktree / ".reasona").exists()  # anchored under the run root, not the worktree
 
 
@@ -1972,8 +1974,10 @@ SCOPE: n/a
     )
     assert stored is not None
     assert stored["session_id"] == calls[0]["session_id"]  # attempt 2 resumed attempt 1's id
-    assert stored["created_in"] == str(reviewer_worktree)
-    assert stored["created_in"] != str(paths.workdir)
+    # Stored relative to the repo; read back against it, it names the
+    # reviewer's own worktree, never the repo root.
+    assert paths.workdir / stored["created_in"] == reviewer_worktree
+    assert paths.workdir / stored["created_in"] != paths.workdir
 
 
 def test_dispatch_role_confirms_a_muse_dispatch_with_no_id_echo_in_the_log(tmp_path, monkeypatch):

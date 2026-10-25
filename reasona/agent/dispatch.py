@@ -551,6 +551,28 @@ def _report_session_discarded(role: str, message: str) -> None:
     console.report(role, f"{message} -- discarded; the next dispatch creates a new one")
 
 
+def _stored_cwd(workdir: Path, cwd: str | Path) -> str:
+    """`cwd` as a session entry stores it: relative to `workdir`, the repo
+    the store lives in, when it sits inside it, so a renamed or moved repo
+    still names the right directory (`.worktrees/<plan>/<stage>`, not
+    `/Users/me/repository/<old-name>/.worktrees/<plan>/<stage>`). A cwd
+    outside the repo stays absolute."""
+    try:
+        return str(Path(cwd).relative_to(workdir))
+    except ValueError:
+        return str(cwd)
+
+
+def _dispatch_cwd(workdir: Path, stored):
+    """The absolute cwd a stored `created_in` names now -- `_stored_cwd()`
+    read back against the repo's current path. An absolute value comes back
+    as it is, and anything that is not a non-empty string is handed on
+    unchanged for the provider's own probe to judge."""
+    if not stored or not isinstance(stored, str):
+        return stored
+    return str(Path(workdir) / stored)
+
+
 def probe_and_drop_session(
     *,
     model: ResolvedModel,
@@ -622,7 +644,7 @@ def probe_and_drop_session(
         return SessionExistence.NOT_KNOWN
 
     provider = registry.get(model.adapter)
-    created_in = entry.get("created_in")
+    created_in = _dispatch_cwd(workdir, entry.get("created_in"))
     answer = provider.session_exists(entry["session_id"], created_in=created_in)
     entry_path = session_store.session_entry_path(workdir, plan_name, stage_name, phase, role, index, half=half)
 
@@ -903,7 +925,8 @@ def confirm_session(
 
     `created_in`, when given, is the cwd the CREATING dispatch ran in --
     the dev half's own unit worktree, or the plan half's reviewer worktree
-    for that call -- coerced to `str` for `session_store`'s own JSON entry.
+    for that call -- stored relative to `workdir` when it sits inside it
+    (`_stored_cwd()`).
     Omitted (the warmup route never calls this at all, so there is no
     caller that omits it on purpose here), no `created_in` reaches the
     entry.
@@ -916,7 +939,7 @@ def confirm_session(
     session_store.confirm_session(
         workdir, plan_name, stage_name, phase, role, index, session_id,
         tool=model.adapter, model=_spec(model), warmed_at=(now_fn or _default_now)(),
-        created_in=str(created_in) if created_in is not None else None, half=half,
+        created_in=_stored_cwd(workdir, created_in) if created_in is not None else None, half=half,
     )
 
 

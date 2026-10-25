@@ -1283,6 +1283,78 @@ def test_run_gh_review_a_transient_fetch_error_is_retried_not_terminal(tmp_path,
     assert calls["n"] == 2
 
 
+def _ticking_clock(monkeypatch, step: float) -> None:
+    clock = {"t": 1000.0}
+
+    def _tick():
+        clock["t"] += step
+        return clock["t"]
+
+    monkeypatch.setattr(gh_review.time, "monotonic", _tick)
+
+
+def test_a_failing_snapshot_fetch_is_reported_once_and_its_recovery_counted(tmp_path, monkeypatch):
+    """A fetch failure used to be retried without a line in the log, so
+    forty minutes of failed polls read exactly like forty minutes of
+    GitHub answering `pending`."""
+    from reasona import console
+
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+    calls = {"n": 0}
+
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
+        calls["n"] += 1
+        if calls["n"] <= 3:
+            raise watch.FetchError("gh api graphql failed: rc=1")
+        return _snap()
+
+    monkeypatch.setattr(watch, "take_snapshot", _fake_snapshot)
+    monkeypatch.setattr(gh_review._shell, "run", lambda cmd, workdir, **kw: (0, "abc1234", ""))
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        poll_interval_seconds=0, run_role_fn=_fn,
+    )
+    assert result.passed
+    failing = [m for m in reports if "snapshot fetch failing" in m]
+    assert failing == ["gh-review: snapshot fetch failing -- gh api graphql failed: rc=1"]
+    assert "gh-review: snapshot fetch recovered after 3 failed poll(s)" in reports
+
+
+def test_a_timeout_while_every_fetch_fails_names_the_fetch_error(tmp_path, monkeypatch):
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
+        raise watch.FetchError("graphql errors: Something went wrong")
+
+    monkeypatch.setattr(watch, "take_snapshot", _fake_snapshot)
+    _ticking_clock(monkeypatch, 30.0)
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        max_wait_seconds=100, poll_interval_seconds=0, run_role_fn=_fn,
+    )
+    assert not result.passed
+    assert result.reason.startswith("timeout: no progress for 100s (snapshot fetch failing for the last ")
+    assert result.reason.endswith("poll(s): graphql errors: Something went wrong)")
+    assert "pending state" not in result.reason
+
+
+def test_a_timeout_on_a_readable_pending_head_keeps_its_reason_and_reports_no_fetch_failure(tmp_path, monkeypatch):
+    from reasona import console
+
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: _snap(ci="pending"))
+    _ticking_clock(monkeypatch, 30.0)
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        max_wait_seconds=100, poll_interval_seconds=0, run_role_fn=_fn,
+    )
+    assert result.reason == "timeout: no progress for 100s (pending state)"
+    assert not any("snapshot fetch" in m for m in reports)
+
+
 def test_run_gh_review_timeout_reports_blocked(tmp_path, monkeypatch):
     def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
         return _snap(ci="pending")

@@ -1448,6 +1448,11 @@ def run_gh_review(
     last_progress = start
     last_signature = None
     watcher_calls = 0
+    # Consecutive polls whose snapshot could not be fetched, and the last
+    # error -- reported, so a watch that cannot read the PR is not taken
+    # for one whose head GitHub reports pending.
+    fetch_failures = 0
+    last_fetch_error = ""
     # One tally for the whole watch, not per cycle: the cap on re-dispatching
     # a crashed CI job only means anything if it survives the loop.
     gh_rerun_counts: dict[str, int] = {}
@@ -1620,8 +1625,14 @@ def run_gh_review(
                     watcher_calls=watcher_calls, elapsed_sec=elapsed, dispatches=dispatches,
                     deferred_notes=deferred_notes,
                 )
+            state = "pending state"
+            if fetch_failures:
+                state = (
+                    f"snapshot fetch failing for the last {fetch_failures} "
+                    f"poll(s): {last_fetch_error}"
+                )
             return GhReviewResult(
-                passed=False, reason=f"timeout: no progress for {wait_budget}s (pending state)",
+                passed=False, reason=f"timeout: no progress for {wait_budget}s ({state})",
                 fix_commits=fix_commits, watcher_calls=watcher_calls, elapsed_sec=elapsed,
                 dispatches=dispatches, deferred_notes=deferred_notes,
             )
@@ -1639,8 +1650,20 @@ def run_gh_review(
                     watcher_calls=watcher_calls, elapsed_sec=time.monotonic() - start, dispatches=dispatches,
                     deferred_notes=deferred_notes,
                 )
+            # One line per failing streak, not one per poll.
+            if not fetch_failures:
+                console.report(pr_title, f"gh-review: snapshot fetch failing -- {msg}")
+            fetch_failures += 1
+            last_fetch_error = msg
             time.sleep(poll_interval_seconds)
             continue
+
+        if fetch_failures:
+            console.report(
+                pr_title,
+                f"gh-review: snapshot fetch recovered after {fetch_failures} failed poll(s)",
+            )
+            fetch_failures = 0
 
         snap = apply_skips(snap, skipped_checks)
         snap = watch.apply_required(snap, required_checks)

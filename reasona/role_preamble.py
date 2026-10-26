@@ -85,6 +85,10 @@ _DEV_EXTRA = """\
             | AI trailer, no trailing period
     body    | `- ` bullets only; one change per bullet; each ending in a noun,
             | never a declarative verb; each under 100 display columns
+    never   | in subject or body: a plan's name or path, a plan-internal unit
+            | number (`PR 7`, `PR-7`), or a local path (`/Users/...`, `~/...`)
+            | -- write "the plan's manifest", not "PR 1 manifest". A GitHub
+            | number (`#2540`) is not a unit number.
 - CI GATE. Never run a project-wide build/test yourself before committing, even
   when your assignment's `[CI gate]:` line says none is configured -- that
   build is exactly as slow and exactly as likely to stall your one-shot turn

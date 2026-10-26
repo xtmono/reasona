@@ -9,6 +9,16 @@ def test_dev_role_gets_the_commit_contract_and_not_the_read_only_one():
     assert "READ-ONLY" not in p and "ONE FILE." not in p
 
 
+def test_dev_commit_shape_keeps_plan_identifiers_and_local_paths_out():
+    """A target repository may forbid a plan-internal unit number in any
+    commit (its compliance check blocked a unit on `PR 1 manifest`), and
+    dev never rewrites a commit to remove one later."""
+    p = role_preamble.preamble("dev")
+    shape = p[p.index("COMMIT SHAPE"):p.index("CI GATE")]
+    for term in ("plan's name or path", "`PR 7`", "local path"):
+        assert term in shape, f"COMMIT SHAPE is missing {term}"
+
+
 def test_review_role_gets_read_only_and_not_the_commit_contract():
     p = role_preamble.preamble("review")
     assert "READ-ONLY" in p and "REPORT, DO NOT ADJUDICATE" in p

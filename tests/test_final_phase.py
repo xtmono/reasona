@@ -4906,6 +4906,85 @@ def _repo_with_conflicting_origin(tmp_path):
     return work
 
 
+UNIT_BRANCH = "reasona/demo-plan/pr-3"
+
+
+def _unit_branch_behind_origin(tmp_path, *, edited: str):
+    """A work repo on a unit branch named the way `worktree.py` names one,
+    with `origin/main` moved on `a.txt` after the branch diverged. The unit
+    commits to `edited`: `"a.txt"` conflicts with origin, `"b.txt"` does not."""
+    seed, origin, work, other = (tmp_path / n for n in ("seed", "origin.git", "work", "other"))
+    seed.mkdir()
+    _git(["init", "-q", "-b", "main"], seed)
+    (seed / "a.txt").write_text("base\n")
+    _git(["add", "-A"], seed)
+    _git(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], seed)
+    _git(["clone", "-q", "--bare", str(seed), str(origin)], tmp_path)
+
+    _git(["clone", "-q", str(origin), str(work)], tmp_path)
+    _git(["-C", str(work), "config", "user.email", "t@t"], tmp_path)
+    _git(["-C", str(work), "config", "user.name", "t"], tmp_path)
+    _git(["-C", str(work), "checkout", "-q", "-b", UNIT_BRANCH], tmp_path)
+    (work / edited).write_text("from unit\n")
+    _git(["-C", str(work), "add", "-A"], tmp_path)
+    _git(["-C", str(work), "commit", "-qm", "unit change"], tmp_path)
+
+    _git(["clone", "-q", str(origin), str(other)], tmp_path)
+    _git(["-C", str(other), "config", "user.email", "t@t"], tmp_path)
+    _git(["-C", str(other), "config", "user.name", "t"], tmp_path)
+    (other / "a.txt").write_text("from origin\n")
+    _git(["-C", str(other), "commit", "-qam", "origin change"], tmp_path)
+    _git(["-C", str(other), "push", "-q", "origin", "main"], tmp_path)
+    return work
+
+
+def _head_message(cwd) -> str:
+    return subprocess.run(
+        ["git", "log", "-1", "--format=%B"], cwd=cwd, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def test_sync_main_titles_the_merge_after_base_not_the_branch(tmp_path):
+    """git's default merge title names the current branch, and a unit
+    branch's name carries the plan's name and unit number -- what a target
+    repository's commit-message rules can forbid."""
+    work = _unit_branch_behind_origin(tmp_path, edited="b.txt")
+
+    ok, reason = sync_main(work, base="origin/main")
+
+    assert ok is True, reason
+    assert _head_message(work) == "Merge origin/main"
+    assert _rev_parse(work, "HEAD^2") == _rev_parse(work, "origin/main")
+
+
+def test_sync_main_conflict_concluded_with_no_edit_keeps_the_base_title(tmp_path):
+    """dev concludes a conflicted merge with `git commit --no-edit`, which
+    takes the title `sync_main()` left in `MERGE_MSG`."""
+    work = _unit_branch_behind_origin(tmp_path, edited="a.txt")
+
+    ok, reason = sync_main(work, base="origin/main")
+    assert ok is False and "merge conflict" in reason
+
+    (work / "a.txt").write_text("resolved\n")
+    _git(["add", "a.txt"], work)
+    _git(["commit", "-q", "--no-edit"], work)
+
+    assert _head_message(work).splitlines()[0] == "Merge origin/main"
+    assert UNIT_BRANCH not in _head_message(work)
+
+
+def test_sync_main_makes_no_merge_commit_when_already_up_to_date(tmp_path):
+    work = _unit_branch_behind_origin(tmp_path, edited="b.txt")
+    _git(["fetch", "-q", "origin"], work)
+    _git(["merge", "-q", "-m", "earlier sync", "origin/main"], work)
+    head = _rev_parse(work, "HEAD")
+
+    ok, reason = sync_main(work, base="origin/main")
+
+    assert ok is True, reason
+    assert _rev_parse(work, "HEAD") == head
+
+
 def test_sync_cycle_ok_without_dispatch_when_already_in_sync(tmp_path, monkeypatch):
     monkeypatch.setattr(final_phase, "sync_main", lambda w, *, base: (True, "up to date with base"))
     budget = FixBudget()

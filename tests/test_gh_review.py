@@ -3017,7 +3017,7 @@ def test_run_gh_review_syncs_against_a_caller_supplied_base(tmp_path, monkeypatc
     assert result.passed
     assert any(c[:2] == ["git", "fetch"] and c[2] == "origin" for c in calls)
     assert any(c == ["git", "rev-list", "--count", "HEAD..origin/develop"] for c in calls)
-    assert any(c == ["git", "merge", "--no-edit", "origin/develop"] for c in calls)
+    assert any(c == ["git", "merge", "--no-edit", "-m", "Merge origin/develop", "origin/develop"] for c in calls)
     assert not any("origin/main" in " ".join(c) for c in calls)
     assert role_calls
 
@@ -3045,6 +3045,19 @@ def test_sync_with_origin_main_defaults_to_origin_main(tmp_path, monkeypatch):
     assert gh_review._sync_with_origin_main(tmp_path) is None
     assert calls[0] == ["git", "fetch", "origin", "--quiet"]
     assert calls[1] == ["git", "rev-list", "--count", "HEAD..origin/main"]
+
+
+def test_sync_with_origin_main_titles_the_merge_after_base_not_the_branch(tmp_path):
+    """The gh-review loop's own sync merges the same way `sync_main()`
+    does: a unit branch's name, which carries the plan's name and unit
+    number, stays out of the merge commit's title."""
+    from tests.test_final_phase import UNIT_BRANCH, _head_message, _unit_branch_behind_origin
+
+    work = _unit_branch_behind_origin(tmp_path, edited="b.txt")
+
+    assert gh_review._sync_with_origin_main(work) is None
+    assert _head_message(work) == "Merge origin/main"
+    assert UNIT_BRANCH not in _head_message(work)
 
 
 def test_stall_budget_comes_from_reasona_yaml_when_no_flag_pinned_one(tmp_path, monkeypatch):

@@ -227,6 +227,17 @@ def _conflicted_files(workdir: Path) -> list[str]:
     return [p for p in out.splitlines() if p.strip()] if code == 0 else []
 
 
+def merge_title(base: str) -> str:
+    """The title of a commit merging `base` in: `Merge origin/main`.
+
+    git's default title names the current branch, and a unit branch's name
+    (`reasona/<plan>/<unit>`) carries the plan's name and unit number --
+    what a target repository's commit rules can forbid. A conflicted merge
+    keeps this title in `MERGE_MSG`, so dev's `git commit --no-edit` lands
+    it too."""
+    return f"Merge {base}"
+
+
 def sync_main(workdir: Path, *, base: str = "origin/main") -> tuple[bool, str]:
     """Fetch and merge `base` into the current branch.
 
@@ -254,7 +265,7 @@ def sync_main(workdir: Path, *, base: str = "origin/main") -> tuple[bool, str]:
     if code != 0:
         return False, f"git fetch {remote} failed: {_shell.brief(err, 200)}"
 
-    code, out, err = _run(["git", "merge", "--no-edit", base], workdir)
+    code, out, err = _run(["git", "merge", "--no-edit", "-m", merge_title(base), base], workdir)
     if code == 0:
         return True, "up to date with base"
 

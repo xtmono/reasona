@@ -1220,7 +1220,12 @@ def _sync_with_origin_main(workdir: Path, *, base: str = "origin/main") -> str |
     if out.strip() in ("", "0"):
         return None
 
-    code, out, err = _shell.run(["git", "merge", "--no-edit", base], workdir, timeout=180)
+    # Imported here: `final_phase` imports this module.
+    from reasona import final_phase
+
+    code, out, err = _shell.run(
+        ["git", "merge", "--no-edit", "-m", final_phase.merge_title(base), base], workdir, timeout=180,
+    )
     if code == 0:
         return None
     _shell.run(["git", "merge", "--abort"], workdir, timeout=30)

@@ -1734,9 +1734,10 @@ def squash_merge(
     `_await_merge_queue()` waits for it to land. Without a queue that read
     says MERGED, and nothing else changes.
     """
-    cmd = ["gh", "pr", "merge", "--squash", "--subject", msg.title]
-    if msg.body:
-        cmd += ["--body", msg.body]
+    # `--body` goes out even when empty: without it GitHub uses the
+    # repository's default squash body, which under `COMMIT_MESSAGES` is
+    # every branch commit's message unchecked by `squash.guard()`.
+    cmd = ["gh", "pr", "merge", "--squash", "--subject", msg.title, "--body", msg.body]
     if match_head_commit:
         cmd += ["--match-head-commit", match_head_commit]
     code, out, err = _run(cmd, workdir, timeout=180)
@@ -4434,10 +4435,7 @@ def run_final_stage(
         # `gh_pr_result.body_lines` is the same LLM-written `CHANGES` section
         # the PR body carries. Without it `build_squash_message()`'s
         # `body_lines` stays empty, `squash.build()` returns an empty body,
-        # and `squash_merge()` omits `--body` entirely -- `gh pr merge`
-        # then falls back to its OWN default squash body (every squashed
-        # commit's subject line concatenated verbatim, dev-fix/bugbot noise
-        # included), which is what actually landed on main before this.
+        # and the squash commit lands with its title alone.
         # The fallback must be bounded the same way the primary path is:
         # raw `pr_title` (UnitPlan.title) can be > _TITLE_WIDTH_LIMIT, so
         # ship it through `gh_pr.build_pr_title()` which truncates at a

@@ -16164,3 +16164,24 @@ with the repo reads as before (no directory: NOT_KNOWN).
 Tests: `tests/agent/test_dispatch.py` (a cwd inside the repo is stored relative and one outside stays absolute; after the
 repo is renamed the probe finds a conversation under the new path, and drops an entry whose conversation is missing
 there), `tests/plan/test_orchestrate.py` (the reviewer's stored cwd, read back against the repo, is its own worktree).
+
+## 3.354 An empty squash body is sent, not left to GitHub's default
+
+`squash_merge()` passed `--body` only when the built body was non-empty. Without the flag GitHub writes the
+repository's default squash body. project-a's default is `COMMIT_MESSAGES`: every branch commit's message, which
+`squash.guard()` never checks. A body is empty in two cases: no PR summary was generated, or `build_squash_message()`
+dropped it on a body-only violation (`TITLE_ONLY`). In the second case the branch commits usually carry the same text
+the guard dropped. A body dropped for a `PR 3` would land on the base branch as the branch commits' `- PR 3 manifest
+...` lines. project-a plan 072 PR 1 (2026-10-26) showed the branch side: 105 of the 293 PRs merged since 2026-10-16
+carry a plan-internal unit number in a branch commit. No reasona merge has hit the gap: of the 285 commits on
+project-a's main since then, the four with a body of joined commit messages were all merged outside reasona, and
+none carries a unit number.
+
+`squash_merge()` now always sends `--body`, empty or not. `gh` 2.101.0 passes an explicit empty value to GitHub as the
+commit body (`setCommitBody`).
+
+What it changes: a squash commit whose built body is empty lands with its title alone, in every repository, whatever
+its default squash message setting. Before, it got the repository's default (commit messages, the PR body, or nothing).
+A non-empty body is sent as before. Merge queue handling and `--match-head-commit` are unchanged.
+
+Tests: `tests/test_final_phase.py` (an empty body is sent as `--body ""`; a built body is sent verbatim).

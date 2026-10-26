@@ -3722,9 +3722,7 @@ def test_squash_message_uses_the_llm_generated_pr_title_when_available(tmp_path,
 
 def test_squash_message_uses_the_llm_generated_pr_body_when_available(tmp_path, monkeypatch):
     """`gh_pr_result.body_lines` (the PR's own LLM-written `CHANGES` section)
-    drives the squash-merge commit body. Without it the body stays empty and
-    `squash_merge()` omits `--body`, letting `gh pr merge` fall back to its
-    own default (every squashed commit's subject concatenated verbatim)."""
+    drives the squash-merge commit body."""
     _stub(monkeypatch, gh_pr_body_lines=["Adds the subtract() helper.", "Covers the zero case."])
     r = _tail(tmp_path, merge=True)
     assert r.status == MERGED
@@ -6538,6 +6536,35 @@ def test_squash_merge_omits_match_head_commit_when_not_given(monkeypatch):
     )
     merge_call = next(c for c in calls if c[:3] == ["gh", "pr", "merge"])
     assert "--match-head-commit" not in merge_call
+
+
+def _merge_call(monkeypatch, body: str) -> list[str]:
+    calls: list[list[str]] = []
+
+    def _run(cmd, workdir, timeout=None, **_):
+        calls.append(cmd)
+        return 0, "", ""
+
+    monkeypatch.setattr(final_phase, "_run", _run)
+    final_phase.squash_merge(
+        Path("/x"), final_phase.SquashMessage(title="t", body=body), pr_num=1, queue_wait_seconds=600,
+    )
+    return next(c for c in calls if c[:3] == ["gh", "pr", "merge"])
+
+
+def test_squash_merge_sends_an_empty_body_rather_than_githubs_default(monkeypatch):
+    """An empty body is sent as `--body ""`. Without the flag GitHub falls
+    back to the repository's default squash body, which under
+    `COMMIT_MESSAGES` is every branch commit's message -- exactly the text
+    a dropped body (`TITLE_ONLY`) was dropped to keep off the base branch."""
+    merge_call = _merge_call(monkeypatch, "")
+    assert "--body" in merge_call
+    assert merge_call[merge_call.index("--body") + 1] == ""
+
+
+def test_squash_merge_sends_a_built_body_verbatim(monkeypatch):
+    merge_call = _merge_call(monkeypatch, "- subtract() helper 추가")
+    assert merge_call[merge_call.index("--body") + 1] == "- subtract() helper 추가"
 
 
 # --- merge queue -------------------------------------------------------------

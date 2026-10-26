@@ -155,10 +155,8 @@ class GhPrResult:
     title: str | None = None
     # The LLM-written `CHANGES` section from `generate_pr_summary()`, split into
     # lines -- `final_phase.py`'s squash-merge message reuses this as its
-    # `body_lines` so the squash commit describes what actually changed instead
-    # of `gh pr merge`'s own default (every squashed commit's subject line
-    # concatenated verbatim, dev-fix noise included). `None` when no summary was
-    # generated -- the caller keeps the squash body empty, same as before.
+    # `body_lines` so the squash commit describes what actually changed. `None`
+    # when no summary was generated -- the squash body is then empty.
     body_lines: list[str] | None = None
 
 

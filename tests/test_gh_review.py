@@ -1355,6 +1355,41 @@ def test_a_timeout_on_a_readable_pending_head_keeps_its_reason_and_reports_no_fe
     assert not any("snapshot fetch" in m for m in reports)
 
 
+def _no_verdict(snap: dict, gate: str, run_id: str = "77") -> dict:
+    return {**snap, gate: {"state": "no_verdict", "body": "", "run_id": run_id}}
+
+
+def test_a_gate_run_that_finished_without_a_verdict_stops_the_watch(tmp_path, monkeypatch):
+    """Waiting on it is waiting on nothing: the run is over and its report
+    never came. The stop names the gate and the run to rerun."""
+    monkeypatch.setattr(
+        watch, "take_snapshot",
+        lambda owner, name, pr, work_dir, gh_timeout=None: _no_verdict(_snap(), "compliance"),
+    )
+    _ticking_clock(monkeypatch, 30.0)
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        max_wait_seconds=1200, poll_interval_seconds=0, run_role_fn=_fn,
+    )
+    assert not result.passed
+    assert result.reason.startswith("compliance finished without a verdict")
+    assert "run 77" in result.reason
+    assert result.elapsed_sec < 1200
+
+
+def test_a_verdict_arriving_within_the_grace_window_is_taken(tmp_path, monkeypatch):
+    snaps = iter([_no_verdict(_snap(), "bugbot", "78"), _snap()])
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(snaps))
+    _ticking_clock(monkeypatch, 1.0)
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        max_wait_seconds=1200, poll_interval_seconds=0, run_role_fn=_fn,
+    )
+    assert result.passed, result.reason
+
+
 def test_run_gh_review_timeout_reports_blocked(tmp_path, monkeypatch):
     def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
         return _snap(ci="pending")

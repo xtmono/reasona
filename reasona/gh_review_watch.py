@@ -167,6 +167,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         nodes {
           databaseId
           createdAt
+          lastEditedAt
           body
           author { __typename, login }
         }
@@ -177,6 +178,7 @@ query($owner: String!, $name: String!, $number: Int!) {
           databaseId
           state
           submittedAt
+          lastEditedAt
           body
           author { __typename, login }
         }
@@ -197,7 +199,8 @@ query($owner: String!, $name: String!, $number: Int!) {
                     conclusion
                     databaseId
                     isRequired(pullRequestNumber: $number)
-                    checkSuite { app { databaseId } workflowRun { databaseId workflow { state } } }
+                    startedAt
+                    checkSuite { app { databaseId } workflowRun { databaseId workflow { name state } } }
                   }
                   ... on StatusContext {
                     context
@@ -225,6 +228,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
         nodes {
           databaseId
           createdAt
+          lastEditedAt
           body
           author { __typename, login }
         }
@@ -245,6 +249,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
           databaseId
           state
           submittedAt
+          lastEditedAt
           body
           author { __typename, login }
         }
@@ -273,7 +278,8 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
                     conclusion
                     databaseId
                     isRequired(pullRequestNumber: $number)
-                    checkSuite { app { databaseId } workflowRun { databaseId workflow { state } } }
+                    startedAt
+                    checkSuite { app { databaseId } workflowRun { databaseId workflow { name state } } }
                   }
                   ... on StatusContext {
                     context
@@ -855,16 +861,89 @@ def parse_bugbot_analysis(reviews: list[dict], issue_comments: list[dict]) -> di
 def take_snapshot(owner: str, name: str, pr: int, work_dir: str | Path, *, gh_timeout: int = GH_TIMEOUT) -> dict:
     """`gh_timeout` bounds every `gh` subprocess this makes -- the caller's
     resolved `<command>.gh_timeout_s`, so a repo behind a slow proxy can
-    raise it in `reasona.yml` instead of editing installed source."""
+    raise it in `reasona.yml` instead of editing installed source.
+
+    A gate whose run on the head has finished (`finished_gate_runs()`) is
+    read only from the artefacts written or edited since that run started;
+    finding none, its state is `no_verdict` and it carries the `run_id`.
+    A gate with no finished run is read from every artefact, as before."""
     pr_data = fetch_snapshot_raw(owner, name, pr, work_dir, timeout=gh_timeout)
     if pr_data.get("state") != "OPEN":
         raise FetchError(f"pr not open: {pr_data.get('state')}")
     ci = parse_ci(pr_data)
     issue_comments = (pr_data.get("comments") or {}).get("nodes") or []
     reviews = (pr_data.get("reviews") or {}).get("nodes") or []
-    compliance = parse_compliance_review(issue_comments)
-    bugbot = parse_bugbot_analysis(reviews, issue_comments)
+    runs = finished_gate_runs(pr_data)
+
+    comp_run = runs.get("compliance")
+    comp_comments = _since(issue_comments, comp_run)
+    compliance = _no_verdict_if_missing(parse_compliance_review(comp_comments), comp_run)
+
+    bug_run = runs.get("bugbot")
+    bugbot = _no_verdict_if_missing(
+        parse_bugbot_analysis(_since(reviews, bug_run), _since(issue_comments, bug_run)), bug_run,
+    )
     return {"head_sha": ci.get("head_sha"), "ci": ci, "compliance": compliance, "bugbot": bugbot}
+
+
+def finished_gate_runs(pr_data: dict) -> dict:
+    """Each gate whose workflow run on the head has finished:
+    `{gate: {"run_id", "started_at"}}`.
+
+    A gate's run is found by its workflow's `name:` (`gate_for_workflow()`,
+    the `Reasona -` contract), never by job name. It counts as finished
+    only when every one of its check runs is `COMPLETED` and each carries
+    `startedAt`; a run still going, or one the snapshot cannot date, is
+    left out, and the gate is read exactly as before."""
+    commits = (pr_data.get("commits") or {}).get("nodes") or []
+    if not commits:
+        return {}
+    rollup = (commits[0].get("commit") or {}).get("statusCheckRollup") or {}
+    contexts = (rollup.get("contexts") or {}).get("nodes") or []
+
+    runs: dict[str, dict] = {}
+    unfinished: set[str] = set()
+    for c in contexts:
+        if c.get("__typename") != "CheckRun":
+            continue
+        run = (c.get("checkSuite") or {}).get("workflowRun") or {}
+        workflow = run.get("workflow") or {}
+        gate = gate_for_workflow(workflow.get("name") or "")
+        if gate is None or workflow.get("state") not in (None, WORKFLOW_ACTIVE):
+            continue
+
+        started = c.get("startedAt")
+        if c.get("status") != "COMPLETED" or not started:
+            unfinished.add(gate)
+            continue
+        seen = runs.get(gate)
+        if seen is None or started < seen["started_at"]:
+            runs[gate] = {"run_id": str(run.get("databaseId") or ""), "started_at": started}
+
+    return {gate: run for gate, run in runs.items() if gate not in unfinished}
+
+
+def _since(items: list[dict], run: dict | None) -> list[dict]:
+    """The artefacts written or last edited since `run` started -- the
+    only ones that can be its report. A report from an earlier run is a
+    verdict on an earlier head. All of `items` when there is no finished
+    run to date them against. GitHub's ISO-8601 UTC stamps compare as
+    strings."""
+    if run is None:
+        return items
+    start = run["started_at"]
+    return [
+        i for i in items
+        if max(i.get("createdAt") or i.get("submittedAt") or "", i.get("lastEditedAt") or "") >= start
+    ]
+
+
+def _no_verdict_if_missing(result: dict, run: dict | None) -> dict:
+    """`missing` after the gate's run finished is `no_verdict`: nothing
+    is still coming."""
+    if run is None or result["state"] != "missing":
+        return result
+    return {**result, "state": "no_verdict", "run_id": run["run_id"]}
 
 
 #: `classify()`'s default when a caller does not pass `configured` -- both
@@ -882,6 +961,10 @@ def classify(snap: dict, *, configured: dict | None = None) -> str:
       - ci.state != passing             -> continue   (still waiting on CI)
       - compliance.state == fail        -> actionable
       - bugbot.state    == found        -> actionable
+      - compliance.state == no_verdict OR
+        bugbot.state    == no_verdict   -> no_verdict (the gate's run on
+                                                        this head finished
+                                                        without posting one)
       - compliance.state == missing  OR
         bugbot.state    == missing      -> continue   (CI green but bot
                                                         artefact not yet
@@ -891,7 +974,9 @@ def classify(snap: dict, *, configured: dict | None = None) -> str:
     CI is the prerequisite signal because the workflows that produce the
     compliance comment and the BugBot review are themselves part of CI --
     once CI is SUCCESS, both workflows ran to completion on the current
-    head SHA, so the latest visible artefacts are the up-to-date verdicts.
+    head SHA. `take_snapshot()` reads a gate only from the artefacts its
+    finished run wrote, so a run that posted nothing reads `no_verdict`,
+    not an older run's verdict on an earlier head.
 
     **`configured` -- a reasona-only extension, not ported from the
     source.** `parse_ci()` already has a "no CI configured on this repo ->
@@ -933,6 +1018,10 @@ def classify(snap: dict, *, configured: dict | None = None) -> str:
         return "actionable"
     if bug_state == "found":
         return "actionable"
+    if (comp_state == "no_verdict" and configured["compliance"]) or (
+        bug_state == "no_verdict" and configured["bugbot"]
+    ):
+        return "no_verdict"
     comp_waiting = comp_state == "missing" and configured["compliance"]
     bug_waiting = bug_state == "missing" and configured["bugbot"]
     if comp_waiting or bug_waiting:

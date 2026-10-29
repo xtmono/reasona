@@ -509,6 +509,116 @@ def test_take_snapshot_terminal_end_to_end(tmp_path, monkeypatch):
     assert watch.classify(snap) == "terminal"
 
 
+# --- a gate run that finished without a verdict ----------------------------------
+
+GATE_START = "2026-10-29T02:55:42Z"
+BEFORE_START = "2026-10-29T02:00:00Z"
+AFTER_START = "2026-10-29T02:58:00Z"
+
+
+def _gate_check(workflow, status="COMPLETED", started=GATE_START, run_id=77):
+    return _check_run(
+        "review-job", status=status, conclusion="SUCCESS" if status == "COMPLETED" else None,
+        startedAt=started,
+        checkSuite={"app": {"databaseId": 15368}, "workflowRun": {
+            "databaseId": run_id, "workflow": {"name": workflow, "state": "ACTIVE"},
+        }},
+    )
+
+
+def _snapshot_of(tmp_path, monkeypatch, *, comments=(), reviews=(), contexts=(), rollup="SUCCESS"):
+    def _fake_run(args, work_dir, timeout=None):
+        payload = {"data": {"repository": {"pullRequest": {
+            "state": "OPEN",
+            "comments": {"nodes": list(comments), "pageInfo": {"hasNextPage": False}},
+            "reviews": {"nodes": list(reviews), "pageInfo": {"hasNextPage": False}},
+            **_commit(rollup, list(contexts)),
+        }}}}
+        return 0, json.dumps(payload), ""
+
+    monkeypatch.setattr(watch, "run_gh", _fake_run)
+    return watch.take_snapshot("o", "r", 1, tmp_path)
+
+
+COMPLIANCE_PASS = "### Reasona - Compliance Review\nVERDICT: PASS"
+BUGBOT_CLEAN = "## 🟢 [Claude] BugBot Analysis\nNo bugs found."
+
+
+def test_a_finished_compliance_run_with_only_an_older_verdict_has_no_verdict(tmp_path, monkeypatch):
+    """The run's own report never posted; the PASS on the page predates the
+    run, so it is a verdict on some earlier head."""
+    snap = _snapshot_of(
+        tmp_path, monkeypatch,
+        comments=[_comment(COMPLIANCE_PASS, created=BEFORE_START)],
+        reviews=[_review(BUGBOT_CLEAN)],
+        contexts=[_gate_check("Reasona - Compliance Review")],
+    )
+    assert snap["compliance"]["state"] == "no_verdict"
+    assert snap["compliance"]["run_id"] == "77"
+    assert watch.classify(snap) == "no_verdict"
+
+
+def test_a_finished_compliance_run_with_its_own_verdict_passes(tmp_path, monkeypatch):
+    snap = _snapshot_of(
+        tmp_path, monkeypatch,
+        comments=[_comment(COMPLIANCE_PASS, created=AFTER_START)],
+        reviews=[_review(BUGBOT_CLEAN)],
+        contexts=[_gate_check("Reasona - Compliance Review")],
+    )
+    assert snap["compliance"]["state"] == "pass"
+    assert watch.classify(snap) == "terminal"
+
+
+def test_a_verdict_edited_after_the_run_started_counts_as_that_runs(tmp_path, monkeypatch):
+    """A workflow may keep one comment and rewrite it each run."""
+    comment = {**_comment(COMPLIANCE_PASS, created=BEFORE_START), "lastEditedAt": AFTER_START}
+    snap = _snapshot_of(
+        tmp_path, monkeypatch, comments=[comment], reviews=[_review(BUGBOT_CLEAN)],
+        contexts=[_gate_check("Reasona - Compliance Review")],
+    )
+    assert snap["compliance"]["state"] == "pass"
+
+
+def test_a_compliance_run_still_in_progress_keeps_waiting(tmp_path, monkeypatch):
+    snap = _snapshot_of(
+        tmp_path, monkeypatch, reviews=[_review(BUGBOT_CLEAN)],
+        contexts=[_gate_check("Reasona - Compliance Review", status="IN_PROGRESS")], rollup="PENDING",
+    )
+    assert snap["compliance"]["state"] == "missing"
+    assert watch.classify(snap) == "continue"
+
+
+def test_a_finished_bugbot_run_without_its_report_has_no_verdict(tmp_path, monkeypatch):
+    snap = _snapshot_of(
+        tmp_path, monkeypatch,
+        comments=[_comment(COMPLIANCE_PASS, created=AFTER_START)],
+        reviews=[_review(BUGBOT_CLEAN, submitted=BEFORE_START)],
+        contexts=[_gate_check("Reasona - Compliance Review"), _gate_check("Reasona - Bugbot Analysis", run_id=78)],
+    )
+    assert snap["compliance"]["state"] == "pass"
+    assert snap["bugbot"]["state"] == "no_verdict"
+    assert snap["bugbot"]["run_id"] == "78"
+    assert watch.classify(snap) == "no_verdict"
+
+
+def test_a_workflow_outside_the_naming_contract_scopes_nothing(tmp_path, monkeypatch):
+    snap = _snapshot_of(
+        tmp_path, monkeypatch,
+        comments=[_comment(COMPLIANCE_PASS, created=BEFORE_START)], reviews=[_review(BUGBOT_CLEAN)],
+        contexts=[_gate_check("Compliance Review")],
+    )
+    assert snap["compliance"]["state"] == "pass"
+
+
+def test_classify_a_real_finding_outranks_the_other_gates_missing_verdict():
+    assert watch.classify(_snap(compliance="fail", bugbot="no_verdict")) == "actionable"
+    assert watch.classify(_snap(compliance="no_verdict", bugbot="found")) == "actionable"
+
+
+def test_classify_no_verdict_waits_while_ci_is_still_pending():
+    assert watch.classify(_snap(ci="pending", compliance="no_verdict")) == "continue"
+
+
 def test_split_repo_rejects_a_malformed_string():
     import pytest
     with pytest.raises(ValueError):

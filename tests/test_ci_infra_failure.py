@@ -402,9 +402,11 @@ def test_parse_ci_carries_the_actions_run_behind_each_failing_check():
 
 def test_both_context_queries_ask_for_the_run_behind_a_check():
     """`MORE_CONTEXTS_QUERY` pages the same connection, so a check past the
-    first page must not arrive without its run or that run's workflow state."""
+    first page must not arrive without its run, that run's workflow name
+    and state, or its start time."""
     for query in (watch.SNAPSHOT_QUERY, watch.MORE_CONTEXTS_QUERY):
-        assert "workflowRun { databaseId workflow { state } }" in query
+        assert "workflowRun { databaseId workflow { name state } }" in query
+        assert "startedAt\n" in query
         assert "conclusion\n                    databaseId\n" in query
 
 

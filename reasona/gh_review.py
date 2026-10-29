@@ -240,6 +240,12 @@ REQUIRED_HOLD_SECONDS = 300
 # matching polls.
 POST_PUSH_SETTLE_POLLS = 2
 
+# How long a gate that finished without a verdict (`watch.classify()`'s
+# `no_verdict`) is given before the watch stops on it. The report is
+# posted before its job ends, so it is normally visible by then; this
+# covers GitHub showing the finished check a little before the comment.
+GATE_VERDICT_GRACE_SECONDS = 60
+
 
 def _settle_window_exhausted(
     *, matching_polls: int, settle_elapsed_seconds: float, poll_interval_seconds: int
@@ -1232,6 +1238,17 @@ def _sync_with_origin_main(workdir: Path, *, base: str = "origin/main") -> str |
     return _sync_conflict_reason(base)
 
 
+def _no_verdict_reason(snap: dict, configured: dict) -> str:
+    """`compliance finished without a verdict (run 77) -- rerun it, then
+    resume`, one clause per gate in that state."""
+    gates = [
+        f"{gate} finished without a verdict (run {snap[gate].get('run_id') or '?'})"
+        for gate in watch.GATES
+        if snap[gate]["state"] == "no_verdict" and configured[gate]
+    ]
+    return "; ".join(gates) + " -- rerun it, then resume"
+
+
 def _sync_conflict_reason(base: str) -> str:
     return f"dev agent error: sync conflict with {base}"
 
@@ -1458,6 +1475,8 @@ def run_gh_review(
     # for one whose head GitHub reports pending.
     fetch_failures = 0
     last_fetch_error = ""
+    # When the current run of `no_verdict` polls began.
+    no_verdict_since: float | None = None
     # One tally for the whole watch, not per cycle: the cap on re-dispatching
     # a crashed CI job only means anything if it survives the loop.
     gh_rerun_counts: dict[str, int] = {}
@@ -1968,6 +1987,23 @@ def run_gh_review(
         # violation of "the backlog is never a reason to fail."
         if status == "actionable":
             reached_terminal = False
+
+        # A gate's run on this head is over and posted nothing to read:
+        # past the grace, waiting on it is waiting on nothing.
+        if status != "no_verdict":
+            no_verdict_since = None
+        else:
+            now = time.monotonic()
+            if no_verdict_since is None:
+                no_verdict_since = now
+            if now - no_verdict_since < GATE_VERDICT_GRACE_SECONDS:
+                time.sleep(poll_interval_seconds)
+                continue
+            return GhReviewResult(
+                passed=False, reason=_no_verdict_reason(snap, configured),
+                fix_commits=fix_commits, watcher_calls=watcher_calls, elapsed_sec=now - start,
+                dispatches=dispatches, deferred_notes=deferred_notes,
+            )
 
         if status == "terminal":
             reached_terminal = True

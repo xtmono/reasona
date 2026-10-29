@@ -157,7 +157,7 @@ def _cancelled(created="2026-10-01T02:15:24Z"):
 
 def _later(sha, conclusion, created, status="completed"):
     return {"headSha": sha, "status": status, "conclusion": conclusion,
-            "createdAt": created}
+            "createdAt": created, "url": f"https://run/{sha}"}
 
 
 def _gh_branch(rows_by_sha: dict[str, list[dict]], branch_runs: list[dict],
@@ -216,6 +216,44 @@ def test_a_cancelled_run_whose_next_concluded_run_failed_stays_failed():
     assert got.failed == ("CI",)
 
 
+def test_a_cancelled_run_whose_next_run_failed_points_at_that_run():
+    """양성 -- the cancelled run's own page shows a cancel, not the failure
+    that decided the verdict. The red successor's sha and run are named."""
+    got = merge_ci.verdict(
+        Path("."), "pr-11", "87c50fc7",
+        run_fn=_gh_branch(
+            {"87c50fc7": [_cancelled()]},
+            [_later("07fb2e83", "success", "2026-10-01T04:18:22Z"),
+             _later("71897c56", "failure", "2026-10-01T02:28:58Z")],
+        ),
+    )
+
+    assert got.state == merge_ci.FAILURE
+    assert got.next_red == "71897c56"
+    assert got.url == "https://run/71897c56"
+
+
+def test_render_names_the_red_run_after_a_cancel():
+    text = merge_ci.render([
+        merge_ci.MergeCiVerdict("pr-11", "87c50fc7aa", merge_ci.FAILURE, ("CI",),
+                                url="https://run/71897c56", next_red="71897c56bb"),
+    ])
+
+    assert text.splitlines()[1] == (
+        "  pr-11: FAILED (CI; cancelled, next run red 71897c56)  87c50fc7  https://run/71897c56"
+    )
+
+
+def test_render_of_a_plain_failure_is_unchanged():
+    """음성 -- no cancel, no successor: the line names the failed run."""
+    text = merge_ci.render([
+        merge_ci.MergeCiVerdict("pr-6", "abc12345ff", merge_ci.FAILURE, ("test (engine)",),
+                                url="https://run/1"),
+    ])
+
+    assert text.splitlines()[1] == "  pr-6: FAILED (test (engine))  abc12345  https://run/1"
+
+
 def test_a_cancelled_run_with_no_later_run_stays_failed():
     """음성 -- only an earlier green exists, which says nothing about this
     commit."""
@@ -229,6 +267,8 @@ def test_a_cancelled_run_with_no_later_run_stays_failed():
     )
 
     assert got.state == merge_ci.FAILURE
+    assert got.next_red is None
+    assert got.url == "https://run/1"
 
 
 def test_a_cancelled_run_whose_successor_is_running_is_pending():

@@ -78,6 +78,11 @@ class MergeCiVerdict:
     url: str | None = None
     #: The green commit whose run superseded this one. Set only on `SUPERSEDED`.
     superseded_by: str | None = None
+    #: The commit whose run, the first to conclude after this commit's
+    #: cancelled one, was red. Set only on such a `FAILURE`, whose `url` is
+    #: then that red run's: the cancelled run's own page shows a cancel,
+    #: not the failure that decided the verdict.
+    next_red: str | None = None
 
     @property
     def green(self) -> bool:
@@ -152,16 +157,19 @@ _CANCELLED = "cancelled"
 _BRANCH_RUNS_LIMIT = 50
 
 
-def _successor(workdir: Path, rows: list[dict], *, run_fn, timeout: int) -> tuple[str, str | None] | None:
-    """`(SUPERSEDED, sha)` when the base branch's first concluded run of the
-    same workflow after this commit's cancelled one is green, `(PENDING,
-    None)` while that run is still going, and `None` -- the commit stays
-    `FAILURE` -- for anything else: a failure other than a cancellation, a
-    red successor, no successor, or a lookup `gh` could not answer.
+def _successor(
+    workdir: Path, rows: list[dict], *, run_fn, timeout: int,
+) -> tuple[str, str | None, str | None] | None:
+    """`(state, sha, url)` of the base branch's first concluded run of the
+    same workflow after this commit's cancelled one: `SUPERSEDED` when it is
+    green, `FAILURE` when it is red, and `(PENDING, None, None)` while that
+    run is still going. `None` -- the commit stays `FAILURE` as it is --
+    for anything else: a failure other than a cancellation, no successor,
+    or a lookup `gh` could not answer.
 
     e.g. merge A's run is cancelled by merge B's push, B's by C's, and C's
-    run passes: A and B both read `(SUCCESS, C)`. Later cancellations are
-    skipped the same way, since they say nothing either.
+    run passes: A and B both read `(SUPERSEDED, C, <C's run>)`. Later
+    cancellations are skipped the same way, since they say nothing either.
     """
     failing = [row for row in rows if (row.get("conclusion") or "").lower() in _FAILING]
     if any((row.get("conclusion") or "").lower() != _CANCELLED for row in failing):
@@ -177,7 +185,7 @@ def _successor(workdir: Path, rows: list[dict], *, run_fn, timeout: int) -> tupl
         [
             "gh", "run", "list", "--workflow", workflow, "--branch", branch,
             "--event", "push", "--limit", str(_BRANCH_RUNS_LIMIT),
-            "--json", "headSha,status,conclusion,createdAt",
+            "--json", "headSha,status,conclusion,createdAt,url",
         ],
         workdir,
         timeout=timeout,
@@ -196,13 +204,12 @@ def _successor(workdir: Path, rows: list[dict], *, run_fn, timeout: int) -> tupl
     )
     for run in later:
         if (run.get("status") or "").lower() != "completed":
-            return PENDING, None
+            return PENDING, None, None
         conclusion = (run.get("conclusion") or "").lower()
         if conclusion == _CANCELLED:
             continue
-        if conclusion == SUCCESS:
-            return SUPERSEDED, run.get("headSha")
-        return None
+        state = SUPERSEDED if conclusion == SUCCESS else FAILURE
+        return state, run.get("headSha"), run.get("url")
     return None
 
 
@@ -238,14 +245,17 @@ def verdict(
     while True:
         rows, gh_missing = _rows(workdir, merge_sha, run_fn=run_fn, timeout=gh_timeout)
         state, failed, url = _state(rows)
-        superseded_by = None
+        superseded_by = next_red = None
         if state == FAILURE:
             successor = _successor(workdir, rows, run_fn=run_fn, timeout=gh_timeout)
-            if successor:
-                state, superseded_by = successor
+            if successor and successor[0] == FAILURE:
+                _, next_red, red_url = successor
+                url = red_url or url
+            elif successor:
+                state, superseded_by, _ = successor
                 failed = ()
         if state in (SUCCESS, FAILURE, SUPERSEDED) or gh_missing or monotonic_fn() >= deadline:
-            return MergeCiVerdict(stage_name, merge_sha, state, failed, url, superseded_by)
+            return MergeCiVerdict(stage_name, merge_sha, state, failed, url, superseded_by, next_red)
         sleep_fn(min(poll_s, max(0.0, deadline - monotonic_fn())))
 
 
@@ -315,6 +325,8 @@ def render(verdicts: list[MergeCiVerdict]) -> str:
             lines.append(f"  {item.stage_name}: green  {short}")
         elif item.state == FAILURE:
             names = ", ".join(item.failed) if item.failed else "unnamed run"
+            if item.next_red:
+                names += f"; cancelled, next run red {item.next_red[:8]}"
             tail = f"  {item.url}" if item.url else ""
             lines.append(f"  {item.stage_name}: FAILED ({names})  {short}{tail}")
         elif item.state == SUPERSEDED:

@@ -3026,11 +3026,13 @@ def test_warm_unit_sessions_names_the_failing_role_and_resolved_spec(tmp_path):
     assert "warmup exited 1" in reason
 
 
-def _warm_with_one_role_at_capacity(tmp_path, at_capacity_role, **resolved):
+def _warm_with_one_role_failing(tmp_path, failing_role, markers, **resolved):
+    """`markers` are the failed `WarmupOutcome`'s marker fields set true:
+    `"at_capacity"`, `"timed_out"`, or both."""
     def fake_resolve_session_fn(*, model, role, phase, workdir, plan_name, stage_name, log_path, index=1, warm_fn=None, now_fn=None):
-        if role == at_capacity_role:
+        if role == failing_role:
             return warmup.WarmupOutcome(
-                ok=False, tool="codex", spec="codex:m:high", reason="warmup exited 1", at_capacity=True,
+                ok=False, tool="codex", spec="codex:m:high", reason="warmup exited 1", **{m: True for m in markers},
             )
         return agent_dispatch.SessionResolution(session_id=f"{role}-{index}", new_session=False)
 
@@ -3046,10 +3048,34 @@ def test_warm_unit_sessions_does_not_block_on_a_role_at_capacity(tmp_path, role)
     """Whether the unit can go on without that role is decided where it is
     dispatched. The warmup batch only prepares sessions, and that role's
     first dispatch warms it again."""
-    ok, reason = _warm_with_one_role_at_capacity(
-        tmp_path, role, dev=ResolvedModel("dev", "m", "codex", "high", "default"),
+    ok, reason = _warm_with_one_role_failing(
+        tmp_path, role, ("at_capacity",), dev=ResolvedModel("dev", "m", "codex", "high", "default"),
     )
     assert ok, reason
+
+
+@pytest.mark.parametrize("role", ["dev", "review", "recheck", "bugbot", "compliance"])
+def test_warm_unit_sessions_leaves_a_timed_out_role_to_its_first_dispatch(tmp_path, role, capsys):
+    """A provider that sends nothing for the whole timeout held the unit
+    back here, before dev's cycle 0 ran, though it often answers again
+    within the cycle-0 dispatch. The role's first dispatch warms it again
+    and blocks the unit there if it still cannot start."""
+    ok, reason = _warm_with_one_role_failing(
+        tmp_path, role, ("timed_out",), dev=ResolvedModel("dev", "m", "codex", "high", "default"),
+    )
+    assert ok, reason
+    assert f"warmup: {role} index 1 (codex:m:high) timed out -- left for its first dispatch" in capsys.readouterr().err
+
+
+def test_warm_unit_sessions_leaves_a_timeout_that_also_reports_capacity_as_at_capacity(tmp_path, capsys):
+    """A try can print the capacity notice and then hang until killed; its
+    outcome carries both markers. It was left to the first dispatch as
+    capacity before timeouts were, and still is."""
+    ok, reason = _warm_with_one_role_failing(
+        tmp_path, "review", ("at_capacity", "timed_out"), dev=ResolvedModel("dev", "m", "codex", "high", "default"),
+    )
+    assert ok, reason
+    assert "warmup: review index 1 (codex:m:high) at capacity -- left for its first dispatch" in capsys.readouterr().err
 
 
 def _record_on_capacity(monkeypatch, tmp_path) -> dict[str, list]:

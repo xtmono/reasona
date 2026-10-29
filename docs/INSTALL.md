@@ -361,7 +361,10 @@ cycle-0; the first target (in declaration order) whose warmup fails aborts the w
 (`reasona/orchestrate.py`, around `_process_unit()`). An operator who sees a `blocked` unit before
 any review ever ran should read that reason line first — it names the role and the exact
 `agent:model:effort` spec that failed to warm, which is where to look. A provider at capacity is not
-such a failure: the batch passes it on to the role's first dispatch (see *At capacity* in §1.1).
+such a failure: the batch passes it on to the role's first dispatch (see *At capacity* in §1.1). A
+warmup still timed out after its three tries is passed on the same way, with the console line
+`warmup: <role> index <index> (<spec>) timed out -- left for its first dispatch`; that dispatch warms
+the role again and blocks the unit with the reason above if it still times out.
 
 `make-plan`'s own `dispatch_role()` (`reasona/plan/orchestrate.py`, around line 328) resolves a
 session per dispatch rather than through a separate pre-batch, and raises `AbortRun` on a warmup

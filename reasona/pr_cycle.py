@@ -828,7 +828,10 @@ def warm_unit_sessions(
     A provider with no capacity for a target's model is neither waited on
     here nor a failure, whatever the role. That target's first dispatch
     warms it again and waits there, where the unit is blocked or goes on
-    without the role.
+    without the role. A warmup the runner killed at its timeout on every
+    try is left to the first dispatch the same way: a provider that sends
+    nothing often answers again while dev's cycle 0 runs, and the first
+    dispatch blocks the unit if it still cannot start the session.
     """
     targets = _warmup_targets(resolved, files)
     rundir = Path(rundir)
@@ -868,13 +871,16 @@ def warm_unit_sessions(
                 f"({model.adapter}:{model.model}:{model.effort}): {exc!r}"
             )
         if isinstance(result, warmup.WarmupOutcome) and not result.ok:
-            if result.at_capacity:
+            # Capacity first: a try can print the capacity notice and then
+            # hang until killed, and that outcome carries both markers.
+            handed_over = "at capacity" if result.at_capacity else "timed out" if result.timed_out else None
+            if handed_over:
                 # Left for the role's own first dispatch, which warms it
-                # again, waits, and is where blocking the unit or going on
-                # without the role is decided (`_dispatch_batch()`).
+                # again and is where blocking the unit (or, at capacity,
+                # going on without the role) is decided (`_dispatch_batch()`).
                 console.report(
                     stage_name,
-                    f"warmup: {model.role} index {index} ({result.spec}) at capacity -- "
+                    f"warmup: {model.role} index {index} ({result.spec}) {handed_over} -- "
                     "left for its first dispatch",
                 )
                 continue

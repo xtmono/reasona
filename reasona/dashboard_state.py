@@ -4,14 +4,14 @@
   the plan document, static for the life of a run) joined with each
   unit's current ledger (from `.reasona/log/dev/<plan>/pr-*/ledger.json`,
   live).
-- `collect_make_plan_state()` (make-plan mode) -- the single dev<->review
+- `collect_refine_plan_state()` (refine-plan mode) -- the single dev<->review
   convergence loop's `state.json` (from `.reasona/log/plan/<plan>/`, the
   same root `reasona.plan.orchestrate.paths_for()` writes) joined
   with a `cycles.jsonl` tail, since a plan document has no PR units to
   graph -- one run IS one node, moving through cycles instead.
 
 These are the same sources `console.py`'s progress lines (run-plan) and
-`plan.report`'s own output (make-plan) are drawn from, reassembled here
+`plan.report`'s own output (refine-plan) are drawn from, reassembled here
 into JSON-able snapshots instead of a scrolling log or a one-shot report
 -- `dashboard_server.py` serves them, `dashboard/index.html` polls them.
 """
@@ -146,7 +146,7 @@ def collect_state(workdir: str | Path, plan_name: str, plan_text: str) -> dict:
     return {"mode": "run-plan", "plan_name": plan_name, "units": nodes}
 
 
-def _make_plan_rundir(workdir: Path, plan_name: str) -> Path:
+def _refine_plan_rundir(workdir: Path, plan_name: str) -> Path:
     """Mirrors `reasona.plan.orchestrate.paths_for()`'s own
     `rundir` -- reimplemented here rather than called, since `paths_for()`
     needs a real `plan_file` (it shells out to `git rev-parse
@@ -218,20 +218,20 @@ def _pr_units(plan_file: str) -> list[dict]:
     ]
 
 
-def collect_make_plan_state(workdir: str | Path, plan_name: str) -> dict:
-    """`{"mode": "make-plan", "plan_name": ..., "started": bool, ...}` --
+def collect_refine_plan_state(workdir: str | Path, plan_name: str) -> dict:
+    """`{"mode": "refine-plan", "plan_name": ..., "started": bool, ...}` --
     the dev<->review(s)<->final-audit loop has no PR-unit graph of its
     own (`docs/...`: "the whole plan document is one dev<->review unit"),
     so this reports the single run's current cycle/phase/verdict plus a
     `timeline` of every `cycles.jsonl` entry seen so far, for
-    `dashboard/index.html`'s make-plan view to render as a cycle-by-cycle
+    `dashboard/index.html`'s refine-plan view to render as a cycle-by-cycle
     strip instead of a dependency graph.
 
     Never raises on a run that has not started yet (`state.json` missing)
     -- `plan_state.load()` already treats that as "no state", the correct
-    reading before `make-plan` has written its first cycle.
+    reading before `refine-plan` has written its first cycle.
     """
-    rundir = _make_plan_rundir(workdir, plan_name)
+    rundir = _refine_plan_rundir(workdir, plan_name)
     st = plan_state.load(rundir / "state.json")
     meta = _read_run_meta(rundir)
     if meta.get("plan_file"):
@@ -258,7 +258,7 @@ def collect_make_plan_state(workdir: str | Path, plan_name: str) -> dict:
 
     if st is None:
         return {
-            "mode": "make-plan", "plan_name": plan_name, "started": False,
+            "mode": "refine-plan", "plan_name": plan_name, "started": False,
             "cycle": 0, "max_cycles": meta.get("max_cycles", 0), "phase": "", "verdict": "",
             "consolidated": False, "reviewer_prior": [], "final_pass": 0,
             "final_last_verdict": None, "final_last_blocking": [],
@@ -269,7 +269,7 @@ def collect_make_plan_state(workdir: str | Path, plan_name: str) -> dict:
         }
 
     return {
-        "mode": "make-plan", "plan_name": plan_name, "started": True,
+        "mode": "refine-plan", "plan_name": plan_name, "started": True,
         "cycle": st.cycle, "max_cycles": st.max_cycles, "phase": st.phase,
         "verdict": st.verdict, "consolidated": st.consolidated,
         "reviewer_prior": st.reviewer_prior, "final_pass": st.final_pass,

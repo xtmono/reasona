@@ -1,7 +1,7 @@
-"""Cross-process guard against two `make-plan`/`ship-plan`/`run-plan`
+"""Cross-process guard against two `refine-plan`/`ship-plan`/`run-plan`
 invocations racing on the SAME plan document -- see docs/ARCHITECTURE.md's
 "a second process racing the same plan corrupts it" section for the
-measured incident: two concurrent `make-plan` processes editing the same
+measured incident: two concurrent `refine-plan` processes editing the same
 operator plan file left `draft_orig` corrupted, aborting the run with "was
 edited since this run started" against a file neither process itself had
 touched.
@@ -9,7 +9,7 @@ touched.
 One lock file per plan name (the document's own stem), shared across all
 three commands -- `ship-plan` and `run-plan` both mutate the same merged
 plan document's worktree/branch, so the identical race is possible there,
-not just in `make-plan`.
+not just in `refine-plan`.
 """
 from __future__ import annotations
 

@@ -1,7 +1,7 @@
 """`reasona make-prd` -- port of target-dev-plugins' `/make-prd` skill: an
 EXISTING free-form PRD, already decomposed into PRs, rewritten into the
 strict format `reference/plan-format.md` pins. Every PR is preserved --
-nothing is decomposed, merged or invented. `make-plan` authors a plan;
+nothing is decomposed, merged or invented. `refine-plan` authors a plan;
 this command only reformats one.
 
 The LLM absorbs the source's shape; everything after that is deterministic.
@@ -11,7 +11,7 @@ reports how many PRs the source has (`BASELINE:`) and what it wrote
 and the unit total must equal the baseline -- a mismatch is a PR dropped,
 duplicated or invented, the only source-to-output check a free-form source
 allows. A failure goes back to the dev with its violations, up to
-`make_plan.format_fixes` times. Only a file that passed every check reaches
+`refine_plan.format_fixes` times. Only a file that passed every check reaches
 `--out`, and never over an existing one.
 
 The dispatch runs in the operator's own checkout, because it reads the
@@ -50,7 +50,7 @@ class MakePrdResult:
     #: (path, PR units, dependency levels) per file delivered.
     written: list[tuple[Path, int, int]] = field(default_factory=list)
     #: `format_gate.advisories()` per delivered file that has any: shown
-    #: for the operator to act on before make-plan, never applied.
+    #: for the operator to act on before refine-plan, never applied.
     advisories: dict[Path, list[str]] = field(default_factory=dict)
 
     def render(self) -> str:
@@ -65,7 +65,7 @@ class MakePrdResult:
 
 def paths_for(source: Path, workdir: Path) -> orchestrate.RunPaths:
     """`dispatch_role()`'s `RunPaths`, rooted at `.reasona/log/prd/<source>/`
-    beside `make-plan`'s `plan/`, so reformatting a source and converging its
+    beside `refine-plan`'s `plan/`, so reformatting a source and converging its
     output under the same stem never share state. The dispatch runs in
     `workdir` itself: nothing the repository tracks is written, so there is
     no run worktree to isolate it in."""
@@ -177,7 +177,7 @@ def run(
     dev_model = model_config.resolve("dev", flag=dev_flag, project_cfg=project_cfg, global_cfg=global_cfg)
     spec = f"{dev_model.adapter}:{dev_model.model}:{dev_model.effort}"
     passes = 1 + config_file.resolve_limit(
-        config_file.MAKE_PLAN, "format_fixes", project_cfg=project_cfg, global_cfg=global_cfg,
+        config_file.REFINE_PLAN, "format_fixes", project_cfg=project_cfg, global_cfg=global_cfg,
     )
 
     before = _repo_state(workdir)

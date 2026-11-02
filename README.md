@@ -10,7 +10,7 @@ findings, evidence-carrying MUST_FIX findings, deterministic recheck
 routing, and one bounded model-escalation attempt before a PR fails on a
 recurring defect.
 
-`reasona make-plan` is the upstream PRD/plan-authoring layer `run-plan`
+`reasona refine-plan` is the upstream PRD/plan-authoring layer `run-plan`
 consumes: it turns a human-authored DRAFT plan document into a finished,
 `reference/plan-format.md`-compliant PRD via a dev↔review(s)↔final-audit
 loop, before `run-plan` ever touches it.
@@ -171,7 +171,7 @@ reasona/
   session_store.py                per-plan, per-unit, per-role, per-index warmed session ids, resumed across cycles
   run_artifacts.py                names a dispatch's (prompt, out, log) files (see "Run-log naming" below) and frees them by rotating the previous occupant to .prev<N>
   _shell.py                       the one subprocess helper; decides once whether a gh/git failure was the network (retryable) or the repository (not)
-  plan/                       the plan-authoring layer -- `reasona make-plan`
+  plan/                       the plan-authoring layer -- `reasona refine-plan`
     orchestrate.py                    dev<->review(s)<->final-audit convergence loop over ONE plan document
     roles.py / report.py / state.py / parse_plan.py / check_plan.py / finding_key.py / format_gate.py
     model_config.py                   plan's own dev/review[]/final_audit resolver, separate defaults/env namespace
@@ -182,16 +182,16 @@ tests/                      pytest, ~4000 cases (tests/plan/ mirrors reasona/pla
 ## Run-log naming
 
 Every dispatch under `<repo>/.reasona/log/dev/<plan>/<stage>/` (`run-plan`) or
-`<repo>/.reasona/log/plan/<plan>/logs/` (`make-plan`) names its prompt, its answer, and its raw
+`<repo>/.reasona/log/plan/<plan>/logs/` (`refine-plan`) names its prompt, its answer, and its raw
 process log the same way. The plan directory itself (`.reasona/log/dev/<plan>/`, or `--rundir`;
 `.reasona/log/plan/<plan>/`) also holds `run.log`: every progress line the run printed, `--quiet` or
 not, each stamped with local time and UTC offset (`2026-10-02T14:03:11+09:00 [pr-3] worktree ready`).
 The end-of-run summary lands there too, each block under a `[summary]` stamp, and as one JSON line
 per run in `summary.jsonl` beside it; a rerun appends below the earlier one.
 
-`<repo>/.reasona/log/plan-history/<plan>/` keeps every version of the plan document that `make-plan`,
+`<repo>/.reasona/log/plan-history/<plan>/` keeps every version of the plan document that `refine-plan`,
 `ship-plan` and `run-plan` read or produced, marked `operator` or `reasona`, and `authorized.md`: the
-plan the operator authorized -- the original, the plan `make-plan` delivered once the operator's next
+plan the operator authorized -- the original, the plan `refine-plan` delivered once the operator's next
 command reads it, and the operator's own edits and accepted plan changes. Each command's summary
 ends by comparing the plan's decisions against it (`decisions: ...`, and `decisions` in
 `summary.jsonl`); `<stamp>-<event>.drift.md` beside them holds both wordings of whatever changed.
@@ -225,9 +225,9 @@ implemented — every call site supplies the fields above and never spells a fil
 
 Every place a model is configured -- a `--dev`/`--review`/`--recheck`/...
 flag, a `REASONA_DEV_*_MODEL` env var (or `REASONA_PLAN_*_MODEL` for the
-`make-plan` half), or a `.reasona/reasona.yml` entry -- shares one grammar
+`refine-plan` half), or a `.reasona/reasona.yml` entry -- shares one grammar
 (`reasona/model_spec.py`, the single parser both the `run-plan` half
-and the `make-plan` half consume):
+and the `refine-plan` half consume):
 
 ```
 agent[:model[:effort]]
@@ -252,13 +252,13 @@ Every role-model env var this project reads, by half -- also printed by
 |---|---|
 | `run-plan` / `compile-plan` | `REASONA_DEV_DEV_MODEL`, `REASONA_DEV_REVIEW_MODEL`, `REASONA_DEV_RECHECK_MODEL`, `REASONA_DEV_BUGBOT_MODEL`, `REASONA_DEV_COMPLIANCE_MODEL`, `REASONA_DEV_FINAL_AUDIT_MODEL`, `REASONA_DEV_DEV_ESCALATION_MODEL` |
 | `ship-plan` | `REASONA_DEV_DEV_MODEL` -- same namespace as `run-plan`/`compile-plan` (`_cmd_ship_plan()` resolves through the same `model_config.resolve_all()`), but only the `dev` role: the one role `ship-plan` ever dispatches (see "Shipping a plan document" below) |
-| `make-plan` | `REASONA_PLAN_DEV_MODEL`, `REASONA_PLAN_REVIEW_MODEL` (comma-separated -- one entry per reviewer), `REASONA_PLAN_FINAL_AUDIT_MODEL` |
+| `refine-plan` | `REASONA_PLAN_DEV_MODEL`, `REASONA_PLAN_REVIEW_MODEL` (comma-separated -- one entry per reviewer), `REASONA_PLAN_FINAL_AUDIT_MODEL` |
 
 Each value is the same `agent[:model[:effort]]` grammar above. Priority is
 `--flag > env var > project .reasona/reasona.yml > global
 ~/.reasona/reasona.yml > hardcoded default`, resolved independently per
 role -- `reasona/model_config.py` for the `run-plan` half,
-`reasona/plan/model_config.py` for `make-plan` (two separate env
+`reasona/plan/model_config.py` for `refine-plan` (two separate env
 namespaces on purpose, `REASONA_DEV_*` vs `REASONA_PLAN_*`, so the same-
 named `review` role on both halves never collides).
 
@@ -270,7 +270,7 @@ reasona compile-plan plan.md --workdir <target-repo>
 ```
 
 `--version` names the commit the installed build came from (`-dirty` when
-built from uncommitted edits); `run-plan`, `make-plan`, `make-prd` and
+built from uncommitted edits); `run-plan`, `refine-plan`, `make-prd` and
 `ship-plan` print the same line first.
 
 Parses and validates the plan (manifest structure, profile conflicts,
@@ -394,7 +394,7 @@ run_plan:
   review_cycles: 10
   ci_full_timeout_s: 1200
   dev_dispatch_timeout_s: 3600   # a 46-file type migration needs the hour
-make_plan:
+refine_plan:
   cycles: 8                      # the dev <-> review convergence loop
   format_fixes: 3
   dev_dispatch_timeout_s: 3600   # one markdown document, its own number
@@ -406,12 +406,12 @@ ship_plan:
 **One section per command, not per half.** The three are different
 pipelines that share code, and a key name they share does not mean the same
 thing in each: `run_plan.dev_dispatch_timeout_s` bounds a code dev on a
-46-file migration, `make_plan`'s bounds a dev editing one markdown file,
+46-file migration, `refine_plan`'s bounds a dev editing one markdown file,
 and `inconclusive_attempts` is a 4-dispatched-cycle budget in `run-plan`
-against a 3-attempt retry loop in `make-plan`. One number for two of those
+against a 3-attempt retry loop in `refine-plan`. One number for two of those
 fits neither.
 
-`reasona/config_file.py`'s `RUN_PLAN_DEFAULTS` / `MAKE_PLAN_DEFAULTS` /
+`reasona/config_file.py`'s `RUN_PLAN_DEFAULTS` / `REFINE_PLAN_DEFAULTS` /
 `SHIP_PLAN_DEFAULTS` are the full key lists and each one's default.
 
 ### When a GitHub check never answers
@@ -495,7 +495,7 @@ Each key resolves through the same five layers every role model uses:
 ```
 
 The env layer is named after the command too, so the two spellings
-correspond exactly — `make_plan: cycles` is `REASONA_MAKE_PLAN_CYCLES`,
+correspond exactly — `refine_plan: cycles` is `REASONA_REFINE_PLAN_CYCLES`,
 `run_plan: review_cycles` is `REASONA_RUN_PLAN_REVIEW_CYCLES`. A value that
 is not a positive integer is an error naming the layer it came from, never
 a silent fall-through to the next one.
@@ -503,7 +503,7 @@ a silent fall-through to the next one.
 **The two file layers are read live.** Every key is re-resolved at the
 judgment it bounds — each cycle, each poll, each dispatch — so editing
 `reasona.yml` changes the very next decision of a run already in flight,
-not just the next launch. Raising `make_plan: cycles` on a run that is
+not just the next launch. Raising `refine_plan: cycles` on a run that is
 converging but about to run out keeps it going; raising
 `ship_plan: gh_review_max_wait_s` rescues a watch already stalled against a
 slow CI queue.
@@ -516,12 +516,12 @@ Every key has a flag, spelled like the key:
 
 ```bash
 reasona run-plan docs/plans/x.md --review-cycles 12 --ci-full-timeout-s 2400
-reasona make-plan docs/plans/x.md --inconclusive-attempts 5
+reasona refine-plan docs/plans/x.md --inconclusive-attempts 5
 reasona ship-plan docs/plans/x.md --final-phase-rounds 4
 ```
 
 Two caps keep an older flag name instead of gaining a second one:
-`make_plan: cycles` is `make-plan --max-cycles`, and
+`refine_plan: cycles` is `refine-plan --max-cycles`, and
 `gh_review_max_wait_s` is `--gh-review-max-wait` on both commands that
 have it. Every flag means *pin*, not *default* — omit it to track the
 config.
@@ -772,11 +772,11 @@ for each of these choices, plus how a role is dispatched
 quality-budget shape, and the generated-memory design: all in
 `docs/ARCHITECTURE.md` (§3.5.3, §3.7, §3.11, "Memory").
 
-## Authoring a plan (`make-plan`)
+## Authoring a plan (`refine-plan`)
 
-`run-plan` above consumes a *finished* plan document. `make-plan` is how you
+`run-plan` above consumes a *finished* plan document. `refine-plan` is how you
 get one: a human writes the ideation + skeleton DRAFT (the PRs, their intent,
-rough decomposition), and `make-plan` does the mechanical assurance part --
+rough decomposition), and `refine-plan` does the mechanical assurance part --
 a one-time pass merges overlapping PRs and maximizes inter-PR parallelism,
 then it loops **dev** (revise the plan) ↔ **review** (one or more independent
 critics) until every reviewer PASSes, then a **final holistic full-plan
@@ -786,13 +786,13 @@ execution order (parallel waves) and its open human decisions ranked by
 importance.
 
 ```bash
-reasona make-plan docs/plans/<plan>.md --workdir <target-repo> \
+reasona refine-plan docs/plans/<plan>.md --workdir <target-repo> \
   --dev claude:opus:high \
   --review claude:opus:high --review codex:gpt-5.6-sol \
   --final-audit claude:opus:high
 ```
 
-The convergence loop's cap comes from `make_plan: cycles` (see "Caps and
+The convergence loop's cap comes from `refine_plan: cycles` (see "Caps and
 timeouts" above) and is re-read every cycle, so it can be raised on a
 run already going. `--max-cycles N` pins it instead, for operators who want
 one run bounded regardless of what the config says.
@@ -854,14 +854,14 @@ reasona/plan/reference/prompts/<profile>/<role>.md packaged default
 
 The profile is `--profile NAME` > `REASONA_PLAN_PROFILE` > `plan-profile:`
 in `.reasona/reasona.yml` > the global file > `default-plan`, for
-`make-plan` and `make-prd` alike. `default-plan` is the only one packaged
+`refine-plan` and `make-prd` alike. `default-plan` is the only one packaged
 and assumes no language. A profile of your own is a directory in either
-writable layer holding all six `make-plan` prompts (the four above plus
+writable layer holding all six `refine-plan` prompts (the four above plus
 `confirm_regression` and `final_confirm_regression`), and `reformat` for
 `make-prd`: a role it lacks is never taken from `default-plan`, so the run
 aborts at startup naming the paths it searched.
 
-`make-plan`'s internal role labels are `dev` and `plan_reviewer` (NOT
+`refine-plan`'s internal role labels are `dev` and `plan_reviewer` (NOT
 `reviewer` -- that name is `run-plan`'s own review role; see
 `docs/ARCHITECTURE.md` Appendix A for why sharing it would be unsafe).
 Config file:
@@ -893,7 +893,7 @@ the files its PR changed (`gh` must be logged in). `docs/ARCHITECTURE.md`
 
 ## Reformatting an existing PRD (`make-prd`)
 
-`make-plan` authors a plan. When one already exists -- decomposed into PRs,
+`refine-plan` authors a plan. When one already exists -- decomposed into PRs,
 but in a free-form shape `run-plan` cannot parse -- `make-prd` rewrites it
 into the strict format and keeps every PR as it is: nothing merged, split or
 invented.
@@ -902,11 +902,11 @@ invented.
 reasona make-prd <free-form-prd.md> --workdir <target-repo> --out docs/plans
 ```
 
-One dispatch of `make-plan`'s dev model (`--dev`, `REASONA_PLAN_DEV_MODEL`,
+One dispatch of `refine-plan`'s dev model (`--dev`, `REASONA_PLAN_DEV_MODEL`,
 `plan-models.dev`) writes the result into a staging directory under
 `.reasona/log/prd/<source>/` and reports how many PRs the source has. The
-file must then parse, pass `make-plan`'s format gate, and carry exactly that
-many PRs; a failure goes back to the dev, up to `make_plan: format_fixes`
+file must then parse, pass `refine-plan`'s format gate, and carry exactly that
+many PRs; a failure goes back to the dev, up to `refine_plan: format_fixes`
 times. Only a file that passes lands in `--out` (default: cwd), never over an
 existing one. The source is never edited, and a dispatch that changes
 anything else in the repository fails the run without being reverted.
@@ -914,7 +914,7 @@ anything else in the repository fails the run without being reverted.
 
 ## Shipping a plan document (`ship-plan`)
 
-`make-plan` converges a document; it does not put it on `main`. Once a
+`refine-plan` converges a document; it does not put it on `main`. Once a
 plan's reviewers agree (any `## Open decisions (human)` a person still owns
 notwithstanding), `ship-plan` is the step that opens the issue, the PR, and
 squash-merges it -- `run-plan`'s own ship path (`gh-pr` -> `gh-review` ->
@@ -962,7 +962,7 @@ output/log, and its own `draft.orig.md`/`operator.pre-copyback.md`
 baselines), excluded from that check so the command's own writes never
 trip it. `ship-plan` commits, pushes and merges inside its own disposable
 ship worktree (`.worktrees/<plan-name>/_ship`, the same mechanism
-`make-plan`'s own run worktree uses) rather than `--workdir`'s own checkout:
+`refine-plan`'s own run worktree uses) rather than `--workdir`'s own checkout:
 `HEAD` and the checked-out branch there never move, and the ONLY repository
 content this command ever writes to it is the plan file itself, once, on
 the merged path's own delivery step (below) -- and it interrupts cleanly: a
@@ -974,7 +974,7 @@ removed; on a `--no-merge` stop or any failure the worktree is kept instead,
 with its path in the result, so you can inspect what shipped or resume it
 with a plain re-run. See `docs/ARCHITECTURE.md`'s own section on `ship-plan`
 for why it does not reuse `gh_pr.run_gh_pr()` whole and what it deliberately
-leaves for a human (review/scan cycles, acceptance criteria -- `make-plan`
+leaves for a human (review/scan cycles, acceptance criteria -- `refine-plan`
 and a person already own those).
 
 A merged run also tries to fast-forward your own local base branch (`main`)

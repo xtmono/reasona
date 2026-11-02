@@ -207,7 +207,7 @@ def test_an_incomplete_run_reports_remaining_blocking_and_a_rerun_command_with_f
     text = report.render(result)
     assert "outcome: INCOMPLETE: max cycles" in text
     assert "still missing something" in text  # remaining BLOCKING is populated (final phase's own findings)
-    assert "re-run: reasona make-plan" in text
+    assert "re-run: reasona refine-plan" in text
     assert "--review claude:opus:high" in text
     assert "--final-audit codex:gpt-5.6-sol" in text
     assert "--max-cycles 1" in text
@@ -243,7 +243,7 @@ def test_the_rerun_hint_names_a_subcommand_the_cli_actually_has(tmp_path):
     assert prog == parser.prog
     assert subcommand in sub.choices, f"{subcommand!r} is not a reasona subcommand"
     known_flags = {opt for a in sub.choices[subcommand]._actions for opt in a.option_strings}
-    assert known_flags, "make-plan's own parser exposes no options -- this test is looking at the wrong one"
+    assert known_flags, "refine-plan's own parser exposes no options -- this test is looking at the wrong one"
     for token in rest:
         if token.startswith("--"):
             assert token in known_flags, f"the re-run hint emits {token!r}, which `{subcommand}` does not accept"

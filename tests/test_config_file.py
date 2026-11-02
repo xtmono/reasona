@@ -223,8 +223,8 @@ def test_model_specs_for_list_element_with_a_comma_is_not_split():
 def test_limit_from_cfg_reads_the_commands_own_section():
     cfg = {"run_plan": {"review_cycles": 12}}
     assert config_file.limit_from_cfg(config_file.RUN_PLAN, "review_cycles", cfg, source="t") == 12
-    # make-plan's section is a different section, not a fallback into run-plan's.
-    assert config_file.limit_from_cfg(config_file.MAKE_PLAN, "cycles", cfg, source="t") is None
+    # refine-plan's section is a different section, not a fallback into run-plan's.
+    assert config_file.limit_from_cfg(config_file.REFINE_PLAN, "cycles", cfg, source="t") is None
 
 
 def test_limit_from_cfg_returns_none_when_the_layer_does_not_set_it():
@@ -272,7 +272,7 @@ def test_the_env_var_name_is_the_section_name_uppercased():
     """The two spellings must correspond exactly, or an operator reading one
     cannot guess the other."""
     assert config_file.RUN_PLAN.env_var("review_cycles") == "REASONA_RUN_PLAN_REVIEW_CYCLES"
-    assert config_file.MAKE_PLAN.env_var("cycles") == "REASONA_MAKE_PLAN_CYCLES"
+    assert config_file.REFINE_PLAN.env_var("cycles") == "REASONA_REFINE_PLAN_CYCLES"
     assert config_file.SHIP_PLAN.env_var("gh_review_max_wait_s") == "REASONA_SHIP_PLAN_GH_REVIEW_MAX_WAIT_S"
 
 
@@ -291,12 +291,12 @@ def test_an_unparseable_env_value_is_an_error():
 
 def test_one_commands_env_var_never_reaches_another():
     """The whole point of the split: `run-plan`'s dev dispatch bounds a
-    46-file type migration and `make-plan`'s bounds one markdown edit."""
+    46-file type migration and `refine-plan`'s bounds one markdown edit."""
     env = {"REASONA_RUN_PLAN_DEV_DISPATCH_TIMEOUT_S": "7200"}
     assert config_file.resolve_limit(config_file.RUN_PLAN, "dev_dispatch_timeout_s", env=env) == 7200
     assert config_file.resolve_limit(
-        config_file.MAKE_PLAN, "dev_dispatch_timeout_s", env=env,
-    ) == config_file.MAKE_PLAN_DEFAULTS["dev_dispatch_timeout_s"]
+        config_file.REFINE_PLAN, "dev_dispatch_timeout_s", env=env,
+    ) == config_file.REFINE_PLAN_DEFAULTS["dev_dispatch_timeout_s"]
 
 
 def test_merge_readiness_wait_s_resolves_under_both_run_plan_and_ship_plan():
@@ -319,19 +319,19 @@ def test_one_commands_yaml_section_never_reaches_another():
 
 
 def test_resolve_limit_refuses_a_key_the_command_does_not_have():
-    """`make-plan` has no `review_cycles`; asking for one is a caller bug,
+    """`refine-plan` has no `review_cycles`; asking for one is a caller bug,
     and returning some other command's default would hide it."""
     with pytest.raises(config_file.LimitError):
-        config_file.resolve_limit(config_file.MAKE_PLAN, "review_cycles", env={})
+        config_file.resolve_limit(config_file.REFINE_PLAN, "review_cycles", env={})
 
 
 def test_resolve_limits_merges_every_key_of_that_scope_only():
     resolved = config_file.resolve_limits(
-        config_file.MAKE_PLAN, project_cfg={"make_plan": {"cycles": 5}}, env={},
+        config_file.REFINE_PLAN, project_cfg={"refine_plan": {"cycles": 5}}, env={},
     )
     assert resolved["cycles"] == 5
-    assert set(resolved) == set(config_file.MAKE_PLAN_DEFAULTS)
-    for name, default in config_file.MAKE_PLAN_DEFAULTS.items():
+    assert set(resolved) == set(config_file.REFINE_PLAN_DEFAULTS)
+    for name, default in config_file.REFINE_PLAN_DEFAULTS.items():
         if name != "cycles":
             assert resolved[name] == default
 
@@ -347,6 +347,23 @@ def test_a_retired_section_is_reported_rather_than_ignored(tmp_path):
     assert "run_plan" in str(e.value)
 
 
+def test_the_make_plan_section_is_reported_with_its_new_name(tmp_path):
+    """`make_plan:` is `refine_plan:` now. Left unread, its caps would
+    revert to their defaults without a word."""
+    (tmp_path / ".reasona").mkdir(parents=True)
+    (tmp_path / ".reasona" / "reasona.yml").write_text("make_plan:\n  cycles: 5\n")
+    with pytest.raises(config_file.LimitError) as e:
+        config_file.load_project(tmp_path)
+    assert "make_plan" in str(e.value)
+    assert "refine_plan" in str(e.value)
+
+
+def test_the_refine_plan_section_loads(tmp_path):
+    (tmp_path / ".reasona").mkdir(parents=True)
+    (tmp_path / ".reasona" / "reasona.yml").write_text("refine_plan:\n  cycles: 5\n")
+    assert config_file.load_project(tmp_path)["refine_plan"] == {"cycles": 5}
+
+
 def test_every_scopes_keys_are_actually_read_by_that_command():
     """A key nothing resolves is a line an operator can put in
     `reasona.yml` that does nothing at all -- which is what
@@ -354,7 +371,7 @@ def test_every_scopes_keys_are_actually_read_by_that_command():
     up. Guarded here rather than by reading the source: each scope's
     defaults must at least be non-empty and disjoint from the others'
     section names."""
-    scopes = [config_file.RUN_PLAN, config_file.MAKE_PLAN, config_file.SHIP_PLAN]
+    scopes = [config_file.RUN_PLAN, config_file.REFINE_PLAN, config_file.SHIP_PLAN]
     assert len({s.section for s in scopes}) == 3
     assert len({s.env_prefix for s in scopes}) == 3
     for s in scopes:
@@ -388,8 +405,8 @@ def test_pinning_one_command_never_pins_another():
     config_file.pin_flags(config_file.RUN_PLAN, {"dev_dispatch_timeout_s": 7200})
     assert config_file.resolve_limit(config_file.RUN_PLAN, "dev_dispatch_timeout_s", env={}) == 7200
     assert config_file.resolve_limit(
-        config_file.MAKE_PLAN, "dev_dispatch_timeout_s", env={},
-    ) == config_file.MAKE_PLAN_DEFAULTS["dev_dispatch_timeout_s"]
+        config_file.REFINE_PLAN, "dev_dispatch_timeout_s", env={},
+    ) == config_file.REFINE_PLAN_DEFAULTS["dev_dispatch_timeout_s"]
 
 
 def test_a_bad_flag_value_fails_at_pin_time_not_at_first_use():
@@ -402,7 +419,7 @@ def test_a_bad_flag_value_fails_at_pin_time_not_at_first_use():
 
 def test_pinning_a_key_the_command_does_not_have_is_refused():
     with pytest.raises(config_file.LimitError):
-        config_file.pin_flags(config_file.MAKE_PLAN, {"review_cycles": 4})
+        config_file.pin_flags(config_file.REFINE_PLAN, {"review_cycles": 4})
 
 
 # --- run options ----------------------------------------------------------------
@@ -463,7 +480,7 @@ def test_one_commands_option_never_reaches_another():
 
 def test_resolve_option_refuses_a_name_the_command_does_not_have():
     with pytest.raises(config_file.ConfigError):
-        config_file.resolve_option(config_file.MAKE_PLAN, "job", env={})
+        config_file.resolve_option(config_file.REFINE_PLAN, "job", env={})
 
 
 # --- ci commands ----------------------------------------------------------------
@@ -524,8 +541,8 @@ def test_both_pipelines_that_watch_github_carry_the_ci_rerun_cap():
     for scope in (config_file.RUN_PLAN, config_file.SHIP_PLAN):
         assert scope.defaults["gh_rerun_attempts"] == 2
         assert scope.options["gh_unresolved"] == "stop"
-    assert "gh_rerun_attempts" not in config_file.MAKE_PLAN.defaults
-    assert "gh_unresolved" not in config_file.MAKE_PLAN.options
+    assert "gh_rerun_attempts" not in config_file.REFINE_PLAN.defaults
+    assert "gh_unresolved" not in config_file.REFINE_PLAN.options
 
 
 def test_the_rerun_cap_is_a_cap_so_raising_it_reaches_a_running_watch():
@@ -710,7 +727,7 @@ def test_every_tunable_key_is_spelled_out_in_the_example():
     example = yaml.safe_load(
         (Path(__file__).resolve().parents[1] / "reasona.yml.example").read_text(encoding="utf-8")
     )
-    for scope in (config_file.RUN_PLAN, config_file.MAKE_PLAN, config_file.SHIP_PLAN):
+    for scope in (config_file.RUN_PLAN, config_file.REFINE_PLAN, config_file.SHIP_PLAN):
         section = example.get(scope.section) or {}
         missing = sorted((set(scope.defaults) | set(scope.options)) - set(section))
         assert not missing, f"{scope.section}: {missing} not spelled out in reasona.yml.example"
@@ -726,7 +743,7 @@ def test_the_example_states_each_shipped_default_value():
     example = yaml.safe_load(
         (Path(__file__).resolve().parents[1] / "reasona.yml.example").read_text(encoding="utf-8")
     )
-    for scope in (config_file.RUN_PLAN, config_file.MAKE_PLAN, config_file.SHIP_PLAN):
+    for scope in (config_file.RUN_PLAN, config_file.REFINE_PLAN, config_file.SHIP_PLAN):
         section = example.get(scope.section) or {}
         for key, value in {**scope.defaults, **scope.options}.items():
             assert section.get(key) == value, (

@@ -219,7 +219,7 @@ def _corpus_text(workdir: Path, plan_paths: frozenset[Path] = frozenset(), commi
     would dominate a teardown step that is supposed to be cheap.
 
     Tracked files only: an untracked one quotes a plan without implementing
-    it -- make-plan's own `.reasona/log/plan/*/state.json`, a demo config
+    it -- refine-plan's own `.reasona/log/plan/*/state.json`, a demo config
     under `.tmp/`, a build output under `target/`. Read as evidence, they
     hid 44 absent names in 15 target-repo plans
     (docs/ARCHITECTURE.md §3.128). Every tracked path is evidence of a

@@ -5066,7 +5066,7 @@ def _doc_move_plan_repo(tmp_path):
 
 
 def test_startup_reports_doc_references_a_pending_unit_has_left_unaccounted(tmp_path, capsys):
-    """A plan's make-plan advisory reads the tree it was written against;
+    """A plan's refine-plan advisory reads the tree it was written against;
     other plans merging before run-plan starts add referencers it never saw."""
     from reasona.orchestrate import _report_unaccounted_doc_references
 

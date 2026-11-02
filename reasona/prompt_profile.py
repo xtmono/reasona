@@ -17,7 +17,7 @@ for symmetry with "dev-models" -- both namespaced under this project's
 
 Prompt file resolution, once the profile name is known -- three layers,
 project beats global beats packaged, mirroring `reasona.plan.
-prompt_profile`'s own resolution chain on the make-plan side:
+prompt_profile`'s own resolution chain on the refine-plan side:
 
     <workdir>/.reasona/prompts/<profile>/<role>.md      project-local (a target repo's own profile)
     ~/.reasona/prompts/<profile>/<role>.md               global (an operator's shared profile across repos)
@@ -50,7 +50,7 @@ no safe universal default, and a third, invisible layer inside
 site-packages is one an operator cannot see or edit. That trade is no
 longer the one this project makes: a profile per supported language
 (`rust-dev`, `python-dev`, `go-dev`) ships packaged, so an operator gets a
-working prompt for each out of the box, same as make-plan's own
+working prompt for each out of the box, same as refine-plan's own
 `default-plan` default. A profile name that is neither packaged nor defined in either
 `.reasona/prompts/` layer still resolves to `None` for every role -- an
 unknown name is not silently mapped onto a packaged one it never asked for.
@@ -290,7 +290,7 @@ def resolve_profile_name(
     loaded them once (e.g. `resolve_all`'s caller) pass the same dicts
     through instead of re-reading the file.
 
-    `key`/`env_var`/`default` name the setting. make-plan resolves its own
+    `key`/`env_var`/`default` name the setting. refine-plan resolves its own
     `plan-profile` through this same chain (`reasona.plan.prompt_profile`).
     """
     if flag and flag.strip():

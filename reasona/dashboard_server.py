@@ -1,12 +1,12 @@
 """A local, read-only HTTP server exposing a `dashboard_state` snapshot as
 JSON, plus the static page (`reasona/dashboard/index.html`) that polls
 it and renders it -- `reasona dashboard`'s whole implementation, and
-(`start_background()`) the same server `run-plan`/`make-plan` launch on
+(`start_background()`) the same server `run-plan`/`refine-plan` launch on
 their own so an operator gets the GUI without a second command.
 
 Two modes, one server: `mode="run-plan"` (default) serves `collect_state()`
--- the PR-unit dependency graph -- and `mode="make-plan"` serves
-`collect_make_plan_state()` -- the single dev<->review convergence loop's
+-- the PR-unit dependency graph -- and `mode="refine-plan"` serves
+`collect_refine_plan_state()` -- the single dev<->review convergence loop's
 cycle/verdict/timeline, since that half has no PR-unit graph of its own.
 `cli.py`'s `_cmd_dashboard()`/`_maybe_start_dashboard()` pick the mode;
 `index.html` reads it back off every `/api/state` response and switches
@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
 
-from reasona.dashboard_state import collect_make_plan_state, collect_state
+from reasona.dashboard_state import collect_refine_plan_state, collect_state
 
 _INDEX_HTML = resources.files("reasona.dashboard").joinpath("index.html").read_text(encoding="utf-8")
 
@@ -60,8 +60,8 @@ def _make_handler(workdir: Path, plan_name: str, plan_text: str, mode: str = "ru
                 self._send(200, "text/html; charset=utf-8", _INDEX_HTML.encode("utf-8"))
             elif self.path == "/api/state":
                 try:
-                    if mode == "make-plan":
-                        data = collect_make_plan_state(workdir, plan_name)
+                    if mode == "refine-plan":
+                        data = collect_refine_plan_state(workdir, plan_name)
                     else:
                         data = collect_state(workdir, plan_name, plan_text)
                 except Exception as exc:  # noqa: BLE001 -- a poll failing must not kill the server
@@ -78,7 +78,7 @@ def _make_handler(workdir: Path, plan_name: str, plan_text: str, mode: str = "ru
 def _bind_handler(host: str, port: int, handler_cls: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:
     """Bind starting at `port`, incrementing on `OSError` (address already
     in use -- the realistic case: a leftover dashboard from an earlier
-    run, or a second run-plan/make-plan against the same host/port) up to
+    run, or a second run-plan/refine-plan against the same host/port) up to
     `_MAX_PORT_ATTEMPTS` times. `port=0` (an explicit OS-assigned port,
     used by this project's own tests) always succeeds on the first try and
     never engages the retry loop.
@@ -118,7 +118,7 @@ def _lan_ip() -> str | None:
 
 
 def _display_host(host: str) -> str:
-    """`0.0.0.0`/`::` (the default `run-plan`/`make-plan` auto-start binds,
+    """`0.0.0.0`/`::` (the default `run-plan`/`refine-plan` auto-start binds,
     "every interface, reachable from the LAN") are not themselves valid
     URLs to click -- the printed link uses this machine's own
     LAN-facing IP address instead, so the URL actually works from
@@ -139,7 +139,7 @@ def run_dashboard(
     plan's units/depends_on are fixed for the life of a run (only the
     ledger, re-read on every `/api/state` poll, actually changes), the
     same "read the plan once" assumption `run-plan` itself makes. Ignored
-    entirely in `mode="make-plan"` (that mode has no PR units to parse).
+    entirely in `mode="refine-plan"` (that mode has no PR units to parse).
     """
     workdir = Path(workdir)
     handler = _make_handler(workdir, plan_name, plan_text, mode=mode)
@@ -161,13 +161,13 @@ def start_background(
     host: str = "0.0.0.0", port: int = 8765, mode: str = "run-plan",
 ) -> tuple[ThreadingHTTPServer, str]:
     """Start the dashboard on a background daemon thread and return
-    immediately -- `run-plan`/`make-plan` call this themselves so an
+    immediately -- `run-plan`/`refine-plan` call this themselves so an
     operator gets the live GUI alongside `console.py`'s own stderr
     progress, without a second `reasona dashboard` invocation in
     another terminal.
 
     A daemon thread: the dashboard's lifetime is tied to the CLI
-    process's own -- it never keeps `run-plan`/`make-plan` alive past the
+    process's own -- it never keeps `run-plan`/`refine-plan` alive past the
     run it was launched alongside, and needs no explicit shutdown call on
     the CLI's own exit path.
 

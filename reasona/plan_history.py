@@ -2,9 +2,9 @@
 the plan the operator authorized -- so a finished stage reports what its
 run did to the operator's decisions (`open_decisions.drift()`).
 
-dev roles revise a plan in make-plan, in ship-plan's review fixes and in
+dev roles revise a plan in refine-plan, in ship-plan's review fixes and in
 run-plan's units; the operator edits it between and during runs. The
-guards inside make-plan's dev turns still let a decided entry's rewording
+guards inside refine-plan's dev turns still let a decided entry's rewording
 reach the archive (65-plan, project-e plans 60-64-1), and each stage's own
 baseline (`draft.orig.md`) is moved by a restart or replaced on a resume.
 This history outlives both -- one directory per plan, never cleared:
@@ -18,18 +18,18 @@ This history outlives both -- one directory per plan, never cleared:
         last-audit.json             the latest stage's event and drift items
 
 The authorized plan moves by the operator's own records. One that follows
-make-plan's delivery authorizes the operator's file whole: make-plan copied
+refine-plan's delivery authorizes the operator's file whole: refine-plan copied
 its plan over that file, so the file is the plan the operator received and
 kept, with their edits. Any other operator record merges what changed since
 the last whole record -- whoever wrote that one -- into `authorized.md`
 (`git merge-file`, the operator's side winning a clash), so a revision a
 run's units made stays unauthorized across a later read of the file:
 
-    make-plan-start (operator)  ──► authorized = original
-    make-plan-converged (dev)       record only, audited against original
-    ship-plan-start (operator)  ──► authorized = ship-plan-start, whole
-    run-plan-end (dev)              record only
-    run-plan-start (operator)   ──► authorized += (run-plan-start − run-plan-end)
+    refine-plan-start (operator)  ──► authorized = original
+    refine-plan-converged (dev)       record only, audited against original
+    ship-plan-start (operator)    ──► authorized = ship-plan-start, whole
+    run-plan-end (dev)                record only
+    run-plan-start (operator)     ──► authorized += (run-plan-start − run-plan-end)
 
 Nothing here ever fails the run it records: a write that fails is
 reported and dropped, the same disposition as `console`'s own log.
@@ -51,10 +51,14 @@ INDEX = "index.jsonl"
 AUTHORIZED = "authorized.md"
 LAST_AUDIT = "last-audit.json"
 
-#: make-plan's audit of the plan it delivered over the operator's file. That
+#: refine-plan's audit of the plan it delivered over the operator's file. That
 #: file is the operator's copy of it from then on, so the operator record
 #: after this one authorizes its text whole rather than merging it.
-MAKE_PLAN_CONVERGED = "make-plan-converged"
+REFINE_PLAN_CONVERGED = "refine-plan-converged"
+
+#: Both names that event has carried. A history recorded while the command
+#: was `make-plan` ends on the older one.
+_CONVERGED_EVENTS = frozenset({REFINE_PLAN_CONVERGED, "make-plan-converged"})
 
 _clock = time.time
 
@@ -174,7 +178,7 @@ def _record(workdir: Path, plan_name: str, event: str, source: Source, text: str
     hdir = history_dir(workdir, plan_name)
     last = _last_whole(hdir)
     current = authorized(workdir, plan_name) if source is Source.OPERATOR else None
-    delivered = current is not None and last is not None and last[0] == MAKE_PLAN_CONVERGED
+    delivered = current is not None and last is not None and last[0] in _CONVERGED_EVENTS
     if last is not None and last[1] == text and not delivered:
         return
     if source is not Source.OPERATOR:
@@ -196,7 +200,7 @@ def _record(workdir: Path, plan_name: str, event: str, source: Source, text: str
 
 def _delivered_drift(before: str, converged: str, text: str) -> open_decisions.DecisionDrift:
     """`text`'s drift from the plan authorized `before` it. A decision the
-    plan make-plan `converged` on does not hold with the same choice is the
+    plan refine-plan `converged` on does not hold with the same choice is the
     operator's own, typed after delivery, and not decided without them
     (project-e plan 66-8: two answered after convergence were listed so)."""
     drift = open_decisions.drift(before, text)
@@ -206,13 +210,13 @@ def _delivered_drift(before: str, converged: str, text: str) -> open_decisions.D
 
 
 def _report_delivered(hdir: Path, plan_name: str, event: str, accepted: open_decisions.DecisionDrift) -> None:
-    """What authorizing make-plan's delivered plan whole authorized: its
+    """What authorizing refine-plan's delivered plan whole authorized: its
     drift from the plan authorized before, the operator's own up to then.
-    The make-plan report showed the same changes once already."""
+    The refine-plan report showed the same changes once already."""
     if accepted.clean:
         console.report(
             plan_name,
-            f"plan history: {event} authorizes the plan make-plan delivered -- "
+            f"plan history: {event} authorizes the plan refine-plan delivered -- "
             "no decision changed against the plan authorized before",
         )
         return
@@ -220,7 +224,7 @@ def _report_delivered(hdir: Path, plan_name: str, event: str, accepted: open_dec
     count = len(_items(accepted))
     console.report(
         plan_name,
-        f"plan history: {event} authorizes the plan make-plan delivered -- {count} decision change(s) "
+        f"plan history: {event} authorizes the plan refine-plan delivered -- {count} decision change(s) "
         f"against the plan authorized before (detail: {detail})",
     )
 

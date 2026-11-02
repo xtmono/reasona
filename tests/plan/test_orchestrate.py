@@ -187,8 +187,8 @@ def test_converges_with_zero_cycles_when_everything_passes_immediately(tmp_path,
 
 
 def test_run_reports_progress_to_the_console_as_state_changes(tmp_path, monkeypatch, capsys):
-    """make-plan drove the same dev<->review loop as run-plan with NO
-    console output at all -- an operator watching a long `make-plan`
+    """refine-plan drove the same dev<->review loop as run-plan with NO
+    console output at all -- an operator watching a long `refine-plan`
     invocation saw nothing between start and the final `plan_report`
     summary. `console.report()` calls threaded through `run()` fix that,
     matching `run-plan`'s own per-unit progress lines."""
@@ -1239,7 +1239,7 @@ def test_advisory_findings_includes_a_doc_move_check_hit(tmp_path):
     """`_advisory_findings()` also runs `doc_move_check.check()` against the
     target repo -- project-e plan 60 PR 6's own defect (a moved section's dangling
     pointer, only found once `run-plan` was already mid-execution) caught
-    here instead, at `make-plan` time, while the fix is still free."""
+    here instead, at `refine-plan` time, while the fix is still free."""
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "docs").mkdir()
@@ -1418,7 +1418,7 @@ NON_BLOCKING:
 def test_non_blocking_closed_survives_a_resumed_run_after_max_cycles(tmp_path, monkeypatch):
     """MEDIUM review finding on orchestrate.py:1260: `non_blocking_closed`
     must have the same lifetime as `state.unaddressed_non_blocking`, the
-    list it annotates. `reasona make-plan draft.md --max-cycles 1`:
+    list it annotates. `reasona refine-plan draft.md --max-cycles 1`:
     cycle 0's reviewer FAILs with BLOCKING + NON_BLOCKING, the dev fixes
     the BLOCKING item and closes the NON_BLOCKING one in the same pass, and
     the run goes INCOMPLETE right there (`max_cycles` exhausted) before
@@ -1582,14 +1582,14 @@ def test_dispatch_role_retries_up_to_three_attempts_total_with_the_model_untouch
     )
 
     assert len(calls) == 3  # up to 3 attempts total, worker.md:129
-    assert calls[0]["timeout"] == config_file.MAKE_PLAN_DEFAULTS["dev_dispatch_timeout_s"]
+    assert calls[0]["timeout"] == config_file.REFINE_PLAN_DEFAULTS["dev_dispatch_timeout_s"]
     assert all(c["model"] is model for c in calls)  # the model string is never swapped, any attempt
     assert "exit=124" in text
     assert "dispatch failed" in text
 
 
 def test_dispatch_role_logs_to_cycles_log(tmp_path, monkeypatch):
-    """The pre-existing gap this closes: the entire make-plan pipeline used
+    """The pre-existing gap this closes: the entire refine-plan pipeline used
     its own, unrelated `cycles.jsonl` (`finding_key.append_cycle()`,
     PARSED review findings for convergence tracking only) and never
     recorded a dispatch's own raw outcome (returncode/duration/timed_out)
@@ -1649,20 +1649,20 @@ def test_dispatch_role_uses_the_review_timeout_for_plan_reviewer(tmp_path, monke
         paths=paths, cycle=0,
     )
 
-    assert calls[0]["timeout"] == config_file.MAKE_PLAN_DEFAULTS["review_dispatch_timeout_s"]
+    assert calls[0]["timeout"] == config_file.REFINE_PLAN_DEFAULTS["review_dispatch_timeout_s"]
 
 
 def test_dispatch_role_reads_dev_dispatch_timeout_from_reasona_yaml(tmp_path, monkeypatch):
     """target-repo plan 52 PR 1: the same dispatch-timeout gap
     this project's own `reasona.agent.dispatch.role_dispatch_timeout()`
     closed with a `limits` parameter -- `dispatch_role()` resolves
-    `make_plan: dev_dispatch_timeout_s`/`review_dispatch_timeout_s` fresh
+    `refine_plan: dev_dispatch_timeout_s`/`review_dispatch_timeout_s` fresh
     from `paths.workdir`'s `reasona.yml` and passes the result through."""
     from reasona.agent import dispatch as agent_dispatch
 
     (tmp_path / ".reasona").mkdir(parents=True)
     (tmp_path / ".reasona" / "reasona.yml").write_text(
-        "make_plan:\n  dev_dispatch_timeout_s: 9000\n"
+        "refine_plan:\n  dev_dispatch_timeout_s: 9000\n"
     )
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
@@ -2156,12 +2156,12 @@ def test_a_marker_halts_the_run_immediately_naming_role_spec_and_marker_with_no_
 
 
 @pytest.mark.parametrize(("configured", "expected"), [
-    ("make_plan:\n  exhausted_retries: 3\n  exhausted_retry_wait_s: 60\n", (3, 60)),
+    ("refine_plan:\n  exhausted_retries: 3\n  exhausted_retry_wait_s: 60\n", (3, 60)),
     ("", (15, 1200)),
 ])
-def test_make_plan_hands_its_exhausted_retry_limits_to_the_dispatch(tmp_path, monkeypatch, configured, expected):
+def test_refine_plan_hands_its_exhausted_retry_limits_to_the_dispatch(tmp_path, monkeypatch, configured, expected):
     """`run_role()` waits out an exhausted account by the `limits` it gets;
-    make-plan passed none, so its own `make_plan:` keys never applied."""
+    refine-plan passed none, so its own `refine_plan:` keys never applied."""
     from reasona.agent import dispatch as agent_dispatch
 
     plan = tmp_path / "plan.md"
@@ -2312,7 +2312,7 @@ _TWO_REVIEWERS = ["claude:opus:high", "claude:sonnet:high"]
 
 
 def _run_with_reviewers(tmp_path, monkeypatch, answer, *, review_flags=_TWO_REVIEWERS):
-    """A make-plan run whose reviewer `label` answers `answer(label)`: a
+    """A refine-plan run whose reviewer `label` answers `answer(label)`: a
     RESULT text, or an exception to raise."""
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
@@ -3174,7 +3174,7 @@ _SECTION = "\n## Open decisions (human)\n\n- [key: retry] What retry policy?\n  
 
 
 def _resumable(tmp_path):
-    """A git target whose make-plan run already has its worktree -- what a
+    """A git target whose refine-plan run already has its worktree -- what a
     resume finds. The operator's draft carries one open decision."""
     repo, plan = _git_repo_with_plan(tmp_path)
     plan.write_text(VALID_PLAN + _SECTION, encoding="utf-8")
@@ -3220,7 +3220,7 @@ def test_a_decision_resume_keeps_as_baseline_the_text_it_read(tmp_path, monkeypa
     assert resumed.draft_orig.read_text(encoding="utf-8") == decided
     hdir = plan_history.history_dir(repo, "plan")
     last = json.loads((hdir / plan_history.INDEX).read_text(encoding="utf-8").splitlines()[-1])
-    assert last["event"] == "make-plan-decisions"
+    assert last["event"] == "refine-plan-decisions"
     assert (hdir / last["file"]).read_text(encoding="utf-8") == decided
 
 
@@ -3244,7 +3244,7 @@ def _reseeded(tmp_path):
     new worktree from the converged text."""
     repo, plan, _ = _resumable(tmp_path)
     plan.write_text(_CONVERGED, encoding="utf-8")
-    orchestrate.worktree.remove_run_worktree(repo, "plan", segment=orchestrate.worktree.RunSegment.MAKE)
+    orchestrate.worktree.remove_run_worktree(repo, "plan", segment=orchestrate.worktree.RunSegment.REFINE)
     orchestrate.setup(orchestrate.paths_for(str(plan), repo))
     return repo, plan
 
@@ -3275,7 +3275,7 @@ def test_a_reseed_adds_nothing_to_the_plan_history(tmp_path):
     dev's body would read as authorized."""
     repo, plan, _ = _resumable(tmp_path)
     plan.write_text(_CONVERGED, encoding="utf-8")
-    orchestrate.worktree.remove_run_worktree(repo, "plan", segment=orchestrate.worktree.RunSegment.MAKE)
+    orchestrate.worktree.remove_run_worktree(repo, "plan", segment=orchestrate.worktree.RunSegment.REFINE)
     hdir = plan_history.history_dir(repo, "plan")
     before = {p.name: p.read_bytes() for p in hdir.iterdir()}
 
@@ -3316,7 +3316,7 @@ def test_a_resume_accepts_a_decision_the_runs_last_commit_holds(tmp_path):
     repo, plan, paths = _resumable(tmp_path)
     paths.plan_file.write_text(VALID_PLAN + _SECTION + "  - decided: exponential\n", encoding="utf-8")
     _git(paths.worktree, "add", "-A")
-    _git(paths.worktree, "commit", "-q", "-m", "make-plan: dev fix (cycle 1)")
+    _git(paths.worktree, "commit", "-q", "-m", "refine-plan: dev fix (cycle 1)")
 
     resumed = orchestrate.paths_for(str(plan), repo)
     orchestrate.setup(resumed)
@@ -3334,7 +3334,7 @@ def test_a_resume_commits_the_operators_decision_on_its_own(tmp_path):
     resumed = orchestrate.paths_for(str(plan), repo)
     orchestrate.setup(resumed)
 
-    assert _git(resumed.worktree, "log", "-1", "--format=%s") == "make-plan: operator decisions [key: retry]\n"
+    assert _git(resumed.worktree, "log", "-1", "--format=%s") == "refine-plan: operator decisions [key: retry]\n"
     assert _git(resumed.worktree, "status", "--porcelain") == "?? scratch.txt\n"
 
 
@@ -3400,7 +3400,7 @@ def test_setup_creates_the_run_worktree_with_the_plan_document_inside_it(tmp_pat
 def test_setup_seeds_the_worktree_from_the_operators_uncommitted_edit_not_the_stale_committed_version(tmp_path):
     """review0 CRITICAL finding (orchestrate.py:446): the plan file is
     already git-tracked (`_git_repo_with_plan()` commits it once), then the
-    operator edits it further WITHOUT committing and runs make-plan.
+    operator edits it further WITHOUT committing and runs refine-plan.
     `git worktree add` checks out whatever is COMMITTED at `base` -- so the
     freshly created worktree already has a copy of the plan file at that
     stale commit, and checking `wt_plan_file.exists()` alone (the original
@@ -3440,7 +3440,7 @@ def test_restart_reseeds_the_worktree_from_the_operators_latest_uncommitted_edit
 
 def test_the_rerun_hint_names_the_operators_own_file_not_the_worktree_copy(tmp_path, monkeypatch):
     """review0 HIGH finding (report.py:133): printing `paths.plan_file`
-    (the worktree copy) would have the operator re-run `make-plan` against
+    (the worktree copy) would have the operator re-run `refine-plan` against
     the worktree itself; `paths_for()` would then resolve `repo_root` to
     the worktree, `operator_plan_file == plan_file`, and a later CONVERGED
     would hit `SameFileError` in `_finish_converged()`'s `shutil.copy()`."""
@@ -3472,7 +3472,7 @@ def test_a_zero_commit_git_repo_falls_back_to_running_in_place_instead_of_crashi
     `ensure_run_worktree()` raises `RuntimeError`. `setup()` is called
     OUTSIDE `run()`'s own try/except block (module-level `run()`, before
     its `try:`), so letting that escape would exit `run()` with an
-    uncaught traceback -- `_cmd_make_plan()` has no handling around it --
+    uncaught traceback -- `_cmd_refine_plan()` has no handling around it --
     instead of a `RunResult`."""
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -3651,7 +3651,7 @@ def test_dev_fix_dispatches_with_the_run_worktree_as_its_working_directory(tmp_p
 
 
 def test_dev_fix_reverts_a_decided_tag_dev_wrote_on_its_own(tmp_path, monkeypatch):
-    """The 57-dev/plan-10 report: `make-plan`'s own dev role wrote
+    """The 57-dev/plan-10 report: `refine-plan`'s own dev role wrote
     `decided:` onto an Open-decisions entry it had no business deciding --
     deciding is the operator's step. The fake below plays that dev,
     editing the plan file exactly as a real dispatch would before it ever
@@ -4009,7 +4009,7 @@ def test_a_delivery_failure_on_convergence_aborts_cleanly_instead_of_crashing(tm
     the BLOCKING fixes above): `_finish_converged()` runs inside `run()`'s
     own `try`/`except AbortRun` block, but used to let a plain `OSError`
     (the operator's file went read-only, disk full) escape uncaught, past
-    any `RunResult` `_cmd_make_plan()` could report -- the same class of
+    any `RunResult` `_cmd_refine_plan()` could report -- the same class of
     gap commit 60c558b already closed for `setup()`'s own worktree
     creation."""
     repo, plan = _git_repo_with_plan(tmp_path)
@@ -4368,7 +4368,7 @@ def test_review_step_guard_trip_retries_then_aborts_after_three_attempts(tmp_pat
     except orchestrate.AbortRun as e:
         assert "worktree guard tripped" in str(e)
 
-    assert calls["n"] == config_file.MAKE_PLAN_DEFAULTS["inconclusive_attempts"]  # the three-attempt budget, then abort
+    assert calls["n"] == config_file.REFINE_PLAN_DEFAULTS["inconclusive_attempts"]  # the three-attempt budget, then abort
     assert not (paths.worktree / "rogue.txt").exists()
 
 
@@ -4581,17 +4581,17 @@ def test_worktree_creation_failure_fallback_guard_never_resets_the_operator_chec
 
 
 def _write_limits(root, **limits):
-    """`<root>/.reasona/reasona.yml` with a `make_plan:` block -- the file
+    """`<root>/.reasona/reasona.yml` with a `refine_plan:` block -- the file
     `_limit()` re-reads at every judgment."""
     (root / ".reasona").mkdir(parents=True, exist_ok=True)
-    body = "make_plan:\n" + "".join(f"  {k}: {v}\n" for k, v in limits.items())
+    body = "refine_plan:\n" + "".join(f"  {k}: {v}\n" for k, v in limits.items())
     (root / ".reasona" / "reasona.yml").write_text(body, encoding="utf-8")
 
 
 def test_cycles_from_reasona_yaml_caps_the_loop(tmp_path, monkeypatch):
     """`--max-cycles` was the only way to reach this cap, and a flag is
     fixed for the life of the process. Unflagged, the loop reads
-    `make_plan.cycles` instead."""
+    `refine_plan.cycles` instead."""
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
@@ -4606,7 +4606,7 @@ def test_cycles_from_reasona_yaml_caps_the_loop(tmp_path, monkeypatch):
     result = orchestrate.run(str(plan), workdir=tmp_path)
 
     assert result.outcome == "INCOMPLETE"
-    assert result.cycles == 2  # not MAKE_PLAN_DEFAULTS["cycles"], which is 8
+    assert result.cycles == 2  # not REFINE_PLAN_DEFAULTS["cycles"], which is 8
     assert result.max_cycles is None  # nothing was pinned -- report.py must not echo a flag
 
 
@@ -4834,7 +4834,7 @@ def test_the_document_is_delivered_even_when_the_base_cannot_be_advanced(tmp_pat
 
 def _main_revises_plan(tmp_path, repo, edit):
     """Another clone lands `edit(text)` of the plan on `origin/main` -- a PR
-    unit revising the plan while make-plan runs. `text` is the file as
+    unit revising the plan while refine-plan runs. `text` is the file as
     committed, line endings included."""
     clone = tmp_path / "unit"
     subprocess.run(["git", "clone", "-q", str(_origin_of(repo)), str(clone)], check=True)
@@ -5156,11 +5156,11 @@ def test_copy_back_keeps_a_decision_the_operator_made_during_the_run(tmp_path):
     assert "decided: exponential" in plan.read_text(encoding="utf-8")
 
 
-def test_make_plan_hands_its_exhausted_retry_limits_to_the_warmup(tmp_path, monkeypatch):
+def test_refine_plan_hands_its_exhausted_retry_limits_to_the_warmup(tmp_path, monkeypatch):
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
     (tmp_path / ".reasona").mkdir(exist_ok=True)
-    (tmp_path / ".reasona" / "reasona.yml").write_text("make_plan:\n  exhausted_retries: 3\n")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("refine_plan:\n  exhausted_retries: 3\n")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     paths = orchestrate.paths_for(str(plan), tmp_path)
     orchestrate.setup(paths)

@@ -164,7 +164,7 @@ def test_a_real_external_referencer_is_still_flagged_even_when_the_plan_also_men
 
 
 def _plan_in_a_run_worktree(tmp_path):
-    """make-plan's shape: the plan it checks is the copy in its run
+    """refine-plan's shape: the plan it checks is the copy in its run
     worktree, and the files it reads are the operator's checkout. A plan
     beside it under `docs/plans/` cites the moved document too."""
     repo = tmp_path / "repo"
@@ -181,7 +181,7 @@ def _plan_in_a_run_worktree(tmp_path):
 
 
 def test_a_plan_beside_the_run_worktrees_copy_is_never_a_referencer(tmp_path):
-    """project-e plan 66 make-plan: the plan's path was taken against the
+    """project-e plan 66 refine-plan: the plan's path was taken against the
     operator's checkout, so the copy in the run worktree read as
     `.worktrees/.../_run/docs/plans/...`, and every plan under `docs/plans/`
     was listed as a referencer (a replay: 478 cited places, 382 without)."""

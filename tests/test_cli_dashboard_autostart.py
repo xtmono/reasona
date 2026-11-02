@@ -1,4 +1,4 @@
-"""`run-plan`/`make-plan` auto-start a live dashboard alongside their own
+"""`run-plan`/`refine-plan` auto-start a live dashboard alongside their own
 console output -- these tests exercise `cli._maybe_start_dashboard()`'s
 own wiring (the `--no-dashboard` opt-out, host/port flag plumbing, the
 "dashboard live at ..." line, and a bind failure never aborting the real
@@ -23,9 +23,9 @@ def test_run_plan_flags_default_dashboard_on(tmp_path):
     assert config_file.RUN_PLAN.options["dashboard_port"] == 8765
 
 
-def test_make_plan_flags_default_dashboard_on(tmp_path):
+def test_refine_plan_flags_default_dashboard_on(tmp_path):
     parser = cli.build_parser()
-    args = parser.parse_args(["make-plan", "plan.md"])
+    args = parser.parse_args(["refine-plan", "plan.md"])
     assert args.no_dashboard is False
     # The host/port flags default to None, not to their values: an unpassed
     # flag has to be distinguishable from one passed at the default, or the
@@ -33,8 +33,8 @@ def test_make_plan_flags_default_dashboard_on(tmp_path):
     # values themselves live in the scope.
     assert args.opt_dashboard_host is None
     assert args.opt_dashboard_port is None
-    assert config_file.MAKE_PLAN.options["dashboard_host"] == "0.0.0.0"
-    assert config_file.MAKE_PLAN.options["dashboard_port"] == 8765
+    assert config_file.REFINE_PLAN.options["dashboard_host"] == "0.0.0.0"
+    assert config_file.REFINE_PLAN.options["dashboard_port"] == 8765
 
 
 def test_run_plan_auto_starts_the_dashboard_with_run_plan_mode(monkeypatch, tmp_path, capsys):
@@ -128,7 +128,7 @@ def test_run_plan_survives_a_dashboard_bind_failure(monkeypatch, tmp_path, capsy
     assert "could not start the live dashboard" in capsys.readouterr().err
 
 
-def test_make_plan_auto_starts_the_dashboard_with_make_plan_mode(monkeypatch, tmp_path):
+def test_refine_plan_auto_starts_the_dashboard_with_refine_plan_mode(monkeypatch, tmp_path):
     calls = []
 
     def fake_start(workdir, plan_name, plan_text, *, host, port, mode):
@@ -139,12 +139,12 @@ def test_make_plan_auto_starts_the_dashboard_with_make_plan_mode(monkeypatch, tm
 
     plan = tmp_path / "draft.md"
     plan.write_text("\n", encoding="utf-8")  # too empty -- run() ABORTs fast, cheaply
-    cli.main(["make-plan", str(plan), "--workdir", str(tmp_path)])
+    cli.main(["refine-plan", str(plan), "--workdir", str(tmp_path)])
 
-    assert calls == ["make-plan"]
+    assert calls == ["refine-plan"]
 
 
-def test_make_plan_skips_autostart_for_a_missing_plan_file(monkeypatch, tmp_path):
+def test_refine_plan_skips_autostart_for_a_missing_plan_file(monkeypatch, tmp_path):
     """`plan_orchestrate.run()` itself turns a missing `plan_file` into a
     graceful ABORT -- the dashboard autostart must not read it first and
     blow up with an unhandled FileNotFoundError instead."""
@@ -152,7 +152,7 @@ def test_make_plan_skips_autostart_for_a_missing_plan_file(monkeypatch, tmp_path
     monkeypatch.setattr(dashboard_server, "start_background", lambda *a, **kw: calls.append(1) or (None, ""))
 
     missing = tmp_path / "nope.md"
-    rc = cli.main(["make-plan", str(missing), "--workdir", str(tmp_path)])
+    rc = cli.main(["refine-plan", str(missing), "--workdir", str(tmp_path)])
 
     assert rc == 1
     assert calls == []

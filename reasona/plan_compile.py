@@ -241,7 +241,7 @@ def _section_end(headings: list[int], start: int, length: int) -> int:
 def pr_sections(text: str) -> list[tuple[re.Match, int]]:
     """Every top-level `## PR <n>:` heading in `text`, with the offset its
     section ends at (`_section_end()`). The one reading of a PR section's
-    bounds, for `run-plan` and `make-plan` alike: a fenced `## PR 1:
+    bounds, for `run-plan` and `refine-plan` alike: a fenced `## PR 1:
     example` quoted by another unit would otherwise add a unit, or replace
     unit 1's own section."""
     headings = _top_headings(text)

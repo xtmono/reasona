@@ -14,7 +14,7 @@ RESULT/CHANGES/BASELINE/FILES -- exact shape repeated in full at the end of this
 $plan_format_block
 
 Where the block above would change a PR's scope -- its sizing or authoring rules -- keep the source's
-PR as it is. Restructuring its shape is this pass's whole job; re-scoping it is `reasona make-plan`'s.
+PR as it is. Restructuring its shape is this pass's whole job; re-scoping it is `reasona refine-plan`'s.
 
 Work in this order:
 
@@ -43,4 +43,4 @@ FILES: <the file names you wrote into the staging directory, comma-separated>
 === END ===
 Write your result EXACTLY to this file (create it, overwrite if present): $result_path
 RESULT = FAIL only when the source is not a decomposed plan at all (say so in CHANGES) -- authoring
-one is `reasona make-plan`'s job, not this pass's.
+one is `reasona refine-plan`'s job, not this pass's.

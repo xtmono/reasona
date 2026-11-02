@@ -245,7 +245,7 @@ def test_a_dangling_doc_reference_blocks_review_as_a_safety_net(tmp_path, rust_d
     """The 61-dev report (project-e plan 60 PR 6): a unit moved a section out of
     `docs/deployment.md` while `config.yaml`'s own comment still pointed at
     it, undeclared in the unit's `files:` -- undetected until the final
-    check deadlocked with no new commit possible. `make-plan`'s own
+    check deadlocked with no new commit possible. `refine-plan`'s own
     ADVISORY pass (`plan.doc_move_check.check()`) is the prevention; this
     is the safety net for whatever it missed, BLOCKING at review time on
     the same detector, scoped to what THIS unit's own diff (base -> HEAD)
@@ -1124,7 +1124,7 @@ def test_review_cycle_folds_advisory_findings_into_the_dev_fix_prompt(tmp_path, 
     """ADVISORY findings used to vanish entirely once review returned --
     never shown to dev, only their COUNT ever reaching a log. Folded into
     the fix dispatch as an optional ask, same as `plan/roles.py`'s
-    `non_blocking_block` already does for the make-plan pipeline."""
+    `non_blocking_block` already does for the refine-plan pipeline."""
     seen_prompts: list[str] = []
 
     def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):

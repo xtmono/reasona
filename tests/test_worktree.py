@@ -154,11 +154,11 @@ def test_run_worktree_path_is_a_sibling_of_a_unit_worktree_for_the_same_plan(tmp
 @pytest.mark.parametrize("segment", list(worktree.RunSegment))
 def test_run_and_unit_worktrees_coexist_for_each_run_segment(tmp_path, segment):
     """The reason `run_worktree_path()`/`run_branch_name()` carry a final
-    segment (`RunSegment.MAKE`'s `_run` here) rather than stopping at the
+    segment (`RunSegment.REFINE`'s `_run` here) rather than stopping at the
     plan name: git stores refs as a hierarchical directory tree, so
     `refs/heads/reasona/<plan>` (a file) and
     `refs/heads/reasona/<plan>/<stage>` (a directory) cannot coexist.
-    `make-plan` and `run-plan` both derive `plan_name` from the plan
+    `refine-plan` and `run-plan` both derive `plan_name` from the plan
     document's filename stem, so the same plan name is the ordinary case,
     not an edge case -- this must succeed in either creation order, for
     whichever `RunSegment` member is in play."""
@@ -367,14 +367,14 @@ def test_run_worktree_path_and_branch_reject_a_non_run_segment(tmp_path):
 
 
 def test_ensure_run_worktree_creates_one_checkout_per_segment_for_the_same_plan(tmp_path):
-    """`RunSegment.MAKE` and `RunSegment.SHIP` must coexist for one plan
+    """`RunSegment.REFINE` and `RunSegment.SHIP` must coexist for one plan
     name the same way a run and a unit worktree do -- two real checkouts on
     two distinct branches, neither `git worktree add` call failing on the
     other's ref."""
     repo = _repo(tmp_path)
 
     make_path, make_branch = worktree.ensure_run_worktree(
-        repo, "my-plan", base="main", segment=worktree.RunSegment.MAKE,
+        repo, "my-plan", base="main", segment=worktree.RunSegment.REFINE,
     )
     ship_path, ship_branch = worktree.ensure_run_worktree(
         repo, "my-plan", base="main", segment=worktree.RunSegment.SHIP,
@@ -387,10 +387,10 @@ def test_ensure_run_worktree_creates_one_checkout_per_segment_for_the_same_plan(
 
 def test_remove_run_worktree_removes_only_the_given_segment(tmp_path):
     repo = _repo(tmp_path)
-    make_path, _ = worktree.ensure_run_worktree(repo, "my-plan", base="main", segment=worktree.RunSegment.MAKE)
+    make_path, _ = worktree.ensure_run_worktree(repo, "my-plan", base="main", segment=worktree.RunSegment.REFINE)
     ship_path, _ = worktree.ensure_run_worktree(repo, "my-plan", base="main", segment=worktree.RunSegment.SHIP)
 
-    worktree.remove_run_worktree(repo, "my-plan", segment=worktree.RunSegment.MAKE)
+    worktree.remove_run_worktree(repo, "my-plan", segment=worktree.RunSegment.REFINE)
 
     assert not make_path.is_dir()
     assert ship_path.is_dir()

@@ -695,7 +695,7 @@ def fast_forward_base(repo_root: Path, *, base: str = "origin/main") -> tuple[bo
     `origin/<base>` and leaves the checkout the operator actually reads
     behind. Nothing in the pipeline needs that checkout -- every worktree
     is cut from `origin/<base>` -- so this is for the human, and for the
-    NEXT command: `make-plan` and `ship-plan` seed their worktrees from
+    NEXT command: `refine-plan` and `ship-plan` seed their worktrees from
     `origin/<base>` too, but an operator reading `git log` in the repo
     root sees a run's own merges only if this runs.
 
@@ -978,7 +978,7 @@ def _clear_base_copies(repo_root: Path, base: str, porcelain_z: str) -> bool:
     so a fast-forward to `base` lands on a clean tree -- only when every
     dirty path is one, else nothing is touched.
 
-    What `make-plan` delivers into the operator's checkout, `ship-plan`
+    What `refine-plan` delivers into the operator's checkout, `ship-plan`
     merges, and `ship-plan` delivers there again itself: a dirty file the
     fast-forward would only write back byte for byte. Only a plain edit
     (` M`) or an untracked file (`??`) qualifies; a staged, deleted or
@@ -2059,7 +2059,7 @@ def _report_undeclared_files(
     and the plan document itself read as
     undeclared -- project-e plan 65-1: 89 reported, 71 widened by the unit, 17
     the plan document, 1 really undeclared. What the unit widened is
-    reported apart: it is how far make-plan's `files:` fell short."""
+    reported apart: it is how far refine-plan's `files:` fell short."""
     declared = getattr(unit, "files", None)
     if not declared:
         return

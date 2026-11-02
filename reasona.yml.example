@@ -37,7 +37,7 @@ dev-models:                        # run-plan (all 7) + ship-plan (`dev` only)
   final_audit: claude:opus:high    # reads the whole PR fresh, with no prior context
   dev_escalation: claude:opus:high # replaces `dev` when a finding survives a fix
 
-plan-models:                       # make-plan
+plan-models:                       # refine-plan
   dev: claude:opus:high            # authors and revises the plan document
   review: claude:opus:high         # reads it against the codebase; comma-separate to fan out
   final_audit: claude:opus:high    # the closing pass over the converged document
@@ -55,9 +55,9 @@ dev-profile-map: {}
 #   "services/**/*.py": python-dev
 #   "**/*.go": go-dev
 
-# The same choice for make-plan and make-prd. `default-plan` is the one that
+# The same choice for refine-plan and make-prd. `default-plan` is the one that
 # ships and assumes no language; any other name is a directory of your own.
-# Per run: `make-plan --profile <name>`, or REASONA_PLAN_PROFILE.
+# Per run: `refine-plan --profile <name>`, or REASONA_PLAN_PROFILE.
 plan-profile: default-plan
 
 # A shipped profile's prompts are changed from files beside this one, not from
@@ -166,7 +166,7 @@ run_plan:                        # models: `dev-models:` above, all 7 roles
   dashboard_host: 0.0.0.0        # live dashboard bind address
   dashboard_port: 8765           # live dashboard port
 
-make_plan:                       # models: `plan-models:` above
+refine_plan:                     # models: `plan-models:` above
   cycles: 8                      # dev <-> review rounds over the document
   format_fixes: 3                # retries when the format gate rejects it
   inconclusive_attempts: 3       # retries when a role answers nothing readable

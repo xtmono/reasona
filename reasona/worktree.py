@@ -47,7 +47,7 @@ was created -- a real incident, worked around for one release
 (`worktree.discard_synced_config()`, reverted here) before this removal
 closed the gap at the root instead.
 
-**`make-plan` and `ship-plan` each get a worktree of their own, and neither
+**`refine-plan` and `ship-plan` each get a worktree of their own, and neither
 is a unit worktree.** `ensure_run_worktree()`/`remove_run_worktree()` below
 are a sibling pair over the same shared internals
 (`_create_worktree_or_raise()`, `_remove_worktree()`), keyed by plan name
@@ -204,7 +204,7 @@ class RunSegment(enum.Enum):
     finality is load-bearing.
     """
 
-    MAKE = "_run"
+    REFINE = "_run"
     #: `ship-plan`'s own segment.
     SHIP = "_ship"
     #: A detached checkout of the base a unit synced with -- `base_checkout()`.
@@ -225,12 +225,12 @@ def _segment_value(segment: RunSegment) -> str:
 
 
 def run_worktree_path(
-    workdir: str | Path, plan_name: str, *, segment: RunSegment = RunSegment.MAKE,
+    workdir: str | Path, plan_name: str, *, segment: RunSegment = RunSegment.REFINE,
 ) -> Path:
     return Path(workdir) / ".worktrees" / plan_name / _segment_value(segment)
 
 
-def run_branch_name(plan_name: str, *, segment: RunSegment = RunSegment.MAKE) -> str:
+def run_branch_name(plan_name: str, *, segment: RunSegment = RunSegment.REFINE) -> str:
     return f"reasona/{plan_name}/{_segment_value(segment)}"
 
 
@@ -256,10 +256,10 @@ def _is_own_worktree(path: Path) -> bool:
 
 def ensure_run_worktree(
     workdir: str | Path, plan_name: str, *, base: str = "origin/main",
-    segment: RunSegment = RunSegment.MAKE,
+    segment: RunSegment = RunSegment.REFINE,
 ) -> tuple[Path, str]:
     """Create (or, on resume, reuse) a command's own worktree+branch for a
-    non-unit stage -- `make-plan` under `RunSegment.MAKE`, `ship-plan`
+    non-unit stage -- `refine-plan` under `RunSegment.REFINE`, `ship-plan`
     under `RunSegment.SHIP`.
 
     Sibling to `ensure_unit_worktree()` over shared internals
@@ -299,7 +299,7 @@ def ensure_run_worktree(
 
 
 def remove_run_worktree(
-    workdir: str | Path, plan_name: str, *, segment: RunSegment = RunSegment.MAKE,
+    workdir: str | Path, plan_name: str, *, segment: RunSegment = RunSegment.REFINE,
 ) -> None:
     """Best-effort cleanup after a run for the given `segment` has
     finished, mirroring `remove_unit_worktree()` -- including reaping any

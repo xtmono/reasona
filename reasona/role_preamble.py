@@ -6,7 +6,7 @@ want -- but only `claude` documents one. `codex`, `agy`, `cursor`, `opencode`,
 `omp`, `ocr` and `muse` do not (dev-ralf `reference/dispatch.md` lists every
 flag each of them takes, and a system-prompt flag is not among them), and this
 project's
-own `.reasona/reasona.yml` already runs `make-plan`'s reviewer on `codex`.
+own `.reasona/reasona.yml` already runs `refine-plan`'s reviewer on `codex`.
 Putting the rules in a channel only one adapter has would mean the guarantee
 silently weakens the moment a role moves to another tool -- and nothing would
 say so. Carrying them in the prompt body is uniform across every adapter, which
@@ -128,7 +128,7 @@ def role_kind(role: str) -> str:
     """`"dev"` for a code-writing role, `"review"` for everything else.
 
     Only the dev/review split is derivable from a the former framework role name; `"doc"`
-    has no role name of its own (make-plan's document roles are dispatched under
+    has no role name of its own (refine-plan's document roles are dispatched under
     the same `dev` name reasona uses for code) and is always passed
     explicitly by `reasona.plan`.
     """

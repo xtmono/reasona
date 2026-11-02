@@ -76,10 +76,10 @@ def write_result_log(log_path: Path, text: str) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_auto_dashboard(monkeypatch):
-    """`run-plan`/`make-plan` auto-start a live dashboard (a real socket
+    """`run-plan`/`refine-plan` auto-start a live dashboard (a real socket
     bind, on a background thread) by default -- never wanted while running
     the test suite, which calls `cli.main(["run-plan", ...])`/
-    `cli.main(["make-plan", ...])` dozens of times and would otherwise
+    `cli.main(["refine-plan", ...])` dozens of times and would otherwise
     leak daemon threads and bound sockets (incrementing ports) across the
     whole run.
 
@@ -87,7 +87,7 @@ def _no_auto_dashboard(monkeypatch):
     `cli._maybe_start_dashboard()` -- that keeps the CLI's own wiring
     (the `--no-dashboard` check, the try/except around a bind failure,
     the "dashboard live at ..." line) exercised by every run-plan/
-    make-plan test as normal, real coverage of it lives in
+    refine-plan test as normal, real coverage of it lives in
     `tests/test_cli_dashboard_autostart.py`, which re-patches this same
     seam to assert on the call.
     """

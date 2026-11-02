@@ -97,7 +97,7 @@ def test_a_clean_plan_lands_with_no_advisories(repo, source, tmp_path, monkeypat
 
 
 def test_a_delivered_plan_reports_its_advisories_and_is_left_as_written(repo, source, tmp_path, monkeypatch):
-    """64-plan: advisories used to surface first as a BLOCKING make-plan
+    """64-plan: advisories used to surface first as a BLOCKING refine-plan
     review finding, a cycle later than the operator could have acted."""
     shared = _plan(2).replace("files: [src/p1.py]", "files: [docs/x.md]").replace("files: [src/p2.py]", "files: [docs/x.md]")
     _fake(monkeypatch, [({"09-sample.md": shared}, _result(2, ["09-sample.md"]))])
@@ -140,7 +140,7 @@ def test_a_file_with_no_manifest_goes_back_to_the_dev(repo, source, tmp_path, mo
 
 def test_a_plan_still_failing_after_its_fix_passes_writes_nothing(repo, source, tmp_path, monkeypatch):
     (repo / ".reasona").mkdir()
-    (repo / ".reasona" / "reasona.yml").write_text("make_plan:\n  format_fixes: 1\n", encoding="utf-8")
+    (repo / ".reasona" / "reasona.yml").write_text("refine_plan:\n  format_fixes: 1\n", encoding="utf-8")
     wrong = ({"09-sample.md": _plan(1)}, _result(2, ["09-sample.md"]))
     calls = _fake(monkeypatch, [wrong, wrong])
     out = tmp_path / "out"

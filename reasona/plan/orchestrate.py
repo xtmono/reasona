@@ -64,16 +64,16 @@ from reasona.plan import check_plan, finding_key, format_gate, model_config, par
 from reasona.plan.model_config import ResolvedModel
 from reasona.plan.roles import DevResult, Finding, ReviewResult
 
-# Every cap and timeout this module runs under is a `make_plan:` key
+# Every cap and timeout this module runs under is a `refine_plan:` key
 # resolved through `_limit()`, never a constant here: the per-role dispatch
 # budget (`dev_dispatch_timeout_s` for `dev`, `review_dispatch_timeout_s`
 # for `plan_reviewer` -- plan-ralf's own `reference/dispatch.md` raised the
 # first 1800s -> 3600s on `rationale.md`'s measurement of dev peaking at
 # 1423s), the FORMAT_GATE fix cap (`format_fixes`), the INCONCLUSIVE
 # retry budget (`inconclusive_attempts`) and `run()`'s own loop cap
-# (`cycles`). Their defaults live once, in `config_file.MAKE_PLAN_DEFAULTS`.
+# (`cycles`). Their defaults live once, in `config_file.REFINE_PLAN_DEFAULTS`.
 
-#: `ensure_run_worktree()`'s own `base` for `make-plan`'s run worktree --
+#: `ensure_run_worktree()`'s own `base` for `refine-plan`'s run worktree --
 #: the same `origin/main` every dev-half unit worktree uses, so a plan is
 #: authored and reviewed against the tree its own PRs will be cut from.
 #:
@@ -105,12 +105,12 @@ SESSION_HALF = "plan"
 #: extra unit segment; see `session_store._unit_dir()`'s own docstring.
 SESSION_STAGE = ""
 
-#: `cycles_log.record_dispatch()`'s own `stage_name` for every make-plan
-#: dispatch -- mirrors `ship_plan.STAGE_NAME` (`"ship-plan"`): make-plan has
+#: `cycles_log.record_dispatch()`'s own `stage_name` for every refine-plan
+#: dispatch -- mirrors `ship_plan.STAGE_NAME` (`"ship-plan"`): refine-plan has
 #: no per-PR-unit sublevel either (see `SESSION_STAGE`'s own docstring
 #: above), so there is no `"pr-1"`-shaped identity to key dispatches under,
 #: only this run as a whole.
-CYCLES_LOG_STAGE_NAME = "make-plan"
+CYCLES_LOG_STAGE_NAME = "refine-plan"
 
 #: `session_store`'s own key for the dev role's session -- one conversation
 #: per run, resumed by both `consolidate()` and every `dev_fix()` cycle
@@ -128,7 +128,7 @@ REVIEW_SESSION_ROLE = "review"
 #: WHICH dispatch a role's session serves (`DEV_SESSION_ROLE` backs both a
 #: `main`-phase and a `final`-phase fix), so `dispatch_role()`'s own caller
 #: names it -- this map would only ever be wrong for one of the two if it
-#: tried to fix a single phase per role. `make-plan`'s `final` phase has no
+#: tried to fix a single phase per role. `refine-plan`'s `final` phase has no
 #: round coordinate of its own (docs/plans/03-run-log-naming.md's own note:
 #: "one audit per pass, and one fix after it -- so its pass number IS its
 #: cycle"), so its warmup carries no `scope` either.
@@ -139,30 +139,30 @@ _WARMUP_NAMING: dict[str, tuple[str, str | None]] = {
 }
 
 
-#: The `make_plan:` keys `agent.exhaustion.retry()` reads, handed to every
+#: The `refine_plan:` keys `agent.exhaustion.retry()` reads, handed to every
 #: dispatch and warmup.
 _EXHAUSTED_KEYS = ("exhausted_retries", "exhausted_retry_wait_s")
 
 
 def _limit(paths: "RunPaths", name: str) -> int:
-    """One `make_plan:` key, resolved fresh against the TARGET repo this run
+    """One `refine_plan:` key, resolved fresh against the TARGET repo this run
     reconciles against (`paths.workdir`, the same root every other config
     read anchors to) -- never reasona's own install location, and never
     cached. Every caller reads it at the judgment it bounds, so editing
     `reasona.yml` mid-run changes the very next decision.
 
-    `make-plan` reads its OWN section, not `run-plan`'s: the two share key
+    `refine-plan` reads its OWN section, not `run-plan`'s: the two share key
     names (`inconclusive_attempts`, both dispatch timeouts) for rules that
-    are genuinely different -- see `config_file.MAKE_PLAN_DEFAULTS`."""
+    are genuinely different -- see `config_file.REFINE_PLAN_DEFAULTS`."""
     return config_file.resolve_limit(
-        config_file.MAKE_PLAN, name,
+        config_file.REFINE_PLAN, name,
         project_cfg=config_file.load_project(paths.workdir), global_cfg=config_file.load_global(),
     )
 
 
 def _dispatch_attempts(paths: "RunPaths") -> int:
     """How many times ONE dispatch (or one guard-checked step) may be tried
-    in total -- `make_plan.inconclusive_attempts`, worker.md:129's
+    in total -- `refine_plan.inconclusive_attempts`, worker.md:129's
     three-attempt rule. Resolved at each loop's ENTRY, not per attempt: a
     budget the loop is already spending cannot shrink out from under the
     attempt in flight."""
@@ -171,7 +171,7 @@ def _dispatch_attempts(paths: "RunPaths") -> int:
 
 def _cycle_cap(paths: "RunPaths", pinned: int | None) -> int:
     """`run()`'s convergence-loop cap: `--max-cycles` when the operator
-    pinned one, otherwise `make_plan.cycles` as it reads right now.
+    pinned one, otherwise `refine_plan.cycles` as it reads right now.
     See `run()`'s own docstring for why the flag can only be the pin."""
     if pinned is not None:
         return pinned
@@ -242,7 +242,7 @@ class RunResult:
     final_audit_flag: str | None = None
     profile_flag: str | None = None
     # `None` when the operator gave no `--max-cycles` -- the run tracked
-    # `make_plan.cycles` live instead, and `report.py` must not echo
+    # `refine_plan.cycles` live instead, and `report.py` must not echo
     # a flag that would PIN the next run to whatever this one happened to
     # end on.
     max_cycles: int | None = None
@@ -297,7 +297,7 @@ def paths_for(plan_file: str | Path, workdir: str | Path) -> RunPaths:
 
 def _write_run_meta(paths: RunPaths, max_cycles: int) -> None:
     """This process's own pid/started_at/paths -- read back by
-    `dashboard_state.collect_make_plan_state()` for the dashboard's "Run
+    `dashboard_state.collect_refine_plan_state()` for the dashboard's "Run
     info" panel. Deliberately NOT part of `state.py`'s `State`: that is
     resumable run progress, while a pid/start-time is this ONE process
     invocation's own identity and must be overwritten every time `run()`
@@ -359,8 +359,8 @@ def clear_run(paths: RunPaths) -> list[str]:
         for record in records:
             shutil.move(str(record), kept / record.name)
     session_store.clear(paths.workdir, paths.plan_name, [SESSION_STAGE], half=SESSION_HALF)
-    worktree.remove_run_worktree(paths.workdir, paths.plan_name, segment=worktree.RunSegment.MAKE)
-    leftover = worktree.run_worktree_path(paths.workdir, paths.plan_name, segment=worktree.RunSegment.MAKE)
+    worktree.remove_run_worktree(paths.workdir, paths.plan_name, segment=worktree.RunSegment.REFINE)
+    leftover = worktree.run_worktree_path(paths.workdir, paths.plan_name, segment=worktree.RunSegment.REFINE)
     if leftover.is_dir():
         return [f"--restart could not remove the existing run worktree at {leftover} -- this run will reuse it instead of starting fresh"]
     return []
@@ -646,7 +646,7 @@ def dispatch_role(
     exists to remove -- see `docs/ARCHITECTURE.md` §3.92.
 
     `stage_name` is the run `cycles_log` files this dispatch under --
-    `make-plan`'s own by default; `make-prd` passes its own.
+    `refine-plan`'s own by default; `make-prd` passes its own.
     """
     dispatch_cwd = cwd or paths.worktree
     result_path = group.out
@@ -695,7 +695,7 @@ def dispatch_role(
             time.sleep(agent_dispatch.RETRY_BACKOFF_SECONDS)
         run_artifacts.rotate(*group.paths())
         # Re-resolved every attempt, same reasoning as every other live
-        # `make_plan` read in this module -- a `reasona.yml` edit
+        # `refine_plan` read in this module -- a `reasona.yml` edit
         # changes the very next attempt, not just the next process launch.
         limit_key = "dev_dispatch_timeout_s" if role == "dev" else "review_dispatch_timeout_s"
         timeout = _limit(paths, limit_key)
@@ -707,7 +707,7 @@ def dispatch_role(
             session_id=session_id, new_session=new_session,
         )
         # Was never recorded to `cycles_log` at all before this -- the
-        # entire make-plan pipeline used its own, unrelated `cycles.jsonl`
+        # entire refine-plan pipeline used its own, unrelated `cycles.jsonl`
         # (`finding_key.append_cycle()`, PARSED review findings for
         # convergence tracking) and nothing recorded the raw dispatch's own
         # outcome anywhere. No parsed verdict is available yet at this
@@ -827,7 +827,7 @@ def setup(paths: RunPaths) -> list[str]:
 
     `draft.orig.md` is captured from `paths.operator_plan_file` BEFORE the
     redirect below, and lands under `paths.rundir` -- outside the worktree
-    on purpose (`worktree.py`'s own docstring, "`make-plan` and `ship-plan`
+    on purpose (`worktree.py`'s own docstring, "`refine-plan` and `ship-plan`
     each get a worktree of their own"): it is the baseline a revert compares
     against and the operator's own text, and a later PR resets this
     worktree wholesale on ship, which would make an in-worktree baseline
@@ -879,17 +879,17 @@ def setup(paths: RunPaths) -> list[str]:
     paths.logdir.mkdir(parents=True, exist_ok=True)
     if not paths.draft_orig.exists():
         shutil.copy(paths.operator_plan_file, paths.draft_orig)
-        _record_operator(paths, "make-plan-start", paths.operator_plan_file.read_text(encoding="utf-8"))
+        _record_operator(paths, "refine-plan-start", paths.operator_plan_file.read_text(encoding="utf-8"))
     elif not plan_history.has_records(paths.workdir, paths.plan_name):
         # A run this history did not exist for yet: its baseline is the
         # operator's text the run started from.
-        _record_operator(paths, "make-plan-start", paths.draft_orig.read_text(encoding="utf-8"))
+        _record_operator(paths, "refine-plan-start", paths.draft_orig.read_text(encoding="utf-8"))
     if not paths.is_git_repo:
         return warnings
-    existed = worktree.run_worktree_path(paths.workdir, paths.plan_name, segment=worktree.RunSegment.MAKE).is_dir()
+    existed = worktree.run_worktree_path(paths.workdir, paths.plan_name, segment=worktree.RunSegment.REFINE).is_dir()
     try:
         wt_path, _branch = worktree.ensure_run_worktree(
-            paths.workdir, paths.plan_name, base=RUN_WORKTREE_BASE, segment=worktree.RunSegment.MAKE,
+            paths.workdir, paths.plan_name, base=RUN_WORKTREE_BASE, segment=worktree.RunSegment.REFINE,
         )
     except RuntimeError as exc:
         warnings.append(f"could not create the run worktree, running in place instead: {exc}")
@@ -943,13 +943,13 @@ def _take_operator_decisions(paths: RunPaths, wt_plan_file: Path) -> list[str]:
         ) from exc
     plan_doc.rewrite(wt_plan_file, revised)
     paths.draft_orig.write_bytes(operator_bytes)
-    _record_operator(paths, "make-plan-decisions", operator)
+    _record_operator(paths, "refine-plan-decisions", operator)
     if not keys:
         return []
 
     # A commit of its own: left uncommitted, the next reviewer's `git diff`
     # and then dev's own commit showed the decision as dev's (62-1-dev).
-    _commit_worktree(paths, f"make-plan: operator decisions [key: {'], [key: '.join(keys)}]", only=wt_plan_file)
+    _commit_worktree(paths, f"refine-plan: operator decisions [key: {'], [key: '.join(keys)}]", only=wt_plan_file)
     return [f"took the decision(s) on {', '.join(keys)} from {paths.operator_plan_file}"]
 
 
@@ -1151,7 +1151,7 @@ def _record_cited_changes(paths: RunPaths, changes: list[open_decisions.CitedCha
 
 
 def _revert_self_decided(paths: RunPaths, before_text: str, operator_text: str) -> tuple[str, ...]:
-    """Undo any `decided:` `make-plan`'s own dev role just added to
+    """Undo any `decided:` `refine-plan`'s own dev role just added to
     `paths.plan_file` relative to `before_text` (the plan as it stood right
     before dispatching dev this turn) -- the 57-dev/plan-10 report:
     deciding is the operator's step, and nothing upstream of this point
@@ -1210,7 +1210,7 @@ def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
         _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
     _guard_decided_entries(paths, before_text)
     dr.self_decided_reverted = _revert_self_decided(paths, before_text, operator_text)
-    _commit_worktree(paths, "make-plan: consolidation pass")
+    _commit_worktree(paths, "refine-plan: consolidation pass")
     return dr
 
 
@@ -1252,7 +1252,7 @@ def dev_fix(
     _guard_decided_entries(paths, before_text)
     dr.self_decided_reverted = _revert_self_decided(paths, before_text, operator_text)
     dr.plan_unchanged = paths.plan_file.read_text(encoding="utf-8") == before_text
-    _commit_worktree(paths, f"make-plan: dev fix (cycle {cycle})")
+    _commit_worktree(paths, f"refine-plan: dev fix (cycle {cycle})")
     return dr
 
 
@@ -1510,7 +1510,7 @@ def review_all(
 
 
 def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: int, prior: ReviewResult | None, dev_changes: str | None) -> tuple[ReviewResult, list[str]]:
-    # make-plan's `final` phase has no round coordinate of its own -- one
+    # refine-plan's `final` phase has no round coordinate of its own -- one
     # audit per pass, and one fix after it -- so the pass number IS this
     # dispatch's cycle (docs/plans/03-run-log-naming.md's own note). No
     # more `out_stem` divergence: the answer, the log and the prompt all
@@ -1812,7 +1812,7 @@ def _drive_format_gate(
     from_final_review: bool = False, pass_number: int | None = None,
 ) -> tuple[dict, tuple[str, ...]]:
     """Bound format-only fixes to `max_attempts` (SKILL.md FORMAT_GATE,
-    `make_plan.format_fixes`) -- and, within EACH attempt, retry a
+    `refine_plan.format_fixes`) -- and, within EACH attempt, retry a
     dev RESULT FAIL once
     before giving up (SKILL.md "Errors": "Dev returns RESULT FAIL ->
     re-dispatch once; still FAIL -> ABORT" applies to every dev dispatch,
@@ -1993,7 +1993,7 @@ def _finish_converged(paths: RunPaths) -> list[str]:
             warnings.append(absorbed)
         if paths.operator_plan_file.is_file():
             shutil.copy(paths.operator_plan_file, paths.rundir / "operator.pre-copyback.md")
-            _record_operator(paths, "make-plan-pre-copyback", paths.operator_plan_file.read_text(encoding="utf-8"))
+            _record_operator(paths, "refine-plan-pre-copyback", paths.operator_plan_file.read_text(encoding="utf-8"))
             # The revision replaces the operator's file whole. A decision
             # the operator wrote there while the run went, with no dev
             # dispatch after it to carry it over, would go with it (62-1-dev,
@@ -2007,7 +2007,7 @@ def _finish_converged(paths: RunPaths) -> list[str]:
                     "that the run's revision did not carry"
                 )
         plan_doc.rewrite(paths.operator_plan_file, revision)
-        worktree.remove_run_worktree(paths.workdir, paths.plan_name, segment=worktree.RunSegment.MAKE)
+        worktree.remove_run_worktree(paths.workdir, paths.plan_name, segment=worktree.RunSegment.REFINE)
     except OSError as exc:
         raise AbortRun(
             f"converged, but could not deliver the result to {paths.operator_plan_file} "
@@ -2079,11 +2079,11 @@ def run(
 ) -> RunResult:
     """`max_cycles` PINS the convergence-loop cap for this whole run --
     `--max-cycles`, given explicitly. Left `None` (the flag omitted, the
-    ordinary case), the cap is `make_plan.cycles` re-resolved at the
+    ordinary case), the cap is `refine_plan.cycles` re-resolved at the
     top of EVERY cycle, so an operator watching a run that is converging
     but about to run out raises it in `reasona.yml` and the run keeps
     going, instead of the raise reaching only the next launch. That is the
-    same liveness every other `make_plan` key has. A flag is fixed for the
+    same liveness every other `refine_plan` key has. A flag is fixed for the
     life of the process, so it can only ever be the pin, never the live
     value -- see `config_file.resolve_limit()`."""
     result_kwargs = dict(
@@ -2152,7 +2152,7 @@ def run(
         key_schema=finding_key.KEY_SCHEMA,
     )
     # Whatever a prior invocation persisted is never authoritative: this
-    # call's own `--max-cycles`, or `make_plan.cycles` as it reads RIGHT NOW,
+    # call's own `--max-cycles`, or `refine_plan.cycles` as it reads RIGHT NOW,
     # is. Re-assigned at the top of every cycle below for the same reason.
     st.max_cycles = cap
     if not st.reviewer_prior:
@@ -2291,7 +2291,7 @@ def run(
                         # "plan 편집으로 더 수렴하지 않습니다." `run-plan` already
                         # refuses to repeat a fix cycle that left its own
                         # tree unmoved (`cycle_gate.py`'s "no new commit"
-                        # branch); this is that same refusal for `make-plan`,
+                        # branch); this is that same refusal for `refine-plan`,
                         # where the tree is the plan file itself. `current_keys
                         # <= last_fix_keys` is what tells a genuinely stuck
                         # recurrence apart from a brand-new decision-scope
@@ -2357,7 +2357,7 @@ def run(
                             outcome="CONVERGED", cycles=st.cycle, final_verdict="PASS", warnings=run_warnings,
                             non_blocking_closed=nb_closed_log, paths=paths,
                             decision_audit=plan_history.audit(
-                                paths.workdir, paths.plan_name, plan_history.MAKE_PLAN_CONVERGED,
+                                paths.workdir, paths.plan_name, plan_history.REFINE_PLAN_CONVERGED,
                                 paths.operator_plan_file.read_text(encoding="utf-8"),
                             ),
                             **result_kwargs,

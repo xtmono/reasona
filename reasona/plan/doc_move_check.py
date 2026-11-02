@@ -12,7 +12,7 @@ for every moved section's path, once per plan, before `run-plan` started.
 Two call sites share this module's `check_unit()`, at different severities:
 
 - `plan.orchestrate._advisory_findings()` (`check()`, the whole-plan form)
-  runs at `make-plan` time, ADVISORY -- the plan is still a draft, so a
+  runs at `refine-plan` time, ADVISORY -- the plan is still a draft, so a
   false positive costs the author one line of judgment.
 - `pr_cycle.run_pr_cycle()`'s own review-cycle hook calls `check_diff()`
   per doc THIS unit's diff removed content from. It reads each referencing
@@ -35,7 +35,7 @@ Two call sites share this module's `check_unit()`, at different severities:
   no source file with the units running beside them; raised here instead,
   each failed with both reviewers passing.
 
-`check_unit()` stays at path-string level: at make-plan time there is no
+`check_unit()` stays at path-string level: at refine-plan time there is no
 diff to say which section moves. `check()` reads the plan's own prose
 instead and checks only a doc its PR says it moves or removes content out
 of (`_moves_out()`): a doc edited in place keeps every pointer to it valid,
@@ -735,7 +735,7 @@ def _unit_advisories(plan_file: str, workdir: str | Path) -> list[tuple[str, lis
 def _plan_path(plan_file: Path, workdir: Path) -> str | None:
     """`plan_file`'s path as the files read from `workdir` are named.
 
-    make-plan checks the copy in its run worktree while reading `workdir`,
+    refine-plan checks the copy in its run worktree while reading `workdir`,
     the operator's checkout: against `workdir` that copy's path named no
     plan directory, and every plan beside it read as a referencer. So the
     plan is placed within its own checkout, at `workdir`'s place within

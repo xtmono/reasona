@@ -2103,7 +2103,7 @@ def test_an_occupied_non_worktree_path_returns_a_failed_result(repo, monkeypatch
     scratch tree, a `worktree add` interrupted before registration. That
     refusal raises, and this driver's own contract is to always RETURN a
     result: it must not propagate, must not fall back to working in place
-    the way `make-plan`'s `setup()` does, and must leave the operator's own
+    the way `refine-plan`'s `setup()` does, and must leave the operator's own
     directory exactly as it found it."""
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
@@ -3263,7 +3263,7 @@ def test_resume_onto_a_fix_role_revision_keeps_the_worktree_copy_and_merges(repo
 
 
 def test_a_resume_refuses_an_operator_edit_beyond_a_decision(repo, monkeypatch):
-    """The 57-dev report's make-plan item, held on ship-plan too: an edit
+    """The 57-dev report's refine-plan item, held on ship-plan too: an edit
     to the operator's own copy on a resume used to draw a warning, ship the
     branch's revision, and overwrite the edit on delivery. Anything but a
     decision now ends the resume, and the operator's copy keeps it."""
@@ -3811,7 +3811,7 @@ def test_teardown_that_cannot_remove_the_worktree_fails_closed(repo, monkeypatch
     """The other half of the teardown: a worktree still standing after the
     removal attempt (busy, locked, held by another process) ends the run
     rather than resuming into a tree whose `HEAD` this run never chose.
-    `make-plan`'s own `clear_run()` warns and reuses instead, which is safe
+    `refine-plan`'s own `clear_run()` warns and reuses instead, which is safe
     for a document revision and is not safe for something that pushes."""
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)

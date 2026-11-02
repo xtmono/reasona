@@ -28,7 +28,7 @@ def test_version_names_the_build(capsys):
 
 @pytest.mark.parametrize(("argv", "announced"), [
     (["run-plan", "p.md"], True),
-    (["make-plan", "p.md"], True),
+    (["refine-plan", "p.md"], True),
     (["make-prd", "p.md"], True),
     (["ship-plan", "p.md"], True),
     (["compile-plan", "p.md"], False),

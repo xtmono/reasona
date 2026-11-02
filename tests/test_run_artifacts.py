@@ -126,7 +126,7 @@ def _descriptor(**kwargs):
 #: into the builder's own test table -- every row of both is asserted
 #: here, one `DispatchDescriptor` per "under this plan" column entry. The
 #: first block is the dev half (`pr_cycle`/`final_phase`/`gh_pr`/
-#: `gh_review`/`ship_plan`); the second is `make-plan`
+#: `gh_review`/`ship_plan`); the second is `refine-plan`
 #: (`plan.orchestrate`), which shares the same dispatch layer and scheme.
 _INVENTORY = [
     pytest.param(
@@ -221,7 +221,7 @@ _INVENTORY = [
         "out", "run/ship-w1-c1-dev-out_claude_sonnet_high.txt",
         id="doc-fix-w1-c1.raw.txt",
     ),
-    # -- make-plan (plan.orchestrate) --------------------------------------
+    # -- refine-plan (plan.orchestrate) --------------------------------------
     pytest.param(
         _descriptor(phase="main", cycle="c0", kind="dev", suffix=("consolidate",), model=_SONNET),
         "log", "run/main-c0-dev-consolidate-log_claude_sonnet_high.log",
@@ -396,7 +396,7 @@ def test_descriptor_rejects_a_scope_that_does_not_match_its_phase_shape():
 
 
 def test_descriptor_permits_final_with_no_scope_at_all():
-    """make-plan's own `final` legitimately has no round coordinate -- see
+    """refine-plan's own `final` legitimately has no round coordinate -- see
     `plan.orchestrate.final_review()`."""
     _descriptor(phase="final", cycle="c1", kind="dev", model=_SONNET)  # must not raise
 

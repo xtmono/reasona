@@ -31,7 +31,7 @@ It is measured, not guessed.
 >
 > | retired skill | what does it now |
 > | --- | --- |
-> | `/plan-ralf` | `reasona make-plan` |
+> | `/plan-ralf` | `reasona refine-plan` |
 > | `/dev-ralf` | `reasona run-plan` |
 > | `/gh-plan` | `reasona ship-plan` |
 > | `/gh-pr` | the PR-creation stage inside `run-plan` / `ship-plan` (`reasona/gh_pr.py`) |
@@ -352,7 +352,7 @@ six):
 
 Format (the file is named `reasona.yml`, not `config.yaml` — `.reasona/` is a namespace shared by
 this whole product family, and this one file is shared as well. `run-plan` reads `dev-models:`;
-`make-plan` — the former standalone `reasona-plan`, merged in, Appendix A — reads `plan-models:`
+`refine-plan` — the former standalone `reasona-plan`, merged in, Appendix A — reads `plan-models:`
 from the same file. `config_file.model_for()` takes the key explicitly rather than hardcoding
 either, so neither half can read the other's roles by accident):
 
@@ -372,7 +372,7 @@ plan-models:
 ```
 
 `plan-models:` is not optional in practice. It was absent from this repo's own committed
-`reasona.yml` for as long as the merge had been in, and the effect was silent: `make-plan` fell
+`reasona.yml` for as long as the merge had been in, and the effect was silent: `refine-plan` fell
 straight through to `reasona/plan/model_config.py`'s hardcoded `claude:opus:high` for all three
 roles — the unpinned alias §3.5.0's own pinning decision exists to avoid, on every role at once. A
 missing key here does not fail; it just quietly stops being the layer that decides.
@@ -1145,7 +1145,7 @@ surface while the author still has the plan open, not an hour into execution whe
 happens to reach that stage.
 
 **The package layer this section removed was reinstated, per an explicit operator decision.**
-`reasona.plan.prompt_profile` (make-plan's own role-prompt resolver) kept its packaged
+`reasona.plan.prompt_profile` (refine-plan's own role-prompt resolver) kept its packaged
 `default-plan` default the whole time, on the grounds that plan-ralf's roles are the same
 plan-document assurance policy dev-ralf itself ships, not something a target repo authors per its
 own language — a packaged default there is "the policy nobody customized," not "a policy nobody
@@ -1156,7 +1156,7 @@ packaged the same way `default-plan` is, at `reasona/reference/prompts/<profile>
 `.reasona/prompts/rust-dev/` and `.reasona/prompts/python-dev/` directories this repository used to
 commit are gone -- their content is the packaged copy now, and `.reasona/prompts/` in a target
 repository (this one included) is reserved for an operator's own override, exactly as it already
-was for `.reasona/prompts/default-plan/` on the make-plan side. `resolve_prompt()`'s per-file, per-role
+was for `.reasona/prompts/default-plan/` on the refine-plan side. `resolve_prompt()`'s per-file, per-role
 None-on-total-miss behavior is otherwise unchanged: a profile name that is neither `rust-dev` nor
 `python-dev`, and is not defined in either writable layer, still returns `None`.
 
@@ -3427,7 +3427,7 @@ things the template had gained since:
 
 - the `internal_llm_provider: none` block from §3.27, the one that stops a dispatch dying on an
   OpenRouter key this project never uses;
-- `make-plan`'s `dev` and `plan_reviewer` entries in `role_model_policy`, without which
+- `refine-plan`'s `dev` and `plan_reviewer` entries in `role_model_policy`, without which
   the former framework's task-create allowlist rejects those roles outright (`POST /tasks` → 400).
 
 Neither was a live defect, because `ensure_legacy_yaml()` overwrites the file before any
@@ -3444,7 +3444,7 @@ roles absent from the file were also absent from the map it iterates, and
 `internal_llm_provider` was never in its scope at all.
 
 A fresh clone therefore has no `.legacy/legacy.yaml` until the first `compile-plan` /
-`run-plan` / `make-plan` generates one. That is the intended state and costs nothing at runtime;
+`run-plan` / `refine-plan` generates one. That is the intended state and costs nothing at runtime;
 for a bare `legacy doctor` before any run, copy the template into place by hand.
 
 ## 3.31 A GitHub-truncated commit subject reached the squash body as a bullet
@@ -3627,10 +3627,10 @@ thing.
 
 `reasona/role_preamble.py` is the single authority, shared by both halves of the tool:
 `pr_cycle._build_role_description()` opens every dev-pipeline dispatch with it, and
-`reasona/plan/roles.py` opens all four make-plan roles with it.
+`reasona/plan/roles.py` opens all four refine-plan roles with it.
 
 Three kinds, because the roles differ in what they may touch. `dev` writes code and commits it.
-`review` (every other reasona role) reads and reports. `doc` is make-plan's own dev role, which
+`review` (every other reasona role) reads and reports. `doc` is refine-plan's own dev role, which
 edits exactly one document and never runs git -- its prompts already said so
 (`consolidate.md`/`dev_fix.md`: "Touch ONLY $plan_file... do not run git"), and the block promotes
 that from profile prose to an invariant the profile cannot drop.
@@ -3650,7 +3650,7 @@ of which call site built its task text, the line lives once in `_DEV_EXTRA` and 
 `_REVIEW_EXTRA`, closing the gap for every reviewing role (reviewer, bugbot, compliance, recheck,
 final_audit) at once rather than only the two (`reference/prompts/*/review.md`, `compliance.md`)
 whose own profile templates already asked for it as an evaluation criterion -- those two templates
-are unchanged; the shared block covers what they did not. `doc` (make-plan's own document-authoring
+are unchanged; the shared block covers what they did not. `doc` (refine-plan's own document-authoring
 role, `plan/roles.py`'s `consolidate_prompt`/`dev_fix_prompt`) was left without it at first -- it
 edits plan prose, not code, and `plan-ralf`'s own `dispatch.md` (the tool's own dispatch mechanics:
 argv, session ids, JSON parsing) never mentions AGENTS.md for that role either.
@@ -3668,7 +3668,7 @@ different topic than "read this repository's own conventions before deciding wha
 widening the fence to cover it would mix two unrelated concerns into one block. `_DOC_EXTRA` is the
 consistent place for it instead -- the same block `doc`'s existing `ONE FILE` constraint already
 lives in, reached by every `doc`-kind dispatch regardless of which reference file it does or does
-not read on its own. `review`/`final_review_prompt()` (make-plan's own document review, dispatched
+not read on its own. `review`/`final_review_prompt()` (refine-plan's own document review, dispatched
 under the shared `"review"` kind) already got this instruction as a side effect of the `_REVIEW_EXTRA`
 change above, before anyone noticed the connection -- correct in hindsight: a plan reviewer checking
 whether a plan reintroduces an existing contract or misplaces new work relative to the project's
@@ -3682,7 +3682,7 @@ structurally instructing the dev agent. The preamble says which one wins.
 
 **Why prompt text and not `--append-system-prompt`.** A system channel would outrank quoted content
 by construction. Only `claude` documents one -- `codex`, `agy`, `cursor`, `opencode`, `omp` and
-`ocr` do not, and `.reasona/reasona.yml` already runs make-plan's reviewer on `codex`. An invariant
+`ocr` do not, and `.reasona/reasona.yml` already runs refine-plan's reviewer on `codex`. An invariant
 carried by one adapter only would weaken the moment a role moved tools, with nothing to say so.
 (Note also what the system channel actually carries today: the former framework's `system_addendum` is a
 response-style preamble that renders EMPTY for the default `balanced` style, so these agents have
@@ -3728,7 +3728,7 @@ written for a Python/FastAPI target this project never had (the plan's own backg
 
 **Call-site conversions, one dispatcher for all three drivers.** `pr_cycle.run_role()`
 (reasona's own review/scan/fix loop), `orchestrate.dispatch_unit_cycle0()` (cycle-0), and
-`reasona/plan/orchestrate.py`'s `dispatch_role()` (`make-plan`'s dev/review loop) all now
+`reasona/plan/orchestrate.py`'s `dispatch_role()` (`refine-plan`'s dev/review loop) all now
 call `reasona.agent.dispatch.run_role()` instead of the old plan.yaml-then-batch-run pair.
 Each kept its own outward call signature during the conversion (`port`/`scope`/`title`/`files`
 accepted-and-ignored) specifically so the three conversions did not have to race on one shared
@@ -4068,8 +4068,8 @@ reasona/
 │   ├── plugin.py             pluggy hookimpl (on_pre_task_create, on_agent_spawned)
 │   ├── adapters/
 │   │   ├── ocr.py            OcrAdapter — registered via the legacy.adapters entry point
-│   │   └── omp.py            OmpAdapter — registered via the legacy.adapters entry point (shared by run-plan AND make-plan)
-│   └── plan/                 the former standalone reasona-plan, merged in whole (Appendix A) — `reasona make-plan`
+│   │   └── omp.py            OmpAdapter — registered via the legacy.adapters entry point (shared by run-plan AND refine-plan)
+│   └── plan/                 the former standalone reasona-plan, merged in whole (Appendix A) — `reasona refine-plan`
 │       ├── orchestrate.py    dev↔review(s)↔final-audit convergence loop over ONE plan document (no PR units, no worktrees per unit)
 │       ├── roles.py          prompt builders (file-based templates) + RESULT-block parsers
 │       ├── report.py / state.py / parse_plan.py / check_plan.py / finding_key.py / format_gate.py
@@ -4087,7 +4087,7 @@ consumes) started as a separate installable package/repository because it could 
 one. Both projects' own `config_file.py`/`legacy_config.py` were designed from day one to share
 `~/.reasona/reasona.yml` (`dev-models:`/`plan-models:` namespaced siblings, same file) and
 `.reasona/log/{dev,plan}/` (same top-level boundary, tool-name-segmented). Merged into this package
-so `reasona run-plan` and `reasona make-plan` (the former `reasona-plan run`) are one
+so `reasona run-plan` and `reasona refine-plan` (the former `reasona-plan run`) are one
 installed CLI, one test suite, one architecture doc.
 
 **What changed mechanically**: `reasona_plan/`'s 17 modules moved under `reasona/plan/`
@@ -4120,8 +4120,8 @@ they were functionally identical modulo one role-name mapping:
   separate — different role vocabularies, no shared behavior to unify.
 - `adapters/omp.py` unified the same way `config_file.py` did — the two `OmpAdapter` classes were
   byte-identical except docstring project-name text.
-- `cli.py` was NOT moved. `reasona/cli.py` gained a `make-plan` subparser
-  (`_cmd_make_plan()`) mirroring the former standalone `reasona-plan run` subcommand's arguments
+- `cli.py` was NOT moved. `reasona/cli.py` gained a `refine-plan` subparser
+  (`_cmd_refine_plan()`) mirroring the former standalone `reasona-plan run` subcommand's arguments
   one-for-one; the standalone `reasona_plan.cli` module (and its own `main()`/`build_parser()`)
   no longer exists.
 
@@ -4560,7 +4560,7 @@ prompt and never sends `--mode json` or `--resume`.
 
 ### A.16 The plan half gets a worktree and a guard -- the reviewer-worktree docstring's retired premise
 
-`make-plan` had neither of the two protections `run-plan`'s own dev half carries -- a disposable
+`refine-plan` had neither of the two protections `run-plan`'s own dev half carries -- a disposable
 worktree per run, and a guard that reverts a read-only role's stray write (§3.37's table row,
 `reasona/agent/worktree_guard.py`). Every role, including the single-reviewer default
 configuration, ran directly in the operator's own checkout, and nothing checked what a role left
@@ -4587,7 +4587,7 @@ protective. So the worktree had to exist before the guard could be added:
 - PR 1 (`reasona/worktree.py`) added `ensure_run_worktree()`/`remove_run_worktree()` as a
   sibling pair to `ensure_unit_worktree()` over the same shared internals
   (`_create_worktree_or_raise()`, `_remove_worktree()`), keyed by plan name plus a
-  `RunSegment` member the caller names explicitly (`RunSegment.MAKE` here) -- `make-plan`
+  `RunSegment` member the caller names explicitly (`RunSegment.REFINE` here) -- `refine-plan`
   has no PR units to key a stage on, and that segment keeps a run worktree's path/branch
   from colliding with a unit worktree that happens to share the plan's name (this module's
   own top-of-file docstring, and `ensure_run_worktree()`'s own). §3.57 has the account of
@@ -4633,7 +4633,7 @@ protective. So the worktree had to exist before the guard could be added:
 **Divergence from `plan-ralf`, and why it closed.** `plan-ralf`'s SKILL.md stated "No hooks, no
 worktrees" at the time this plan (`docs/plans/01-3-make-plan-worktree.md`) was authored -- the same
 gap, not a divergence this project introduced. A request went to `target-dev-plugins` for `plan-ralf` to
-get worktrees and a guard scoped to them, shaped as two stages matching `make-plan`'s own two
+get worktrees and a guard scoped to them, shaped as two stages matching `refine-plan`'s own two
 open-decision answers: a plan-file-scoped content-hash check while it had no worktrees yet (the same
 shape `nongit-fallback` (i) settled on here), and the full worktree-based guard once it gained them.
 That request landed upstream before this PR was written: `08084cc` ("feat(dev-ralf,plan-ralf): add a
@@ -5129,7 +5129,7 @@ fresh-every-poll resolution now reads from the top-level repo like everywhere el
 LLM process may run before it is killed -- not a downstream CI/verification command, which is what
 every other entry in this section's own opening list already covered. They had stayed genuine
 module constants (`agent.dispatch.ROLE_DISPATCH_TIMEOUT_SECONDS`/`DEV_ROLE_DISPATCH_TIMEOUT_SECONDS`,
-and `plan.orchestrate.py`'s own separate `DEV_ROLE_TIMEOUT`/`REVIEW_ROLE_TIMEOUT` for the `make-plan`
+and `plan.orchestrate.py`'s own separate `DEV_ROLE_TIMEOUT`/`REVIEW_ROLE_TIMEOUT` for the `refine-plan`
 path) with no `dev-limits:` key at all, because no PR had ever needed more room than the stock
 30/60 minutes -- until an atomic type-migration PR (46 files, 3291 net lines, five crates) ran the
 dev role's dispatch out its full hardcoded hour with the compile clean and every test green,
@@ -5137,7 +5137,7 @@ purely for lack of time, not a stuck loop. `agent.dispatch.role_dispatch_timeout
 now takes the same `limits` shape `FixBudget.can_spend()` does; `run-plan`'s two real dispatch call
 sites (`pr_cycle.run_role()`, keyed on `repo_workdir`; `orchestrate.dispatch_unit_cycle0()`, keyed on
 its own top-level `workdir`) resolve `dev_limits` fresh and pass it through, same discipline as
-everything else in this section. `make-plan`'s `plan.orchestrate.dispatch_role()` resolves the two
+everything else in this section. `refine-plan`'s `plan.orchestrate.dispatch_role()` resolves the two
 keys directly (its own roles, `"dev"`/`"plan_reviewer"`, are outside `role_preamble.DEV_ROLES`, so it
 was never going to share `role_dispatch_timeout()`'s dev/review split) -- fresh every retry attempt,
 not once before the loop, so a `reasona.yml` edit mid-run reaches the very next attempt. Deliberately
@@ -5223,7 +5223,7 @@ long-running loop the way every function above is -- there is no cycle boundary 
 land on mid-call, so the value of re-resolving there is materially lower than everywhere this change
 actually touched. Left on its one-time `resolved` snapshot, same as before.
 
-## 3.48 ADVISORY findings vanished after review; ported `make-plan`'s existing fix
+## 3.48 ADVISORY findings vanished after review; ported `refine-plan`'s existing fix
 
 `ReviewResult.advisory` -- the findings a reviewer placed under `ADVISORY:` (or, for `ocr`, whatever
 `_OCR_SEVERITY_TO_DISPOSITION` mapped `medium`/`low` onto) -- had exactly two consumers in the whole
@@ -5234,7 +5234,7 @@ the PR summary, not the cross-cycle memory notes. A defect real enough for a rev
 labeled non-blocking, left no trace an operator could later reconstruct beyond a count in
 `cycles.jsonl`.
 
-**This was already solved once, for the other pipeline.** `reasona/plan/` (`make-plan`, the
+**This was already solved once, for the other pipeline.** `reasona/plan/` (`refine-plan`, the
 plan-authoring dev<->review loop) folds its own non-blocking findings into the SAME dispatch as the
 blocking ones, an optional ask (`274e17d`, "feat: fold non-blocking findings into dev-fix, sync
 base"): `plan/roles.py`'s `dev_fix_prompt()` renders a `non_blocking_block` --
@@ -5254,7 +5254,7 @@ scoped to MUST_FIX only), with the same "closing none of them is never a failure
 NOT carry over is `NON_BLOCKING_CLOSED`: `fix_task()`'s own docstring already states this pipeline's
 governing rule -- "there is no RESULT block parsed here ... the next cycle's reviewer/scanner simply
 re-runs against the resulting diff and reports what still holds" -- trusting nothing dev SAYS it did.
-Adding a self-report field here would be the one part of `make-plan`'s design this pipeline has
+Adding a self-report field here would be the one part of `refine-plan`'s design this pipeline has
 specifically rejected elsewhere; the verification `NON_BLOCKING_CLOSED` exists to approximate (did
 dev actually address it?) is already produced for free by the next review cycle simply re-flagging
 (or not) the same advisory item, no new field required.
@@ -5757,7 +5757,7 @@ branch is CURRENTLY CHECKED OUT (`git branch -m`) -- safe under `run-plan`, whic
 calls it from a unit's own dedicated worktree, always on a unit-named branch it
 just created, never on `main`. `ship-plan` now starts inside its own ship
 worktree (`RunSegment.SHIP`, cut from `origin/<base>` the same way `run-plan`'s
-unit worktrees and `make-plan`'s own run worktree are) and never touches the
+unit worktrees and `refine-plan`'s own run worktree are) and never touches the
 target repository's own checkout at all, so a rename there can at most rename
 the `_ship` scaffold branch that worktree was created on -- never `main`. This
 driver renames only when it is standing on the working name it created
@@ -5781,9 +5781,9 @@ to, or merging, the wrong PR.
 
 **Why a `RunSegment`, not a hardcoded path.** `ensure_run_worktree()`/
 `run_worktree_path()`/`run_branch_name()` (`reasona/worktree.py`) are shared
-between `make-plan` and `ship-plan` -- neither has PR units to key a stage on,
+between `refine-plan` and `ship-plan` -- neither has PR units to key a stage on,
 so both need a worktree+branch pair keyed by plan name alone, sibling to a
-unit's own `pr-<index>` stage. `make-plan` was the only caller until this PR,
+unit's own `pr-<index>` stage. `refine-plan` was the only caller until this PR,
 so its own `_run` segment could have stayed a hardcoded literal inside
 `worktree.py`; giving it instead as one member of a `RunSegment` enum
 (`MAKE`/`SHIP`) is what lets `ship-plan` add its own `_ship` segment as a
@@ -5793,7 +5793,7 @@ member, which is the property that matters: a bare string would let `"pr-1"`,
 a `/`-bearing value, or `".."` reach the same interpolation a unit's own
 `stage_name` never gets checked against, and two commands sharing one plan
 name would otherwise be free to collide on the very same worktree path.
-`make-plan`'s own call sites name `segment=RunSegment.MAKE` explicitly;
+`refine-plan`'s own call sites name `segment=RunSegment.REFINE` explicitly;
 `ship-plan`'s `ensure_run_worktree(repo_root, plan_name, base=base,
 segment=RunSegment.SHIP)` is the first call this enum was actually added for.
 
@@ -5854,7 +5854,7 @@ all", and the only place this command writes repository content outside
 `_STATE_ROOT`. It backs the superseded bytes up to `operator.pre-copyback.md`
 under `ledger.unit_dir(repo_root, ...)` first, so an operator edit made while
 the watch ran, or a fix-role revision committed inside the worktree, is
-recoverable rather than merely overwritten -- `make-plan`'s own
+recoverable rather than merely overwritten -- `refine-plan`'s own
 `_finish_converged()` carried over verbatim, copy-back and all. A delivery
 failure (the operator's own file made read-only, say) is a `cleanup_warning`,
 never a failed result: the merge has already landed by the time this runs,
@@ -5897,7 +5897,7 @@ because `worktree.py`'s module docstring assumed `config_file.load_project()`/
 true: every live call site in this project passes `log_workdir`/`repo_workdir` -- the top-level
 repo -- to both functions, precisely so a `dev-limits:`/`dev-models:` edit reaches the very next
 dispatch regardless of worktree sync timing. An in-session audit confirmed this holds
-for every remaining call site project-wide, `reasona/plan/orchestrate.py`'s own `make-plan`
+for every remaining call site project-wide, `reasona/plan/orchestrate.py`'s own `refine-plan`
 driver included (its `paths.workdir` field is commented, in the source, as "the target repo
 `--workdir` pointed at -- config_file/prompt_profile resolution root"). No dispatched role's own
 prompt reads `.reasona/reasona.yml`/`.reasona/prompts/` from its cwd either -- the two prompt
@@ -6012,7 +6012,7 @@ from `workdir` -- this unit's own worktree, the exact checkout a fix commit to i
 re-parses just this unit's own manifest entry (`plan_compile.parse_manifest_units()`, falling back to
 `parse_plan_units()`), returning fresh `files`/`section`. Falls back to the original snapshot on
 anything that keeps a live re-read from being trusted (no `plan_path` threaded through, e.g. a test
-or `make-plan`'s own driver; the plan file unreadable; a re-parse that no longer finds this unit's
+or `refine-plan`'s own driver; the plan file unreadable; a re-parse that no longer finds this unit's
 entry at all) -- never raises into the middle of a cycle. Called at the top of EVERY review and scan
 cycle (same place `dev_limits`/`models` already re-resolve fresh each cycle), rebuilding
 `pr_context_block` and the cycle's own `review_profile_prompt`/`recheck_profile_prompt`/
@@ -6317,7 +6317,7 @@ several units at once (this module's own docstring).
 
 **Gap two: nothing upstream, at plan-authoring time, ever flagged that PR 6 was this wide to begin
 with.** The root cause was not an execution-stage defect -- it was blast radius, decided when the plan
-was written, not when it ran. `plan-ralf`'s consolidate pass (now ported into `make-plan`,
+was written, not when it ran. `plan-ralf`'s consolidate pass (now ported into `refine-plan`,
 `reasona/plan/reference/prompts/default-plan/consolidate.md`) already checks ONE direction --
 "MERGE OVERLAPPING PRs" -- but nothing checked the opposite: a single, legitimately-coherent PR unit
 spanning enough distinct crates that its OWN size, not any defect in it, is what will make the ship
@@ -6327,7 +6327,7 @@ stage expensive. `check_plan.py`'s deterministic `advisories` (never blocking, `
 this belongs: `_CRATE_OF`/`_BLAST_RADIUS_CRATE_THRESHOLD` (3) now flag a PR unit whose `files` span 3+
 `crates/<name>` directories. A repo not laid out under `crates/` never sees the advisory; a plan that
 crosses the threshold gets it fed to the SAME dev role already authoring/revising the plan during
-`make-plan`'s own loop, to accept or reject by judgment -- never a hard split, matching `52-dev`'s own
+`refine-plan`'s own loop, to accept or reject by judgment -- never a hard split, matching `52-dev`'s own
 "crate count alone can false-positive on a shallow rename" caveat.
 
 Two smaller proposals from the same report -- a wall-clock cap on `final_audit`'s round loop, and
@@ -6584,7 +6584,7 @@ under the right `stage`, verified absent without their own fix first.
 
 ## 3.75 A full-pipeline audit: six more dispatch points never reached `cycles_log`
 
-**Asked directly**, after §3.74: "reasona의 전체 파이프라인(ship-plan/make-plan 포함) 전체에 모두
+**Asked directly**, after §3.74: "reasona의 전체 파이프라인(ship-plan/refine-plan 포함) 전체에 모두
 빠짐없이 로그가 남게 되어 있나 다시 한번 확인해라" -- cross-reference every `run_role_fn(`/
 `agent_dispatch.run_role(` call site against every `cycles_log.record_dispatch(` call site across the
 whole codebase, not just `final_phase.py`. Six more gaps turned up.
@@ -6613,19 +6613,19 @@ a fixed `role="backend"` and pushes unconditionally after). Once #4's fix thread
 (`STAGE_NAME = "ship-plan"`, mirroring the constant's own existing convention) -- no separate dispatch
 logic to instrument.
 
-**A different logging system entirely (the sixth, and the one asked about by name).** make-plan
+**A different logging system entirely (the sixth, and the one asked about by name).** refine-plan
 (`reasona/plan/orchestrate.py`) never used `cycles_log.py` at all. It has its own, unrelated
 `cycles.jsonl` (`paths.cycles_path`, written by `finding_key.append_cycle()`) that records PARSED review
 findings for convergence tracking (`codedepth()`/`recur()`'s own substrate) -- not the raw dispatch's own
-outcome. `dispatch_role()`, the ONE dispatch chokepoint every make-plan role goes through, now also calls
+outcome. `dispatch_role()`, the ONE dispatch chokepoint every refine-plan role goes through, now also calls
 `cycles_log.record_dispatch()` on every attempt (inside its own retry loop, so a killed/failed attempt is
-recorded too, not only the one that eventually succeeds) under a new `CYCLES_LOG_STAGE_NAME = "make-plan"`
-constant (mirroring `ship_plan.STAGE_NAME`'s convention: make-plan has no per-PR-unit sublevel either, so
+recorded too, not only the one that eventually succeeds) under a new `CYCLES_LOG_STAGE_NAME = "refine-plan"`
+constant (mirroring `ship_plan.STAGE_NAME`'s convention: refine-plan has no per-PR-unit sublevel either, so
 there is no `"pr-1"`-shaped identity to key under). `reasona.plan.roles.ReviewResult` is its own,
 unrelated class (a plan-review verdict shape) -- never interchangeable with `finding_adapter.ReviewResult`,
 which `cycles_log.record_dispatch()` actually expects, so the two are imported side by side under distinct
 aliases and the logged `result` carries only the dispatch's own COMPLETE/ERROR outcome (the same filler
-shape `dispatch_unit_cycle0()`'s own row already uses) -- not an attempt to translate make-plan's own
+shape `dispatch_unit_cycle0()`'s own row already uses) -- not an attempt to translate refine-plan's own
 finding data into `finding_adapter.Finding` objects, a separate, larger change this one does not make.
 
 Six regression tests (one per gap) confirm each dispatch now reaches `cycles_log`, verified absent
@@ -6645,7 +6645,7 @@ the findings never re-reads the format before writing.
 every prompt this project builds -- `role_prompt.py`'s two dev-shaped prompts, the five review-shaped
 `reference/prompts/{rust,python}-dev/*.md` templates, `gh_review.py`'s CI/compliance/bugbot fix prompts
 and its backlog-only cycle, `final_phase.py`'s conflict-fix prompt, `gh_pr.py`'s PR-summary prompt, and
-make-plan's own `review.md`/`consolidate.md`/`dev_fix.md`/`final_review.md` -- found the SAME shape
+refine-plan's own `review.md`/`consolidate.md`/`dev_fix.md`/`final_review.md` -- found the SAME shape
 everywhere a structured self-report is demanded: content (findings, a file list, a plan section) first,
 the output format stated exactly once, at the very end. `fix_task()` was not an outlier; it was the
 convention. `dev_fix.md` was worst of all -- over 60 lines of standing rules sit between its
@@ -6665,7 +6665,7 @@ its answer. Applied to:
 - `final_phase._build_conflict_fix_prompt()` -- a front line naming the `CONFLICT_KIND:` shape.
 - `gh_pr._pr_summary_prompt()` -- a front line naming the four-section (`TITLE`/`CHANGES`/`WHY`/`TEST`)
   shape.
-- make-plan's `review.md`/`consolidate.md`/`dev_fix.md`/`final_review.md` -- one added sentence each,
+- refine-plan's `review.md`/`consolidate.md`/`dev_fix.md`/`final_review.md` -- one added sentence each,
   naming the `=== plan-ralf-{review,dev} RESULT ===` block's own field names.
 
 **One real collision, found and worked around.** `ship_plan.py`'s `_BACKLOG_ONLY_PROMPT_PREFIX` classifies
@@ -6690,7 +6690,7 @@ test_role_prompt.py`, `tests/test_prompt_profile.py`, `tests/test_gh_review.py`,
 py`, `tests/test_gh_pr.py`, `tests/plan/test_prompt_profile.py`), each verified absent without its own fix
 first.
 
-## 3.77 make-plan's PR-size rule moved from file count to deliverable count
+## 3.77 refine-plan's PR-size rule moved from file count to deliverable count
 
 **Raised by `53-plan`**, with measured evidence: `target-repo`'s own `.reasona/log/cycles.jsonl`
 (660 events, 08-29 through 09-02) cross-referenced against 33 merged PRs. File count did not predict cost
@@ -6710,7 +6710,7 @@ pass, or a default-value flip is expensive even at ONE deliverable, because the 
 an external spec/deployment doc/runbook rather than against another PR's scope -- the fix there is pinning
 every field/row explicitly in Items, not splitting.
 
-Applied to the four places make-plan states its PR-size rule, replacing "one focused unit; split
+Applied to the four places refine-plan states its PR-size rule, replacing "one focused unit; split
 mega-changes" (a file-count/diff-size heuristic in all but name) with the deliverable definition and its
 two boundary cases:
 - `plan-format.md`'s own **Decompose into PRs** checklist -- the "Right-sized" line, plus a new line
@@ -6741,12 +6741,12 @@ Separately, `review.md` item 4 still named `right-sized` as if it were a defined
 retired with `plan-format.md`'s bullet rename, leaving item 4's cross-reference pointing at nothing --
 retargeted to name item 6 explicitly.
 
-## 3.78 The make-plan rules a role must obey now live only inside the injected fence
+## 3.78 The refine-plan rules a role must obey now live only inside the injected fence
 
 `reference/plan-format.md` has two audiences and only one of them reads the whole file. As a **skill**
 (`paths: docs/plans/**`) it loads entire for a human or agent editing a plan. As the **source of the
 dispatched prompts** only its `<!-- BEGIN/END ROLE-INVARIANTS -->` fence travels: `roles.plan_format_block()`
-extracts it and every one of the four make-plan role prompts pastes it in via `$plan_format_block`.
+extracts it and every one of the four refine-plan role prompts pastes it in via `$plan_format_block`.
 Anything written outside the fence therefore reaches a human and no role at all.
 
 `tests/test_role_preamble.py` already records the first time that split bit -- plan-format's own
@@ -6900,7 +6900,7 @@ reason to merge (§3.204 took `depends_on` out of goal 3's answer). `tests/plan/
   bullet now says it.
 
 **Accounting, for future edits to the fence.** Measured on the two trees: the fence body went 39 lines at
-0.1.44 to 66 at 0.1.48, and `plan_format_block()` injects it into all four make-plan role prompts. The
+0.1.44 to 66 at 0.1.48, and `plan_format_block()` injects it into all four refine-plan role prompts. The
 rendered prompts today are review 220, consolidate 166, dev_fix 179, final_review 185 lines. Consolidation
 bought a single edit site, not fewer tokens -- the trade was worth making because the copies had already
 drifted apart before it -- but every future line added to the fence is paid four times.
@@ -6949,21 +6949,21 @@ reviewer's finding list, where the set it must be diffable against is `finding_f
 ## 3.83 The two halves' caps, live, under one key
 
 `dev-limits:` had held every stage cap and timeout the dev half runs under since it replaced the module
-constants, and `make-plan` had read two of its keys (`dev_dispatch_timeout_s`, `review_dispatch_timeout_s`)
-since those existed. Everything else bounding `make-plan` and `ship-plan` was still unreachable without
+constants, and `refine-plan` had read two of its keys (`dev_dispatch_timeout_s`, `review_dispatch_timeout_s`)
+since those existed. Everything else bounding `refine-plan` and `ship-plan` was still unreachable without
 editing the installed package:
 
 | bound | was | now |
 |---|---|---|
-| `make-plan` convergence loop | `--max-cycles`, default 8, read once | `plan_cycles`, re-read every cycle |
-| `make-plan` FORMAT_GATE fixes | `MAX_FORMAT_ONLY_FIXES = 3` | `plan_format_fixes`, re-read at each gate |
-| `make-plan` dispatch/guard retries | `MAX_INCONCLUSIVE_RETRIES = 2` | `inconclusive_attempts`, re-read at each loop entry |
+| `refine-plan` convergence loop | `--max-cycles`, default 8, read once | `plan_cycles`, re-read every cycle |
+| `refine-plan` FORMAT_GATE fixes | `MAX_FORMAT_ONLY_FIXES = 3` | `plan_format_fixes`, re-read at each gate |
+| `refine-plan` dispatch/guard retries | `MAX_INCONCLUSIVE_RETRIES = 2` | `inconclusive_attempts`, re-read at each loop entry |
 | `ship-plan` CI/bot-watch stall budget | `--gh-review-max-wait`, default 1200, read once | `gh_review_max_wait_s`, re-read every poll |
 | `ship-plan` up-to-date gate rounds | `final_phase_rounds`, resolved *before* the watch | resolved after it |
 
 **One key, not two.** A parallel `plan-limits:` would mirror the `dev-models:`/`plan-models:` split, but
 that split exists because a role name means different things per half (`dev` resolves to different models),
-whereas a cap means exactly the same thing. `make-plan` already read `dev-limits:`, so a second key would
+whereas a cap means exactly the same thing. `refine-plan` already read `dev-limits:`, so a second key would
 have it reading both, and would give `resolve_dev_limit()` a byte-identical twin. The `dev-` prefix names
 the CLI, not the half.
 
@@ -6988,10 +6988,10 @@ place to edit when one of them changes with nothing left reading it.
 
 ## 3.84 One section per command, five layers each
 
-§3.83 put `make-plan`'s and `ship-plan`'s caps under `dev-limits:` and argued that a cap means the same
+§3.83 put `refine-plan`'s and `ship-plan`'s caps under `dev-limits:` and argued that a cap means the same
 thing in both halves. That was wrong on the facts. Three keys ended up shared across two pipelines:
 
-| key | `run-plan` | `make-plan` / `ship-plan` |
+| key | `run-plan` | `refine-plan` / `ship-plan` |
 |---|---|---|
 | `dev_dispatch_timeout_s` | a code dev on a 46-file type migration | a dev editing one markdown document |
 | `review_dispatch_timeout_s` | review/recheck/bugbot/compliance/final_audit | one `plan_reviewer` |
@@ -7001,14 +7001,14 @@ The third is the clearest: `docs/INSTALL.md` already documented the two as *diff
 they were nonetheless tied to one number. The `plan_`-prefixed keys §3.83 introduced were themselves the
 admission -- if a cap meant the same thing in both halves, `plan_cycles` would have been `review_cycles`.
 
-**The namespace is now the COMMAND.** `run_plan:`, `make_plan:`, `ship_plan:`, each with its own key set,
-its own env prefix and its own defaults (`RUN_PLAN_DEFAULTS`/`MAKE_PLAN_DEFAULTS`/`SHIP_PLAN_DEFAULTS`).
+**The namespace is now the COMMAND.** `run_plan:`, `refine_plan:`, `ship_plan:`, each with its own key set,
+its own env prefix and its own defaults (`RUN_PLAN_DEFAULTS`/`REFINE_PLAN_DEFAULTS`/`SHIP_PLAN_DEFAULTS`).
 `ship-plan` is executed almost entirely by `run-plan`'s own shipping modules, so `run_gh_review()` takes an
 explicit `scope` rather than reading one section by assumption -- a document PR's CI is not a code PR's CI,
 and the module that watches both must be told which it is watching.
 
-Naming by command rather than by half is what makes the env layer line up: `make_plan: cycles` is
-`REASONA_MAKE_PLAN_CYCLES`, with no third vocabulary in between. Under the previous split
+Naming by command rather than by half is what makes the env layer line up: `refine_plan: cycles` is
+`REASONA_REFINE_PLAN_CYCLES`, with no third vocabulary in between. Under the previous split
 (`dev-limits:` + per-command env prefixes) `REASONA_RUN_PLAN_REVIEW_CYCLES` would have overridden
 `dev-limits: review_cycles`, two names an operator reading either one could not guess the other from.
 
@@ -7043,7 +7043,7 @@ cannot drift: a key added to `RUN_PLAN_DEFAULTS` gets `--its-name` with no CLI e
 cap its command does not read. `tests/test_cli.py::test_every_cap_a_command_reads_has_exactly_one_flag`
 asserts the two sets are equal for all three commands.
 
-**Two caps keep an older flag name.** `make_plan: cycles` was `--max-cycles` and `gh_review_max_wait_s` was
+**Two caps keep an older flag name.** `refine_plan: cycles` was `--max-cycles` and `gh_review_max_wait_s` was
 `--gh-review-max-wait` before either had a config key, and those spellings are what operators know.
 `_LIMIT_FLAG_ALIASES` records them and the generator skips those keys, so no cap ends up with two flags --
 which would be the same one-fact-two-places defect the per-command split existed to remove.
@@ -7105,7 +7105,7 @@ an existing stuck run rather than only preventing new ones — as long as no PR 
 
 **The ledger can outlive what it points at.** A PR someone closed, a branch someone renamed: the recorded
 URL still resolves, the watch reads `pr not open: CLOSED`, and re-running finds the same dead PR forever.
-`make-plan` and `run-plan` both have `--restart`; `ship-plan` had no equivalent, leaving hand-editing the
+`refine-plan` and `run-plan` both have `--restart`; `ship-plan` had no equivalent, leaving hand-editing the
 ledger JSON as the only way out. It has one now, and the failure names it rather than leaving it to be
 found in `--help`. `--restart` drops the ledger and tears the ship worktree down, deleting both the
 branch that worktree stood on and the `RunSegment.SHIP` scaffold branch unconditionally, which discards
@@ -7379,8 +7379,8 @@ call site hands `build_group()` which suffixes apply, in any order it likes — 
 fix passes `suffix=("sync", "ci")` — and `DispatchDescriptor.__post_init__` sorts them, so no call site
 has ever had to spell a compound suffix in the right order by hand.
 
-`make-plan` (`plan.orchestrate`) shares the scheme. `consolidate()`/`dev_fix()`/`review_all()` all use
-`phase="main"`; `final_review()` uses `phase="final"` with NO scope, since make-plan's own `final` has no
+`refine-plan` (`plan.orchestrate`) shares the scheme. `consolidate()`/`dev_fix()`/`review_all()` all use
+`phase="main"`; `final_review()` uses `phase="final"` with NO scope, since refine-plan's own `final` has no
 round coordinate — one audit per pass, and one fix after it, so the pass number IS the cycle
 (`docs/plans/03-run-log-naming.md`'s own note). `dev_fix(from_final_review=True)` takes a `pass_number`
 parameter for exactly this reason: the fix a pass dispatches now carries THAT pass's own number rather
@@ -7396,7 +7396,7 @@ naming fields — but not the identical shape: `pr_cycle`'s own map is keyed by
 shares `review`'s phase/kind and adds the `recheck` suffix (the first point in a run where a bounded
 recheck is visibly different from a full review, before either has dispatched anything), and no
 session-store role on the dev half ever carries a `scope`. `plan.orchestrate`'s own map is keyed by
-`dev`/`review`/`final_audit` to `(phase, kind, scope)` instead — make-plan's `final` legitimately has no
+`dev`/`review`/`final_audit` to `(phase, kind, scope)` instead — refine-plan's `final` legitimately has no
 scope of its own, so its entry carries `None`, and none of its three roles ever needs a suffix.
 
 A warmup carries the fan-out position too, and it is NOT the number its session is keyed by.
@@ -7602,7 +7602,7 @@ human running `gh pr merge --squash` by hand, which skips every gate at once.
 poll, so raising it reaches a watch already stalled). `gh_unresolved` is an option (`stop` | `skip`) and one
 of the two in `config_file.LIVE_OPTIONS`, so it too is re-resolved at every poll rather than threaded from
 the CLI the way `base` is — see §3.100. Both exist for `run_plan:` and `ship_plan:` and for neither
-`make_plan:`, which opens no PR.
+`refine_plan:`, which opens no PR.
 
 **`stop` is the default, and that is the whole design.** A check that silently stops counting is how a gate
 stops being a gate. `skip` is the escape hatch for a check broken outside this repository, and it is
@@ -7817,11 +7817,11 @@ first time.
 
 ## 3.104 One base, and one way back to it, for all three drivers
 
-`run-plan`, `make-plan` and `ship-plan` each take a base, cut a branch from it, and put something on
+`run-plan`, `refine-plan` and `ship-plan` each take a base, cut a branch from it, and put something on
 `main`. They disagreed about both halves of that.
 
 **Where a worktree comes from.** `run-plan`'s unit worktrees and `ship-plan`'s branch were already
-defined against `origin/<base>`; `make-plan`'s run worktree was cut from local `HEAD`
+defined against `origin/<base>`; `refine-plan`'s run worktree was cut from local `HEAD`
 (`RUN_WORKTREE_BASE`). Two reasons were recorded for that and only one held. Authoring against the
 operator's unpushed commits is real — but those commits are not in the base `run-plan` gives the
 units, so the plan was reviewed against a tree its own execution would never see. The other, "this
@@ -7848,7 +7848,7 @@ It is best-effort everywhere: the reason is reported and the run carries on. `ru
 call under a lock, since `job>1` lands units concurrently and they would otherwise race on the repo
 root's `index.lock`.
 
-**`make-plan` merges nothing, and still needs it.** It delivers by copying the finished document into
+**`refine-plan` merges nothing, and still needs it.** It delivers by copying the finished document into
 the operator's checkout, so without this the operator is left reading a plan written against
 `origin/main` in a tree that may be behind it — the same mismatch, arrived at from the other
 direction. The call sits BEFORE the copy-back in `_finish_converged()`, and that order is load-bearing:
@@ -9020,7 +9020,7 @@ wait in front of every attempt is what paces a required check GitHub has yet to 
 
 **What stays different, on purpose.** ship-plan runs no local CI and no pre-PR fix round: a document
 PR's local gate is the markdown lint `plan_doc.preflight()` already runs (`NOT_ON_DOCUMENT_PATH`). It
-runs no `final_audit` or `ship_gate`: `make-plan`'s review and final review already converged the
+runs no `final_audit` or `ship_gate`: `refine-plan`'s review and final review already converged the
 document. A sync conflict fails rather than dispatching a fix: the one file it ships is reconciled with
 `base` at preflight (`_absorb_base_revision()`), and a conflict after that is the one preflight refuses
 too, for the same reason -- this driver ships without a person reading the merge. It checks no
@@ -9059,12 +9059,12 @@ driver can make to the driver. The dev reports how many PRs the source has (`BAS
 it wrote (`FILES:`); each file must parse (`parse_plan`) and pass `format_gate`, and the unit total must
 equal the baseline. The count is the only source-to-output check a free-form source allows, and the
 skill ran the same one. A failure goes back to the dev with its violations, up to
-`make_plan.format_fixes` passes. The faithfulness read -- nothing dropped, altered or invented -- stays
+`refine_plan.format_fixes` passes. The faithfulness read -- nothing dropped, altered or invented -- stays
 in the prompt, where the skill had it.
 
-Built from `make-plan`'s parts, adding no setting: its dev model, its `format_fixes` and dispatch
+Built from `refine-plan`'s parts, adding no setting: its dev model, its `format_fixes` and dispatch
 timeouts, and `dispatch_role()`, which gained a `stage_name` so these dispatches are not logged as
-`make-plan`'s. The dispatch runs in the operator's own checkout, since it reads the repository's
+`refine-plan`'s. The dispatch runs in the operator's own checkout, since it reads the repository's
 conventions, and writes only a staging directory under `.reasona/log/prd/<source>/`. A change anywhere
 else fails the run and is NOT reverted: `worktree_guard.enforce()` reverts with `git reset --hard`,
 which in an operator's checkout would take their uncommitted work with it. Only a file that passed
@@ -9150,7 +9150,7 @@ present only through `.reasona/log/plan/*/state.json`, `.tmp/` demos and `target
 dev-ralf is not. `plan_report` now:
 
 - reads tracked files only (`git ls-files`; outside a git repository, the directory as before).
-  Untracked files quote plans without implementing them — make-plan's `.reasona/log/plan/*/state.json`,
+  Untracked files quote plans without implementing them — refine-plan's `.reasona/log/plan/*/state.json`,
   `.tmp/` demos, `target/` — and had hidden 44 absent names in 15 plans;
 - takes every tracked path as evidence of a promised file, the plans directory's and unread types'
   included, so citing another plan or a `.txt` fixture is no longer an absence;
@@ -9210,7 +9210,7 @@ PR anyway -- a retry would only fail on the duplicate.
 
 ## 3.131 A dirty file the fast-forward would only rewrite
 
-`fast_forward_base()` refused any dirty checked-out base. `make-plan` delivers its plan into the
+`fast_forward_base()` refused any dirty checked-out base. `refine-plan` delivers its plan into the
 operator's checkout and `ship-plan` merges and delivers those same bytes, so the refusal fell on a tree
 that differed from the base in nothing. When every dirty path is a plain edit or an untracked file whose
 bytes are exactly the base's (`git hash-object` against `<base>:<path>`), those paths are cleared and the
@@ -9240,7 +9240,7 @@ way to stop without cutting a dispatch off, and remains `run-plan`'s alone.
 A reinstall kept the version at 0.1.68, so which code a run had used could not be told. `hatch_build.py`
 writes the commit a wheel is built from (`-dirty` with uncommitted edits) into it as
 `reasona/_build_commit.txt`; `build_info.describe()` reads it, or git when running from a checkout.
-`reasona --version` prints it, and `run-plan`, `make-plan`, `make-prd` and `ship-plan` open with it.
+`reasona --version` prints it, and `run-plan`, `refine-plan`, `make-prd` and `ship-plan` open with it.
 
 ## 3.135 The scope report counts workflows and reads declared directories
 
@@ -9252,7 +9252,7 @@ report: it runs after the merges, and blocking belongs to §3.129's check before
 flags them. **Deleted:** `report_calibration._covered()` (now `plan_compile.covers()`) and
 `UnitScope.covered`.
 
-## 3.136 make-plan's reviewers: one key rule, and the current revision
+## 3.136 refine-plan's reviewers: one key rule, and the current revision
 
 **Open-decision keys.** `dev_fix.md` told the dev to copy the orchestrator's key verbatim
 (`PR-3|retry-budget-cap`); `plan-format.md` told every reviewer `[key: <slug>]`, and `review.md` made a
@@ -9266,7 +9266,7 @@ that the file had changed. One raised as BLOCKING what the current text had clos
 now say the file was revised and must be read again. A fresh session per revision would end session
 reuse outright: the dev revises the file every cycle.
 
-## 3.137 make-plan's report counts only what is still open
+## 3.137 refine-plan's report counts only what is still open
 
 The overflow warning ("N items ESCALATED ... needs RE-WORK") took `check_plan`'s escalated count, which
 includes decided entries, and "Human decisions, ranked" listed decided entries among the open ones. Both
@@ -9976,7 +9976,7 @@ adds no ledger field.
 
 **Why `ship-plan`'s own merge path does not run this check.** `run_final_stage()` is `run-plan`'s ship tail
 for a PR UNIT -- code that implements what a `## PR <N>:` section describes. `ship-plan` ships the plan
-DOCUMENT itself (authored through `make-plan`), and builds its own equivalent merge tail directly from
+DOCUMENT itself (authored through `refine-plan`), and builds its own equivalent merge tail directly from
 `final_phase.py`'s lower-level helpers (`sync_main()`, `is_up_to_date()`, `squash_merge()`, ...) rather than
 calling `run_final_stage()` -- see that module's own docstring, "Why this is not `gh_pr.run_gh_pr()` called
 with a different unit." There is no `unit_index` to diff a plan document's own contract against when the
@@ -10152,7 +10152,7 @@ an escalated entry: the NAME a human reads and cites from PR prose, and the exac
 pr-regression`, sorted tokens capped at ten, unreadable as a question). `check_plan._open_decisions()`,
 `orchestrate._plan_escalated_keys()` and `orchestrate._record_escalations()` all matched on that one
 string, so a human-readable name and a machine matcher were one field. Measured on
-`target-repo` plan 59 (make-plan CONVERGED and shipped): 15 of 35 Open-decisions entries carried
+`target-repo` plan 59 (refine-plan CONVERGED and shipped): 15 of 35 Open-decisions entries carried
 a signature as their name; the `PR-14` entry decided whether three layers share one `schema_id`, and
 nothing in the key above said so.
 
@@ -10326,7 +10326,7 @@ is stale:
   because a `:symbol` repo key and a `:line` one can never collide.
 
 **Why a line number cannot be part of a name that ships with the plan.** A `[sig: ...]` value is written
-into the plan document and lives as long as the plan does -- often across several make-plan runs and the
+into the plan document and lives as long as the plan does -- often across several refine-plan runs and the
 per-PR implementation after it. A line number is stable only within the one run that computed it: the very
 next cycle's edit, by this run or another plan sharing the tree, invalidates it. A key built from one would
 therefore drift out from under the plan the moment it was written, which is exactly the defect `[key:
@@ -10785,13 +10785,13 @@ call sites" and the shape of a retry key, and a reviewer found a fourth call sit
 Each fix had to rewrite the Item to stay true, and each rewrite waited for an operator.
 
 The gate itself is issue #54's subject. This section covers the other half: `plan-format.md`'s
-ROLE-INVARIANTS fence gains ITEMS ARE THE MERGE CONTRACT, so the make-plan dev writes an Item as the
-requirement and puts the mechanism in Design, and every make-plan reviewer checks it. Its test is the
+ROLE-INVARIANTS fence gains ITEMS ARE THE MERGE CONTRACT, so the refine-plan dev writes an Item as the
+requirement and puts the mechanism in Design, and every refine-plan reviewer checks it. Its test is the
 gate's own condition turned into a question: could a correct fix for a reviewer's finding force this
 sentence to change while the requirement stays the same?
 
 It is NON_BLOCKING. An Item that pins HOW is not a wrong plan -- it is one likely to stop an unattended
-run -- and blocking on it would spend make-plan cycles on wording. `dev_fix` receives NON_BLOCKING
+run -- and blocking on it would spend refine-plan cycles on wording. `dev_fix` receives NON_BLOCKING
 findings and may close them. The rule lives only in the fence, the single path into all four role
 prompts (§3.78); `tests/plan/test_roles.py`'s `_FENCED_RULES` pins that no role prompt restates it.
 
@@ -10804,7 +10804,7 @@ checkout fell three merges behind, and the next `run-plan` refused to start: the
 `origin/main`, which PR 3 had changed, no longer matched the checkout's copy.
 
 Every caller goes through this one function: `run-plan` after each merge, `ship-plan` after its merge,
-and `make-plan` right before it copies the finished plan back. `make-plan` hit it nearly every time --
+and `refine-plan` right before it copies the finished plan back. `refine-plan` hit it nearly every time --
 the draft it refines is itself a new, untracked file -- and five runs logged "this checkout was not
 advanced to it". `sync_main()`, `sync_head_to_remote()` and `is_up_to_date()` run no dirty check of
 their own and leave the decision to git, which refuses only an untracked file in the incoming path.
@@ -11298,10 +11298,10 @@ one authority, matching every other provider this project dispatches.)
 **Verification.** `tests/test_gh_pr.py::test_pr_summary_prompt_examples_carry_no_korean_text` greps the
 prompt for the Hangul block and requires no match.
 
-## 3.166 `make-plan`'s own dev role could decide an Open decision itself
+## 3.166 `refine-plan`'s own dev role could decide an Open decision itself
 
 `open_decisions.py`'s own docstring already stated the rule from both sides: `run-plan` refuses to start
-while an entry lacks `decided: <choice>`, and "`make-plan`, which PRODUCES that section, holds the
+while an entry lacks `decided: <choice>`, and "`refine-plan`, which PRODUCES that section, holds the
 identical rule from the other side: it never adds the tag itself." Nothing enforced the second half.
 `dev_fix_prompt`/`consolidate_prompt` tell the dev role to escalate a genuine judgment call by adding
 `escalated: <reason>` + `[key: ...]` + `[sig: ...]` and stop -- never to add `decided:` -- but that
@@ -11310,7 +11310,7 @@ instruction is prose in a prompt, not a gate a model dispatch can be relied on t
 `decided: (i) -- ...` to four entries that carried only `escalated:` the cycle before, renaming their
 auto-generated hash keys to clean slugs in the same edit -- the plan converged with them in place, no
 operator ever asked. `reasona` plans `10-dispatch-signals`/`11-plan-self-correction` (2026-09-19) repeated
-it: dev decided two entries outright, `make-plan` converged (`exit=0`) on both, and only a chance manual
+it: dev decided two entries outright, `refine-plan` converged (`exit=0`) on both, and only a chance manual
 inspection caught it -- by then the run's own `draft_orig`/cycle logs from the offending cycle had already
 been superseded by a `--restart`, so neither run's exact dev turn survives to inspect today. Both times the
 harm is the same: `run-plan`'s Open Decisions Gate reads `decided:` at face value, so a dev-authored
@@ -11404,7 +11404,7 @@ WHICH section a unit removes, since the path itself is what plan 60's own missed
 (a YAML comment naming `docs/deployment.md` verbatim).
 
 - **Prevention, ADVISORY.** `plan.orchestrate._advisory_findings()` runs `doc_move_check.check()` (the
-  whole-plan form, one call per `check_unit()` per PR unit) at `make-plan` time and feeds its output into
+  whole-plan form, one call per `check_unit()` per PR unit) at `refine-plan` time and feeds its output into
   the same dev-fix-prompt channel `check_plan.py`'s own structural advisories already use. The plan is
   still a draft here, so a false positive costs the author one line of judgment, and the fix -- add the
   referencing file to this unit's `files:`, or leave the doc alone -- is nearly free.
@@ -11425,13 +11425,13 @@ same commit, with no plan-contract block; landing a prerequisite PR that repoint
 remains the other option, unchanged from what plan 60's own human remediation did by hand. Both are named
 in the finding text (`doc_move_check._message()`) so the dev is never left to guess which one is available.
 
-**Why BLOCKING is safe even though the detector itself is coarse.** The `make-plan`-time check runs
+**Why BLOCKING is safe even though the detector itself is coarse.** The `refine-plan`-time check runs
 unconditionally against every declared existing doc, so oversized advisory noise there is expected and
 cheap. The `run-plan`-time check narrows to `only_docs=` -- a doc only counts if this unit's OWN diff
 against `base_branch` actually changed it -- which is exactly the evidence that separates "this unit is
 plausibly moving/removing content out of this doc" from "this unit merely declared a doc it never
 touched." A unit that declares a doc but never edits it in this diff never sees this finding at run-plan
-time, regardless of what `make-plan`'s own broader ADVISORY pass already surfaced about it.
+time, regardless of what `refine-plan`'s own broader ADVISORY pass already surfaced about it.
 
 **Verification.** `tests/plan/test_doc_move_check.py` covers a flagged out-of-scope reference, a
 declared-and-therefore-silent reference, a not-yet-created doc (skipped), the boundary-match negative case
@@ -11475,8 +11475,8 @@ full `run_final_stage()` path and confirms the report fires before a successful 
 
 ## 3.170 Two reasona processes racing the same plan corrupt each other's state
 
-Measured on project-e (`62-dev`, plan 62, 2026-09-20): a stray second `make-plan` process was started against a
-plan another `make-plan` was already converging. Both processes edited the same operator plan file; the
+Measured on project-e (`62-dev`, plan 62, 2026-09-20): a stray second `refine-plan` process was started against a
+plan another `refine-plan` was already converging. Both processes edited the same operator plan file; the
 run that lost the race aborted with `... was edited since this run started (the plan was edited outside
 "## Open decisions (human)")` against a `draft_orig` baseline neither process itself had actually produced
 -- the other process's concurrent write had already moved the file out from under it. Nothing in the CLI
@@ -11487,9 +11487,9 @@ same shape earlier too), always requiring a human to notice the corrupted state 
 **The fix is a lock, not a policy.** `reasona/run_lock.py`'s `acquire(workdir, plan_name, command)` is a
 context manager that atomically creates (`os.open(..., O_CREAT | O_EXCL)`) a per-plan lock file at
 `<workdir>/.reasona/log/lock/<plan_name>.json`, holding `{pid, command, started_at}` for the life of the
-`with` block. `_cmd_make_plan`, `_cmd_ship_plan`, and `_cmd_run_plan` (`reasona/cli.py`) each acquire it
-before doing any real work -- shared across all three commands, not just `make-plan`, since `ship-plan` and
-`run-plan` mutate the same merged plan document's own worktree/branch just as `make-plan` mutates its
+`with` block. `_cmd_refine_plan`, `_cmd_ship_plan`, and `_cmd_run_plan` (`reasona/cli.py`) each acquire it
+before doing any real work -- shared across all three commands, not just `refine-plan`, since `ship-plan` and
+`run-plan` mutate the same merged plan document's own worktree/branch just as `refine-plan` mutates its
 draft. A second invocation on the same plan while the lock is held raises `LockHeld` immediately, before
 any dispatch, with a message naming the blocking command, its pid, and when it started; the CLI prints it
 to stderr and exits 1 rather than proceeding into a race.
@@ -11502,7 +11502,7 @@ takeover by a different process never deletes that new owner's lock out from und
 
 `_cmd_run_plan`'s own body is large and already has several early returns before this change, so the lock
 is entered/exited via `lock.__enter__()`/`lock.__exit__(None, None, None)` directly rather than a `with`
-block, avoiding a full re-indent of the pre-existing function; `_cmd_make_plan` and `_cmd_ship_plan`, both
+block, avoiding a full re-indent of the pre-existing function; `_cmd_refine_plan` and `_cmd_ship_plan`, both
 smaller, use an ordinary `with run_lock.acquire(...):` block.
 
 **Verification.** `tests/test_run_lock.py` covers normal acquire/release, a live holder blocking a second
@@ -11512,7 +11512,7 @@ and a release after being preempted never deleting the new owner's lock. `tests/
 `tests/plan/test_cli.py` each add one integration test per command confirming the CLI itself returns exit
 code 1 and prints the `already running against plan` message when the lock is already held.
 
-## 3.171 make-plan re-dispatched a fix only a human could make
+## 3.171 refine-plan re-dispatched a fix only a human could make
 
 Measured on project-e (`61-dev`, plan 61, 2026-09-18): review cycles 4 through 8 all raised the same two
 BLOCKING findings, and the dev role's own `CHANGES:` text said outright, cycle after cycle, that no plan
@@ -11522,7 +11522,7 @@ its own). `run()` had no way to notice this: it re-dispatched a full review + de
 burning five cycles before a human read the log, added the missing `decided:` by hand, and let cycle 9
 converge. `run-plan`'s `cycle_gate.py` already refuses to repeat a fix whose previous round left the tree
 unmoved ("the previous fix cycle made no new commit ... dispatching another fix would repeat the same
-no-op"); `make-plan` had no equivalent, even though its own "tree" is just the plan file's text.
+no-op"); `refine-plan` had no equivalent, even though its own "tree" is just the plan file's text.
 
 **The fix compares two cycles, not one.** `DevResult.plan_unchanged` (`reasona/plan/roles.py`) is set in
 `dev_fix()` by comparing the plan file's text before dispatch against its text after `_revert_self_decided()`
@@ -12343,7 +12343,7 @@ since main only keeps the reasona-built squash message.
 cap at 40, a longer path skipped. `tests/test_plan_report.py`: `human_review()` lists all three kinds
 and says "nothing" when empty. Full suite green (4034).
 
-## 3.196 make-plan keeps every operator decision; dev may only mark one moot
+## 3.196 refine-plan keeps every operator decision; dev may only mark one moot
 
 62-1-dev, project-e plan 62-1 (2026-09-24), twice. First: consolidation split PR 3 into PR 4/5 and the run's
 copy lost the operator's `decided: (ii)` for `[key: citation-scope]`. dev noticed and wrote it back;
@@ -12395,11 +12395,11 @@ dispatching dev a second time.
   heading produces, a `§N` no heading carries, a removed heading or backticked name. The lines are
   quoted in the finding. A path-only mention is not raised, because it cannot dangle while the doc
   exists; whether its meaning went stale is left to the reviewers and final_audit. `check_unit()` stays
-  path-level for make-plan's ADVISORY pass, where no diff exists yet. `only_docs=` is removed; its only
+  path-level for refine-plan's ADVISORY pass, where no diff exists yet. `only_docs=` is removed; its only
   caller was the hook.
 - **Plans beside the running plan are never referencers.** `referencers(..., plan_path=)` replaces
   `exclude=` and skips the running plan and every file in its directory (`_is_plan_doc()`). A plan at
-  the repository root has no plan directory and excludes only itself. This applies to make-plan's
+  the repository root has no plan directory and excludes only itself. This applies to refine-plan's
   check, the run-plan hook, and the settled detail's referencer list.
 
 **Verification.** `tests/plan/test_doc_move_check.py`: `check_diff()` quotes only the dangling line and
@@ -12523,7 +12523,7 @@ restores only from the operator's file, which never had the key. The copy-back p
   key raises `AbortRun`, naming the key and the operator's file to write it into. Adopting the copy's
   decision was rejected: it would open a second way in for decisions.
 - **(b) A decision taken on resume is its own commit.** `_take_operator_decisions()` commits the plan
-  file alone as `make-plan: operator decisions [key: ...]` (`_commit_worktree(..., only=)`). Left
+  file alone as `refine-plan: operator decisions [key: ...]` (`_commit_worktree(..., only=)`). Left
   uncommitted, it showed in the next reviewer's `git diff` and then inside dev's commit.
 - **(c) Reviewers are told who decided.** review.md and final_review.md carry `$operator_decided`: the
   keys the operator's file decides (`open_decisions.decided_keys()`), read at each dispatch. Their
@@ -12602,7 +12602,7 @@ A conflict at that merge reaches dev at every sync point since §3.203, which th
 ## 3.205 An edge over a shared doc alone is an advisory; depends_on has a test
 
 §3.204 changed the prose; a plan authored under the old rule still carries its edges, and run-plan
-honors every declared `depends_on`. Only make-plan's consolidate pass removes one, and nothing pointed
+honors every declared `depends_on`. Only refine-plan's consolidate pass removes one, and nothing pointed
 it at the edges to remove.
 
 - **(a) Advisory.** `check_plan.check()` flags a direct edge whose two ends share files, none of them
@@ -12611,7 +12611,7 @@ it at the edges to remove.
   shared-source advisory no longer suggests an edge "to make the ordering explicit", only one where a PR
   must land first.
 - **(b) consolidate sees the advisories.** They reached dev only through a dev fix, tagged ADVISORY
-  after a blocking cycle. consolidate runs before any, once per make-plan, and goal 3 is where an edge is
+  after a blocking cycle. consolidate runs before any, once per refine-plan, and goal 3 is where an edge is
   dropped. `consolidate()` now passes `_advisory_findings()` into `$advisories_block`.
 - **(c) The depends_on test.** plan-format.md states it: B depends_on A iff B, merged to main without A,
   would not build, pass its own Tests, or read true -- judged by content, not by `files`. It lists what
@@ -12697,8 +12697,8 @@ directory, a glob, a doc glob and a disjoint pair. Full suite green (4121).
 ## 3.210 make-prd and compile-plan print the advisories
 
 The format gate's advisories reached consolidate and both plan reviews (§3.207), but neither command an
-author runs before `make-plan` showed them. `make-prd` ran the gate on each file and kept only its
-violations; `compile-plan` did not run it. A shape the author could settle before `make-plan` first
+author runs before `refine-plan` showed them. `make-prd` ran the gate on each file and kept only its
+violations; `compile-plan` did not run it. A shape the author could settle before `refine-plan` first
 surfaced as a BLOCKING review finding, one dev-fix cycle later (64-plan: plan 58 carried 12 edges over a
 shared doc).
 
@@ -12718,7 +12718,7 @@ Full suite green (4128).
 `doc_move_check.check()` flagged every existing doc a PR declared once any undeclared file named it. A doc
 edited in place keeps every pointer to it valid, so most of those advisories had nothing to act on:
 project-d plan 04 drew nine, all on in-place edits. With the advisory review now required before
-`make-plan` (§3.210), each one is an operator decision.
+`refine-plan` (§3.210), each one is an operator decision.
 
 - `check()` now reads the PR's own section and checks a declared doc only when one list item or paragraph
   names it and says content moves or goes (`_moves_out()`: English and Korean verbs, e.g. "move",
@@ -12778,7 +12778,7 @@ Full suite green (4138).
 ## 3.214 An exhausted agent account is waited out
 
 An agent dispatch that hit its account's limit -- out of credits, a usage limit, a rate limit -- was the
-same immediate hard blocker as a rejected credential: `run-plan` blocked the unit, `make-plan` aborted the
+same immediate hard blocker as a rejected credential: `run-plan` blocked the unit, `refine-plan` aborted the
 run, and a person re-ran the command once the limit reset. Time fixes the first and never the second.
 
 - `DispatchClassification.exhausted` separates them. Every `Provider.structured_marker()` answer (claude's
@@ -12789,28 +12789,28 @@ run, and a person re-ran the command once the limit reset. Time fixes the first 
   uncounted wait of `RECHECK_SECONDS` comes before them (§3.321). Each wait is one console line. When the retries run out, the last result stands and callers see the hard blocker
   they always did.
 - The wait is `runner.wait_unless_stopped()`, so `reasona stop` ends it at once.
-- Both keys live in `run_plan:`, `make_plan:` and `ship_plan:`. `plan.orchestrate.dispatch_role()` now
-  passes its `make_plan:` values; the other two callers already passed their limits.
+- Both keys live in `run_plan:`, `refine_plan:` and `ship_plan:`. `plan.orchestrate.dispatch_role()` now
+  passes its `refine_plan:` values; the other two callers already passed their limits.
 - Warmup dispatches (`agent.warmup`) run outside `run_role()`; §3.215 covers them.
 
 **Verification.** `tests/agent/test_dispatch.py`: an exhausted dispatch is re-run and completes; the
 defaults give 15 waits of 1200s; `limits` sets both; a rejected `rate_limit_event` is waited out; an auth
 failure and a healthy dispatch never wait; a stop during the wait ends the retries; each wait is reported.
-`tests/plan/test_orchestrate.py`: make-plan hands its configured and default values to the dispatch.
+`tests/plan/test_orchestrate.py`: refine-plan hands its configured and default values to the dispatch.
 Full suite green (4148).
 
 ## 3.215 A warmup on an exhausted account is waited out too
 
 A warmup (`agent.warmup.warm()`) mints a session before a role's first dispatch and runs outside
 `agent.dispatch.run_role()`, so §3.214 did not reach it: an exhausted codex account at warmup still blocked
-the unit (`run-plan`) or aborted the run (`make-plan`). `claude` never dispatches a warmup (its id is
+the unit (`run-plan`) or aborted the run (`refine-plan`). `claude` never dispatches a warmup (its id is
 local), so this is codex and the other warmup-dispatching tools.
 
 - `reasona/agent/exhaustion.py` holds the exhaustion markers, `marker()` and the `retry()` loop, shared by
   `run_role()` and `warm()`. It is its own module because `dispatch` imports `warmup`.
 - `warm()` re-runs a failed warmup when `exhaustion.marker()` finds exhaustion in its log, with the same
   wait, count, report and stop as a dispatch. Any other warmup failure is still never retried.
-- The limits reach every warmup: `dispatch.resolve_session(limits=)` for make-plan's `make_plan:` values,
+- The limits reach every warmup: `dispatch.resolve_session(limits=)` for refine-plan's `refine_plan:` values,
   and the repo root's `run_plan:` values in `pr_cycle.resolve_unit_session()` and
   `final_phase.run_final_audit()` -- the unit worktree carries no `.reasona/` config.
 
@@ -13019,7 +13019,7 @@ added 31 and 41 source files, shared with 8 and 13 units the scheduler's start-o
   cycle: a handed line that still points at a removed target (`doc_move_check.still_dangling()`, read by
   target across the unit's `files:`, so a line its file's split moved is found) is a MUST_FIX there, and a
   handed path-only line goes to its reviewers.
-- `doc_move_check.check()`, the make-plan ADVISORY, skips a referencer a later dependent unit declares, so
+- `doc_move_check.check()`, the refine-plan ADVISORY, skips a referencer a later dependent unit declares, so
   what is left is a line no unit takes.
 - `plan-format.md`'s CROSS-PR PREMISES states the rule for authors: fix here unless that serializes against a
   parallel unit, name the taking PR in Design, and declare a file a PR moves first under its old path too.
@@ -13087,7 +13087,7 @@ exempt a line: no marker, no plan declaration, no override.
   `pr_cycle` shows kept lines to reviewers as a record not to raise.
 - The declaration is read from the base's plan, as §3.227's successors are, so dev cannot exempt a line from
   its branch. A branch edit of it is reported, not held, by `plan_contract.diff_contract()` (§3.314).
-- `doc_move_check.check()`, the make-plan ADVISORY, lists each unit's kept lines for the author to confirm as
+- `doc_move_check.check()`, the refine-plan ADVISORY, lists each unit's kept lines for the author to confirm as
   records, and each declared target no line names. `plan-format.md` states when a line may be kept and has
   the Design say why.
 
@@ -13132,10 +13132,10 @@ run.
 body finding among them, or no scope gets none. `tests/test_pr_cycle.py`: a declined finding outside the
 files ends in a fail whose reason carries the note. Full suite green (4179).
 
-## 3.231 The make-plan advisory lists where each section of a moved doc is named
+## 3.231 The refine-plan advisory lists where each section of a moved doc is named
 
 project-e plan 64 PR 20 failed on two backlog lines that cited `docs/deployment.md` §6 and §7 as records. The
-make-plan advisory had named the doc and the files pointing at it, nothing finer, so its author could not see
+refine-plan advisory had named the doc and the files pointing at it, nothing finer, so its author could not see
 those two lines among the doc's 69 referencing files, let alone judge them records and declare them (§3.228).
 `plan-format.md`'s CROSS-PR PREMISES already asks for every line to be accounted for; the author lacked the
 data, not the rule, and the advisory is the one list consolidate, the plan reviewers, `make-prd` and
@@ -13196,7 +13196,7 @@ did not declare every file; nothing could take the lines, and the unit failed.
 
 ## 3.234 run-plan recounts the doc-move advisory on the tree it starts from
 
-make-plan's doc-move advisory (§3.231) reads the tree the plan was written against. A plan run days later
+refine-plan's doc-move advisory (§3.231) reads the tree the plan was written against. A plan run days later
 meets referencers other plans have added since, which no unit was told about.
 
 - `orchestrate._report_unaccounted_doc_references()` recounts it at the start of `run_plan()`
@@ -13314,7 +13314,7 @@ plan 11 PR 1 cycle 1 a 188-second `reviewer_2` and a 696-second `reviewer` share
 `ts - duration_seconds` puts `reviewer_2`'s start 8 minutes late.
 
 - `console.report()` prefixes each line with local time and UTC offset, and appends it to `run.log` once
-  `cli.py` names one: `run-plan` beside the units' logs (`--rundir` moves it with them), `make-plan` in
+  `cli.py` names one: `run-plan` beside the units' logs (`--rundir` moves it with them), `refine-plan` in
   `paths_for().rundir`. `--quiet` silences the terminal only. A failed write is swallowed, like
   `cycles_log`'s, and the file is released when the command returns.
 - `DispatchResult.started_at` is the wall clock at the child's start. `RoleRunResult` and every
@@ -13326,7 +13326,7 @@ plan 11 PR 1 cycle 1 a 188-second `reviewer_2` and a 696-second `reviewer` share
 rendering fails), the file gets the terminal's exact lines, `--quiet` still records, no file without a path,
 an unwritable path still prints. `tests/agent/test_dispatch.py`: `started_at` falls before the child runs on
 both return paths. `tests/test_cycles_log.py`, `tests/test_orchestrate.py`, `tests/plan/test_orchestrate.py`,
-`tests/test_bounded_recheck.py`: the value reaches the row. `tests/test_cli.py`: `run-plan` and `make-plan`
+`tests/test_bounded_recheck.py`: the value reaches the row. `tests/test_cli.py`: `run-plan` and `refine-plan`
 write `run.log` in the plan directory, `--rundir` moves it, and a later report does not reach it. Full suite
 green (4221).
 
@@ -13356,7 +13356,7 @@ now expects the operator's `- ` marker kept. Full suite green (4226).
 ## 3.241 A decided entry and the body implementing it stay the operator's
 
 65-plan compared 69 operator decisions in project-e plans 60-64-1 with the options the operator was shown.
-`make-plan` dev had changed six without asking, and three shipped. dev reworded a decided entry's
+`refine-plan` dev had changed six without asking, and three shipped. dev reworded a decided entry's
 question or Options (plan 61, 62), so the archive showed a choice the operator never saw. It also changed
 the body implementing a decision (plan 60, 62, 63), twice where the reviewer had offered "if the intent
 differs, move it to Open decisions". Only the `decided:` lines were guarded.
@@ -13548,7 +13548,7 @@ to, 17 were the plan document, 1 was really undeclared.
   unit, then the plan document) and keeps it as `TailResult.declared_files`.
 - `_report_undeclared_files()` reports two lines: `widened \`files:\` by N file(s) during the run`,
   for files outside the startup `files:` but inside the live one, and the existing undeclared line for
-  files outside both. The plan document is in neither. The widened line measures how far make-plan's
+  files outside both. The plan document is in neither. The widened line measures how far refine-plan's
   `files:` fell short.
 - `plan_report.scope_divergence()`'s per-unit `undeclared` reads `declared_files`, falling back to the
   startup `files:`. Its `conflicts` keep the startup `files:`: they say the scheduler could not have
@@ -13566,7 +13566,7 @@ two units widening to one file still conflict.
 Plan 65-1's units touched 72 files outside their startup `files:`, the plan document aside, and had
 widened `files:` to 71 of them (§3.248): tests 24, docs 22, source 20, config 3, Cargo 2, example 1.
 In the run-start tree, 49 of the 68 that already existed name a symbol the PR's section cites in
-backticks: make-plan listed the representative file of a change and not its uses. No role was told to
+backticks: refine-plan listed the representative file of a change and not its uses. No role was told to
 enumerate them, and review check (d) only judges what the plan claims.
 
 - The ROLE-INVARIANTS `files` rule gains ENUMERATE: for each type, trait, field, variant, function or
@@ -13617,14 +13617,14 @@ copies of project-e plans 65-1 and 65-2, and none of their three `run.log` files
   still comes after everything else is on screen.
 - `console.summary_record(record)` appends one stamped JSON line to `summary.jsonl` beside `run.log`. A
   run-plan line carries the plan, the four counts, each unit's stage, profile, status and reason, and the
-  report blocks as text; a make-plan line carries outcome, cycles and reason. The report blocks stay text:
+  report blocks as text; a refine-plan line carries outcome, cycles and reason. The report blocks stay text:
   splitting them into fields means changing `plan_report` and `merge_ci` return types, for no reader yet.
-- make-plan prints its summary before the log file is released, not after.
+- refine-plan prints its summary before the log file is released, not after.
 - Not done: ship-plan, which has no `run.log` and a one-block summary.
 
 **Verification.** `tests/test_console.py`: blocks and JSON lines accumulate per call, `--quiet` still
 prints, no log file writes nothing. `tests/test_cli.py`: two run-plan runs leave two summary blocks and two
-JSON lines; make-plan's summary ends its log.
+JSON lines; refine-plan's summary ends its log.
 
 ## 3.252 Branch renames are serialized and skipped when already done
 
@@ -13705,7 +13705,7 @@ under its link path is still PRESENT.
 
 ## 3.256 A plan's history, and its decisions audited against what the operator authorized
 
-project-e plans 60-65 shipped decisions dev had changed without asking (§3.241). The guards in make-plan's dev
+project-e plans 60-65 shipped decisions dev had changed without asking (§3.241). The guards in refine-plan's dev
 turns put a decided entry back, but body text implementing a decision is only reported mid-run, and the
 baseline a reader would compare against, `draft.orig.md`, moves: `--restart` sets it aside and a resume
 that takes decisions replaces it. On 2026-10-09 the operator of project-e plan 65-3 found that run's original only
@@ -13724,9 +13724,9 @@ because a restart had happened to keep it.
   records, and changed text citing a decided key (`cited_text_changed()`'s units, each side's own).
 - `plan_history.audit()` records the final text as `reasona` and returns the drift: one summary line when
   nothing moved, the changed keys otherwise, with both wordings in `<stamp>-<event>.drift.md`.
-- make-plan records the operator's file as `make-plan-start` when `draft.orig.md` is captured,
-  `make-plan-decisions` when a resume takes the operator's decisions, and `make-plan-pre-copyback` before
-  copy-back. On CONVERGED it audits the delivered file as `make-plan-converged`; the run report shows the
+- refine-plan records the operator's file as `refine-plan-start` when `draft.orig.md` is captured,
+  `refine-plan-decisions` when a resume takes the operator's decisions, and `refine-plan-pre-copyback` before
+  copy-back. On CONVERGED it audits the delivered file as `refine-plan-converged`; the run report shows the
   result and `summary.jsonl`'s `decisions` carries it. A run whose `draft.orig.md` predates the history
   seeds it from that file.
 - ship-plan records the operator's document as `ship-plan-start` when it captures its baseline and
@@ -13749,7 +13749,7 @@ operator record is the authorized plan; dev's revision stays unauthorized across
 operator's side wins a clash; an accepted change joins alone; repeated and same-second records; an
 unwritable history never raises. `tests/plan/test_orchestrate.py`: a converged run reports body text dev
 changed under a decision and reports clean when dev left it alone; decisions taken on resume or made
-mid-run join the authorized plan; a run older than the history seeds it. `tests/test_cli.py`: the make-plan
+mid-run join the authorized plan; a run older than the history seeds it. `tests/test_cli.py`: the refine-plan
 summary record carries the audit; run-plan reports body text a unit changed under a decision and reports
 clean when no unit touched one. `tests/test_ship_plan.py`: a merged run reports citing text its revision
 changed, and a decision taken on resume is authorized. `tests/test_orchestrate.py`: an accepted plan change
@@ -13793,7 +13793,7 @@ fixes carry no session. Full suite green (4364).
 
 The format gate (`check_plan.check()`) judged `files` entries one at a time and never compared them. project-e
 plan 66 (2026-10-10) merged split units back into their original PRs by concatenating their `files`, and
-one make-plan dev fix left 1,364 duplicate paths across 21 of 48 units, up to 168 in one unit. `compile-plan`
+one refine-plan dev fix left 1,364 duplicate paths across 21 of 48 units, up to 168 in one unit. `compile-plan`
 reported `plan valid`; only a reviewer noticed, as NON_BLOCKING, and removing them a cycle later left every
 unit's path set unchanged.
 
@@ -13801,16 +13801,16 @@ unit's path set unchanged.
   repeated entries. A second copy changes no scheduling, but the next edit to that entry fixes one copy and
   leaves the other stale, and a reviewer spends a cycle on it.
 - A violation rather than load-time deduplication: dropping the copy in `plan_compile` would leave it in the
-  plan text, which is where the stale-copy edit happens. The gate's FAIL hands it to make-plan's dev to
+  plan text, which is where the stale-copy edit happens. The gate's FAIL hands it to refine-plan's dev to
   delete.
 - One path in two units is not a duplicate; it stays the shared-file advisory.
 
 Tests: `tests/plan/test_check_plan.py` -- a repeated `files` entry and a repeated `depends_on` entry each
 fail with the entry named; one path in two units passes. Full suite green (4367).
 
-## 3.259 make-plan's later final passes are told they start without memory
+## 3.259 refine-plan's later final passes are told they start without memory
 
-`final_confirm_regression.md`, spliced into every make-plan final pass from 2 onward, opened with "You
+`final_confirm_regression.md`, spliced into every refine-plan final pass from 2 onward, opened with "You
 already audited this plan" and asked the auditor to confirm "YOUR OWN prior BLOCKING". That pass never
 resumes anything: `resolve_session()` exempts `FINAL_AUDIT_ROLE`, so every pass is a new session that only
 reads the earlier verdict as prompt text (§3.50). The same context also carried the whole audit prompt,
@@ -13823,7 +13823,7 @@ straight back to the audit.
 - It states that it narrows items 1-6 to its four checks, because the earlier pass already ran their
   sweeps, so the two instructions no longer compete.
 - It says the per-cycle reviewers re-vetted the plan only after a substantive fix.
-- The session stays fresh. Over 40 make-plan runs (project-e, project-d, reasona; 2026-10-10), 32 of 40
+- The session stays fresh. Over 40 refine-plan runs (project-e, project-d, reasona; 2026-10-10), 32 of 40
   later passes PASSed and 8 of the 9 findings the other 8 raised targeted the previous fix, so the
   non-convergence that moved run-plan to a kept session did not appear. A kept session would also stack
   each pass's prompt, which carries the plan (984K characters on project-e plan 66), in one context.
@@ -13905,7 +13905,7 @@ in the same file stays apart, a long row is cut around its target. Full suite gr
 
 ## 3.264 The decided-body warning says where the text changed
 
-make-plan reports "dev changed body text citing the decided [key: ...]" after a dev turn and never reverts
+refine-plan reports "dev changed body text citing the decided [key: ...]" after a dev turn and never reverts
 it (`_guard_decided_entries()`). project-e plan 66 (2026-10-10) raised it 8 times; every one followed the
 decision, and every one meant finding the change in the diff by hand.
 
@@ -13941,10 +13941,10 @@ Tests: `tests/test_plan_compile.py` -- the last unit stops at Open decisions on 
 prose path, a heading between two units belongs to neither, a fenced heading stays in its section;
 `tests/test_plan_report.py`'s Open decisions case now goes through the parser. Full suite green (4385).
 
-## 3.266 make-plan's copy-back keeps what main revised during the run
+## 3.266 refine-plan's copy-back keeps what main revised during the run
 
 ship-plan guards a stale copy (`_base_divergence()`, plan 56): it absorbs a revision `base` made to the plan
-since the checkout's merge base. make-plan's copy-back opened a path around that guard. It fast-forwards the
+since the checkout's merge base. refine-plan's copy-back opened a path around that guard. It fast-forwards the
 operator's checkout to `origin/main` and then writes the converged revision, cut from `origin/main` as it
 stood when the run began, over the plan. A PR unit that revised the plan meanwhile (66-plan's report; plan
 56 #1572's shape) was reverted in the working tree against a HEAD that already matched main, so ship-plan
@@ -13969,14 +13969,14 @@ existing copy-back tests, where main does not touch the plan, still deliver with
 
 A plan often runs long after it was written, and the plans it cites are split, trimmed and renumbered
 meanwhile (66-plan's report: 65-3's split changed PR numbers the 66-series plans cited; plan 34's §Decisions J
-vanished). The skill now asks for a content check against `main` before `make-plan` and `run-plan`; the one
+vanished). The skill now asks for a content check against `main` before `refine-plan` and `run-plan`; the one
 part of it a tool can do without false alarms is a citation by number.
 
 - `check_plan.stale_plan_citations()` reads every `plan N §PR M` and reports one that the plans beside it
   cannot back: no plan N in that directory, or plan N without a `## PR M:` section. A cited plan with no
   `## PR` sections at all is an older format and is not judged. Only the first index of a list is read.
 - It is an advisory of `check_plan.check()`, so `compile-plan`, consolidate, the plan reviewers and the dev
-  fix all see it before and during `make-plan`; `run-plan` prints each one as a warning before it starts.
+  fix all see it before and during `refine-plan`; `run-plan` prints each one as a warning before it starts.
 - Measured over every plan in project-e, project-d and reasona (2026-10-10): 7 of 333 citations reported, each
   one a plan cited for a PR it does not have (plan 29 has PR 1 and 2; plans 28 and 35 cite its §PR 4).
   Two citations of older-format plans were the only other hits, and are excluded.
@@ -14022,7 +14022,7 @@ both kinds together get both. Full suite green (4397).
 Plan 66's late findings pointed at three authoring habits; logs of the other completed plans (2026-10-11)
 set how far each should reach. All three went into `plan-format.md`'s **Decompose into PRs** checklist,
 outside the ROLE-INVARIANTS fence, so they reach the author (the skill links the file as a rule) and never
-a `make-plan` reviewer: a reviewer criterion would add BLOCKING findings.
+a `refine-plan` reviewer: a reviewer criterion would add BLOCKING findings.
 
 - **A large move goes first, on its own.** A small move stays in the PR it serves, because a unit's fixed
   cost (about 45-50 minutes, plan 66) outweighs the saving. No file count is given: the only figures came
@@ -14030,7 +14030,7 @@ a `make-plan` reviewer: a reviewer criterion would add BLOCKING findings.
   The author judges how much of the diff the move is. Committing the move separately inside one PR was
   rejected as a substitute: review reads the whole PR diff, and the squash merge folds the commits into one.
 - **A decision along several axes gets a table**, one row per combination. Limited to multi-axis decisions
-  because `make-plan` cost rises with plan length (400-800 lines: 4 review cycles, 88 minutes; 1,500 or
+  because `refine-plan` cost rises with plan length (400-800 lines: 4 review cycles, 88 minutes; 1,500 or
   more: 5.5 and 205; confounded by complexity).
 - **List the documents that state what a PR changes**, in Items and `files`. Documents were 32% of project-e's
   `final_audit` MUST_FIX findings (project-d 6%, reasona 13%); a `.md` entry is not source and adds no
@@ -14158,7 +14158,7 @@ Two residues of fixes from 2026-10-06.
   takes an exclusive `flock` on `reasona-branch-rename.lock` in the git common dir
   (`git rev-parse --git-common-dir`), which every worktree of the repository shares. Outside a repository
   there is no common dir and the thread lock alone applies.
-- **ship-plan summary.** `run-plan` and `make-plan` keep their progress lines and end-of-run summary in
+- **ship-plan summary.** `run-plan` and `refine-plan` keep their progress lines and end-of-run summary in
   `run.log` and one JSON line per run in `summary.jsonl`; `ship-plan` printed its result to stderr only, so
   a reboot that cleared the console copy cleared the record. `_cmd_ship_plan()` now points `console` at
   `.reasona/log/dev/<plan>/ship-plan/run.log`, beside ship-plan's own ledger, so a `run-plan` of the same
@@ -14373,9 +14373,9 @@ without it; `tests/test_orchestrate.py` -- the cycle-0 dev prompt carries the un
 each unit's cycle gets its own sections only; `tests/test_pr_cycle.py` -- the reviewer and compliance
 prompts carry it after the section, and a unit without any gets no block. Full suite green (4485).
 
-## 3.281 make-plan reads PR sections the way run-plan does
+## 3.281 refine-plan reads PR sections the way run-plan does
 
-`make-plan`'s structure check kept its own reading of a PR section: `plan/parse_plan.parse()` bounded each
+`refine-plan`'s structure check kept its own reading of a PR section: `plan/parse_plan.parse()` bounded each
 section at the next `##` line, `check_plan._headings()` matched heading lines one by one, and
 `stale_plan_citations()` searched the cited plan with a third pattern. None skipped a code fence, so a
 section quoting a PR body template (`## Changes`, project-e plans 09-11) was cut before its Rollback and
@@ -14387,7 +14387,7 @@ while `run-plan` (`plan_compile`, §3.265, §3.276) read the same plan correctly
   `check_plan._headings()` and `stale_plan_citations()` all read it; the private `_pr_headings()` and
   the three patterns (`PR_HEADING`, `NEXT_H2`, `_PR_SECTION`) are deleted.
 - The heading grammar is now `run-plan`'s one: `## PR <index>: <title>` with a single space and a
-  title. A heading only `make-plan`'s looser patterns accepted (`##  PR 1:`, an empty title) was one
+  title. A heading only `refine-plan`'s looser patterns accepted (`##  PR 1:`, an empty title) was one
   `run-plan` never ran; the check now reports it as a missing section instead of passing it.
 - `parse_plan.parse()` keeps its own frontmatter reading and its lenient unit fields: `check_plan`
   reports defects in those fields itself and needs the raw values, and the fallback reasons
@@ -14476,7 +14476,7 @@ configured 1 s; one declaring 30 s passes under the same configuration.
 
 ## 3.286 A `REGRESSION:` tag after the ref still counts
 
-From cycle 1 on, make-plan demotes a new repo-scope (`file:symbol`) finding out of the verdict unless it
+From cycle 1 on, refine-plan demotes a new repo-scope (`file:symbol`) finding out of the verdict unless it
 is tagged `REGRESSION:` -- the dev's own last change introduced it. `confirm_regression.md` said to
 "prefix" the finding with the tag but not where, and the RESULT line opens with the ref, so a reviewer
 on project-d plan 07 wrote `- tools/.../ip_v4.py:find — REGRESSION: ...`. `_parse_finding()` read
@@ -14619,7 +14619,7 @@ unit; evidence corrections per label; distinct sessions and logs, resumed on the
 
 ## 3.292 The plan profile is `default-plan`, and an operator can name another
 
-make-plan's one packaged profile was `rust-plan`, named after the first target repository. Its roles
+refine-plan's one packaged profile was `rust-plan`, named after the first target repository. Its roles
 review a plan document, not code, so the name described nothing in it and read as "Rust only" to
 anyone pointing reasona at a Go or Python repository. It is `default-plan` now; an override under
 `.reasona/prompts/rust-plan/` must move with it.
@@ -14629,10 +14629,10 @@ literals, match arms, `lib.rs`/`mod.rs` and `cargo` where they meant modules, in
 and matching sites, re-export files and the repository's own test command. The rules are unchanged.
 
 `plan/prompt_profile.py` had a `profile=` parameter that no caller passed, so the name could not be
-chosen at all. It resolves now through the chain every make-plan setting uses:
+chosen at all. It resolves now through the chain every refine-plan setting uses:
 
 - `--profile NAME` > `REASONA_PLAN_PROFILE` > project `plan-profile:` > global > `default-plan`, for
-  `make-plan` and `make-prd`. `plan.prompt_profile.resolve_profile_name()` is
+  `refine-plan` and `make-prd`. `plan.prompt_profile.resolve_profile_name()` is
   `prompt_profile.resolve_profile_name()` called with those three names -- one chain, not two.
   `dev-profile` and `REASONA_DEV_PROFILE` are never read here: they name the other prompt set.
 - Resolved once, at startup, onto `RunPaths.profile`, like every other option. The re-run hint repeats
@@ -14902,11 +14902,11 @@ describes, and nobody was told a configured review had not happened.
 - `agent.exhaustion.Outage` is what a dispatch is waited out for and for how long. An exhausted account
   keeps `exhausted_retry_wait_s` and `exhausted_retries`. Capacity is `CAPACITY_WAIT_SECONDS` (300) and
   `CAPACITY_RETRIES` (6), fixed. `retry()` serves `agent.dispatch.run_role()` and `agent.warmup.warm()`
-  alike, so make-plan's dispatches wait the same way.
+  alike, so refine-plan's dispatches wait the same way.
 - A re-run resumes the conversation its first attempt created. A `claude` turn that ends overloaded has
   already created it (project-e plan 53 pr-7: the next dispatch resumed the same id), and `--session-id` a
   second time is refused. `agent.dispatch.conversation_started()` is the evidence -- the session id in
-  the dispatch's own log -- and make-plan's retry loop, which already applied it, now calls the same
+  the dispatch's own log -- and refine-plan's retry loop, which already applied it, now calls the same
   function.
 - `ModelUnavailableAbort.at_capacity` marks a dispatch or its warmup that ran out of those retries.
   `pr_cycle._dispatch_batch()` -- every review, recheck and scan cycle -- leaves such an entry out when
@@ -14924,7 +14924,7 @@ describes, and nobody was told a configured review had not happened.
 What this gives up: a cycle can pass without one of the roles configured for it, compliance included,
 and a unit can ship that way. The closing report is the only place that says so.
 
-Not changed: make-plan aborts on a reviewer at capacity once its retries run out
+Not changed: refine-plan aborts on a reviewer at capacity once its retries run out
 (`plan.orchestrate`'s "halt, not relax" rule for a partial reviewer set). The half-hour wait reaches it;
 going on without the reviewer does not.
 
@@ -15010,9 +15010,9 @@ One log in 7732 carries it. 403 has no measured case and is not read.
 
 Tests: `tests/agent/test_providers.py`, `tests/agent/test_dispatch.py` (classified, and never waited on).
 
-## 3.305 make-plan goes on without a reviewer at capacity, as run-plan does
+## 3.305 refine-plan goes on without a reviewer at capacity, as run-plan does
 
-§3.301 left make-plan aborting on a reviewer still at capacity, because `review_all()` halts on a partial
+§3.301 left refine-plan aborting on a reviewer still at capacity, because `review_all()` halts on a partial
 reviewer set. That rule has a reason, and the reason does not reach this case: a reviewer whose RESULT
 block could not be read may have written findings into it, and judging the cycle on the others would drop
 them. A reviewer at capacity wrote nothing. Aborting only cost the run, where run-plan would have gone
@@ -15048,7 +15048,7 @@ review dispatch -- before blocking. And every unit with one role at capacity hel
 batch's half hour, dev included.
 
 Every other warmup in this project already leaves the outcome to the dispatch it serves: `run_role()`'s
-own, make-plan's `dispatch_role()`, and the final stage's two, which run session-less on any failure.
+own, refine-plan's `dispatch_role()`, and the final stage's two, which run session-less on any failure.
 The batch now does too, for every role.
 
 - `agent.warmup.OnCapacity` is what `warm()` does at capacity. `WAIT`, the default, is `exhaustion.retry()`
@@ -15594,7 +15594,7 @@ and a person's prose are not).
 
 ## 3.328 A wave line names no concurrency figure
 
-The make-plan summary printed each wave as `Wave k (parallel, up to 1 at once)`. The figure came from
+The refine-plan summary printed each wave as `Wave k (parallel, up to 1 at once)`. The figure came from
 `plan.report.render()`'s `dag_wave_job` argument, which no caller ever passed, so it was always 1.
 project-e plans 66-4 and 66-5 ran up to 8 units at once under that line. No single figure is right:
 run-plan starts a unit once its dependencies ship rather than waiting on a wave, `run_plan: job` can
@@ -15611,7 +15611,7 @@ deferral entry. It folded every repo-scoped finding, a `REGRESSION:` one include
 that one blocking. The widening to `blocking + review.demoted` (A-2) assumed every repo-scoped finding
 had already been demoted out of `kept`; a `REGRESSION` finding never is.
 
-project-e plan 66-4's make-plan reached the boundary at cycle 2, the cycle in which codex raised two
+project-e plan 66-4's refine-plan reached the boundary at cycle 2, the cycle in which codex raised two
 `REGRESSION:` findings: a split had dropped a source file from §PR 72's and §PR 75's `files`. dev received
 the deferral line alone. At cycle 3 codex restated both without the tag, code-scope demotion took them,
 and the review passed. Final-audit pass 1 raised them again, at the cost of a dev fix, a review cycle and
@@ -15688,7 +15688,7 @@ An operator record merges into `authorized.md` with `git merge-file --theirs` (`
 `--theirs` exits 0 whatever it resolved, so nothing said whether the operator's side had won a clash, and
 a clash leaves what `authorized.md` held around it in place.
 
-project-e plan 66-4: the operator wrote a skeleton and make-plan rewrote it whole. Recording ship-plan-start
+project-e plan 66-4: the operator wrote a skeleton and refine-plan rewrote it whole. Recording ship-plan-start
 merged with 5 clashes. One clash had an empty `ours` side and the 1,867-line converged body on `theirs`.
 The result kept that body beside the skeleton: `authorized.md` held 5,967 lines, and dev's converged
 body read as authorized. A replay of the merge reproduced the file byte for byte (measured).
@@ -15701,13 +15701,13 @@ body read as authorized. A replay of the merge reproduced the file byte for byte
 
 Tests: `tests/test_plan_history.py` (a clash is reported and counted; a clean merge reports nothing).
 
-## 3.334 make-plan's resume baseline follows a new worktree's seed
+## 3.334 refine-plan's resume baseline follows a new worktree's seed
 
 A resume compares the operator's file against `draft.orig.md` and takes only `decided:` tags from a
 difference (`setup()`, `_take_operator_decisions()`). The baseline was written once, at the first start,
 while a run that finds no worktree seeds a new one from the operator's file as it is.
 
-project-e plan 66-6: make-plan converged twice, and each convergence copied the revision back over the
+project-e plan 66-6: refine-plan converged twice, and each convergence copied the revision back over the
 operator's file and removed the worktree. The reruns seeded from the converged text and kept the first
 start's text as the baseline. One rerun ended INCOMPLETE with its worktree kept, and the resume after it
 read the whole converged revision as an operator edit and aborted.
@@ -15725,7 +15725,7 @@ refused; a reseed adds nothing to the plan history).
 
 ## 3.335 ship-plan's resume baseline follows a new seed
 
-ship-plan has the same check as make-plan (§3.334) over its own `draft.orig.md` in the ship ledger: a
+ship-plan has the same check as refine-plan (§3.334) over its own `draft.orig.md` in the ship ledger: a
 resume whose branch already carries a revision compares the operator's copy against it and takes only
 `decided:` tags from a difference. The baseline was written only when none existed, while a run whose
 branch carries no revision yet seeds the worktree from the operator's copy as it is.
@@ -15745,7 +15745,7 @@ Tests: `tests/test_ship_plan.py` (a resume after a reseed reads no edit; a later
 
 ## 3.336 A decision taken on resume reads the operator's file once
 
-A resume that takes `decided:` tags from the operator's file (make-plan's `_take_operator_decisions()`,
+A resume that takes `decided:` tags from the operator's file (refine-plan's `_take_operator_decisions()`,
 ship-plan's resume check) read the file for the decision, copied it again into the baseline, and read it a
 third time for the history record. An edit saved after the first read became the baseline without being
 read: the next resume compared against it and saw nothing, and delivery overwrote the edit (reproduced in
@@ -15766,9 +15766,9 @@ reasona reads a plan as LF text (`read_text()`) and wrote it back with `write_te
 saved with CRLF came back with every line changed, and in two merges every line differed (reproduced in a test
 for each):
 
-- make-plan's copy-back (`_finish_converged()`) wrote the operator's file as LF on every convergence, and
+- refine-plan's copy-back (`_finish_converged()`) wrote the operator's file as LF on every convergence, and
   ship-plan shipped those bytes.
-- make-plan's resume with an operator decision (`_take_operator_decisions()`) and the guards after a dev turn
+- refine-plan's resume with an operator decision (`_take_operator_decisions()`) and the guards after a dev turn
   (`_guard_decided_entries()`, `_revert_self_decided()`) rewrote the run's copy as LF, and committed it.
 - ship-plan's resume with an operator decision rewrote the ship worktree's copy as LF; that copy is committed
   and delivered.
@@ -15781,7 +15781,7 @@ The change:
 - `plan_doc.rewrite()` writes LF text over a document in the line ending the file already uses
   (`plan_doc.newline_of()`: the ending most of its lines use). The five writes above use it.
 - `plan_doc.merge_revision()` merges the three sides as LF and returns the result in `ours`' line ending.
-- Text read from bytes is decoded as `read_text()` does (`plan_doc.as_text()`): make-plan's decision resume
+- Text read from bytes is decoded as `read_text()` does (`plan_doc.as_text()`): refine-plan's decision resume
   reads the operator's file as bytes once, compares the text and stores the bytes as the baseline; ship-plan
   passes the same text to the decision and the history record.
 
@@ -15826,10 +15826,10 @@ and scan, and the message named the stage the unit happened to be in.
 
 Tests: `tests/test_cycle_gate.py` (a spent total and a spent stage cap each read in the reason).
 
-## 3.340 make-plan's doc-move advisories leave the plan documents out
+## 3.340 refine-plan's doc-move advisories leave the plan documents out
 
 `doc_move_check` never lists the running plan, or a plan beside it, as a file that points into a moved document
-(`_is_plan_doc()`). make-plan checks the plan's copy in its run worktree while reading the operator's checkout,
+(`_is_plan_doc()`). refine-plan checks the plan's copy in its run worktree while reading the operator's checkout,
 and the plan's path was taken against that checkout: `.worktrees/<plan>/_run/docs/plans/...` named no plan
 directory, so every plan under it was listed. A replay of project-e plan 66's converged plan: 35 advisories citing
 478 places; 31 citing 382 with the plans left out, and 38% less prompt text.
@@ -15841,7 +15841,7 @@ directory, so every plan under it was listed. A replay of project-e plan 66's co
   `plan.orchestrate`.
 
 Unchanged: run-plan takes the plan's path from its own log workdir and was not affected. The advisories' line
-precision at make-plan time (4.7% in the same measurement) stays: with no diff, the sections a unit really moves
+precision at refine-plan time (4.7% in the same measurement) stays: with no diff, the sections a unit really moves
 cannot be told apart.
 
 Tests: `tests/plan/test_doc_move_check.py` (a plan beside the run worktree's copy is never a referencer; a plan
@@ -15876,35 +15876,35 @@ fixed line dropped from the re-check), `tests/test_pr_cycle.py` (the reviewers a
 doc's citations and no finding is raised; no note without a deletion), `tests/test_plan_report.py` (the
 listing tests read entries back as recorded).
 
-## 3.342 The plan make-plan delivered is authorized by the operator's next record
+## 3.342 The plan refine-plan delivered is authorized by the operator's next record
 
 §3.256 kept every dev revision unauthorized: an operator record merged only what changed since the last whole
-record into `authorized.md`. After make-plan, that merge applies the operator's few edits to the converged plan
-onto the operator's original, and when make-plan rewrote the original the two share little. project-e plan 66-4: a
+record into `authorized.md`. After refine-plan, that merge applies the operator's few edits to the converged plan
+onto the operator's original, and when refine-plan rewrote the original the two share little. project-e plan 66-4: a
 24-unit skeleton, an 80-unit converged plan, and 24 lines the operator edited before shipping merged with five
 clashes into a plan neither wrote, the converged §PR 1-54 followed by the skeleton, §PR 55-80 missing (a replay
 reproduced it byte for byte). The operator's `decided:` line sat in a clash and was lost. Every operator record
 that followed a reasona record in the target's plan histories clashed (seven, five plans); each clash
 authorized a fragment of dev's text unseen.
 
-- An operator record whose last whole record is make-plan's audit (`plan_history.MAKE_PLAN_CONVERGED`)
-  authorizes its text whole. make-plan copied its plan over the operator's file, so the file is the plan the
-  operator received and kept, with their edits: ship-plan-start, run-plan-start, or a later make-plan's start
+- An operator record whose last whole record is refine-plan's audit (`plan_history.REFINE_PLAN_CONVERGED`)
+  authorizes its text whole. refine-plan copied its plan over the operator's file, so the file is the plan the
+  operator received and kept, with their edits: ship-plan-start, run-plan-start, or a later refine-plan's start
   or pre-copyback record.
 - It is recorded even when equal to the converged text, with `authorized_whole: true` in `index.jsonl`.
   Skipped, an unedited delivery left the skeleton authorized.
 - The console line names what it authorized: the drift from the plan authorized before, with a
-  `<stamp>-<event>-authorized.drift.md` detail. make-plan's own report showed the same changes once already.
+  `<stamp>-<event>-authorized.drift.md` detail. refine-plan's own report showed the same changes once already.
 - Any other operator record merges as before: a run's unit revisions stay unauthorized when the operator's
   file is read again.
 
-What it gives up: a plan shipped without being read authorizes make-plan's changes. They are reported twice,
-by make-plan's drift and by the authorization line, but not held. Decided entries stay guarded inside
-make-plan's dev turns.
+What it gives up: a plan shipped without being read authorizes refine-plan's changes. They are reported twice,
+by refine-plan's drift and by the authorization line, but not held. Decided entries stay guarded inside
+refine-plan's dev turns.
 
 Tests: `tests/test_plan_history.py` (the delivered plan is authorized whole, edited or not; the authorization
 names what it authorized; an operator record after a run's end merges again; the merge tests moved from a
-make-plan delivery to a run's end).
+refine-plan delivery to a run's end).
 
 ## 3.343 A plan names the documents a PR changes in `files` alone
 
@@ -16047,16 +16047,16 @@ evidence. The report blocks nothing.
 Tests: `tests/test_plan_report.py` (a chain whose parts share a file is present; parts in different files, only in
 file paths, or a three-part file name are still reported).
 
-## 3.349 A decision the operator typed after make-plan is not self-decided
+## 3.349 A decision the operator typed after refine-plan is not self-decided
 
-Authorizing the plan make-plan delivered (§3.342) reports its drift from the plan authorized before, the operator's
+Authorizing the plan refine-plan delivered (§3.342) reports its drift from the plan authorized before, the operator's
 original. A decision that original never records is listed under "Decided without the operator", whoever typed it.
-project-e plan 66-8: the operator answered two open decisions in their file after make-plan converged, and the
+project-e plan 66-8: the operator answered two open decisions in their file after refine-plan converged, and the
 ship-plan-start detail listed both as decided without the operator. Neither was in the converged plan or its drift.
 
 - `plan_history._delivered_drift()` leaves out of "Decided without the operator" a decision the converged plan does
   not hold with the same choice: one the operator added or changed after delivery.
-- A decision make-plan delivered and the operator kept is listed as before. The other categories are unchanged.
+- A decision refine-plan delivered and the operator kept is listed as before. The other categories are unchanged.
 
 Replayed on project-e plans 66-8 and 66-9: the two 66-8 decisions leave the list; nothing else moves.
 
@@ -16064,7 +16064,7 @@ What it changes: the authorization line's change count and its detail drop those
 not reported back to them.
 
 Tests: `tests/test_plan_history.py` (a decision the operator typed or changed after delivery is not self-decided;
-one make-plan delivered still is).
+one refine-plan delivered still is).
 
 ## 3.350 The scan stage reconfirms a settled finding before a no-op fail
 
@@ -16145,13 +16145,13 @@ failure).
 A `claude`/`muse` session entry's `created_in` held the creating dispatch's absolute cwd, and the probe looked for the
 conversation under that path. project-e was renamed to project-a on 2026-10-25, its directory with it. Every stored entry
 still named `/Users/.../target-repo/...`, so after a move the probe asked about the old location while a
-resume runs from the new one. For a make-plan reviewer entry the old directory still holds the conversation, so the
+resume runs from the new one. For a refine-plan reviewer entry the old directory still holds the conversation, so the
 probe would answer PRESENT and every resume from the new path would fail. No run hit it: every plan written before the
 rename had finished.
 
 - `agent.dispatch.confirm_session()` stores `created_in` relative to `workdir`, the repo the store lives in, when the cwd
   sits inside it: `.worktrees/<plan>/<stage>` for a dev unit, `.reasona/log/plan/<plan>/review-worktrees/review-N`
-  for a make-plan reviewer. A cwd outside the repo stays absolute.
+  for a refine-plan reviewer. A cwd outside the repo stays absolute.
 - `agent.dispatch.probe_and_drop_session()` reads it back against the repo's current path before asking the provider,
   so the probe looks where a resume from the current cwd will look. The provider's own probe is unchanged.
 
@@ -16207,7 +16207,7 @@ declined, so adding the check there would turn every slip into the dead end abov
 
 What it changes: the prompt text of every dispatch that opens with the dev preamble -- run-plan's code-writing
 dispatches (cycle 0, review and audit fixes, gh-review and CI fixes, escalation) and ship-plan's dev. Reviewer, doc
-and make-plan prompts are unchanged. No verdict reads a commit message, so the change moves no verdict. A slip that
+and refine-plan prompts are unchanged. No verdict reads a commit message, so the change moves no verdict. A slip that
 still happens behaves as before: the squash guard drops it, and an external check may still block on it.
 
 Tests: `tests/test_role_preamble.py` (dev's COMMIT SHAPE names the plan name or path, a unit number and a local path).

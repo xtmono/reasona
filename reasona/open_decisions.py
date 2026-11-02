@@ -4,7 +4,7 @@ undecided plan.
 `run-plan` refuses to start a PR unit while its plan's `## Open decisions
 (human)` section carries any entry lacking an explicit `decided: <choice>`
 tag, even when the choice would equal the printed default -- deciding is
-the human's step, after convergence. `make-plan`, which PRODUCES that
+the human's step, after convergence. `refine-plan`, which PRODUCES that
 section, holds the identical rule from the other side: it never adds the
 tag itself. `check_plan._open_decisions()` already implements this parsing
 (column-0 `-` bullets own their indented continuation lines; a column-0
@@ -12,7 +12,7 @@ line that is not a bullet ends the entry; a markdown table row is not a
 bullet, so it is simply invisible to this parser -- not flagged, not
 rejected, just never counted as an entry, so a decision written as a table
 row would go silently unchecked). This module is the consumer side of the
-contract `make-plan`'s own report already describes to the human
+contract `refine-plan`'s own report already describes to the human
 ("reasona refuses to start while this entry lacks an explicit
 decided: <choice> tag") -- until this landed, nothing here actually
 refused.
@@ -153,7 +153,7 @@ def take_decisions(baseline: str, edited: str, revision: str) -> tuple[str, list
     """`revision` with every decision `edited` adds to `baseline`, and the
     keys it decided.
 
-    `make-plan` revises a copy of the plan; the operator's file stays the
+    `refine-plan` revises a copy of the plan; the operator's file stays the
     `baseline` the run started from, and `edited` is that file now. A
     decision is a `decided:` added to an entry `baseline` has, or a new
     entry carrying `[key: ...]` and `decided:` -- how an entry only the
@@ -260,7 +260,7 @@ def _append_lines(entry: str, added: list[str]) -> str:
 
 
 def strip_self_decided(before: str, after: str, *, operator: str = "") -> tuple[str, list[str]]:
-    """`after`, with `decided:` removed from every entry `make-plan`'s own
+    """`after`, with `decided:` removed from every entry `refine-plan`'s own
     dev role added it to THIS turn -- one `before` (the plan text as it
     stood right before dev's dispatch) shows with no `decided:` of its own,
     whether that entry already existed undecided or dev escalated it this

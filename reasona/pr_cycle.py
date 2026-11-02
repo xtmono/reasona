@@ -1644,7 +1644,7 @@ def _current_unit_manifest(
     Falls back to `fallback_files`/`fallback_section` (the one-time
     snapshot every caller already has) whenever a live re-read cannot be
     trusted: no `plan_path` (a caller with no PR units to re-derive, e.g.
-    a test or `make-plan`'s own driver), no `pr_index` (same reason), the
+    a test or `refine-plan`'s own driver), no `pr_index` (same reason), the
     plan file unreadable from `workdir` (never expected for a real git
     worktree, but a read must never raise into the middle of a review/scan
     cycle), or a re-parse that finds no units AT ALL, manifest or prose

@@ -1,7 +1,7 @@
 import json
 
 from reasona import cycles_log, ledger
-from reasona.dashboard_state import collect_make_plan_state, collect_state
+from reasona.dashboard_state import collect_refine_plan_state, collect_state
 from reasona.plan import finding_key
 from reasona.plan import state as plan_state
 
@@ -177,23 +177,23 @@ def test_collect_state_ignores_a_pre_plan_name_record_with_no_plan_name_field(tm
     assert unit["last_event_ts"] is None
 
 
-# ---- collect_make_plan_state -- the single dev<->review loop, no PR graph ---
+# ---- collect_refine_plan_state -- the single dev<->review loop, no PR graph ---
 
 
 def _rundir(workdir):
     return workdir / ".reasona" / "log" / "plan" / "draft"
 
 
-def test_collect_make_plan_state_reports_not_started_before_any_run(tmp_path):
-    state = collect_make_plan_state(tmp_path, "draft")
-    assert state["mode"] == "make-plan"
+def test_collect_refine_plan_state_reports_not_started_before_any_run(tmp_path):
+    state = collect_refine_plan_state(tmp_path, "draft")
+    assert state["mode"] == "refine-plan"
     assert state["plan_name"] == "draft"
     assert state["started"] is False
     assert state["cycle"] == 0
     assert state["timeline"] == []
 
 
-def test_collect_make_plan_state_reflects_a_live_state_json(tmp_path):
+def test_collect_refine_plan_state_reflects_a_live_state_json(tmp_path):
     rundir = _rundir(tmp_path)
     st = plan_state.State(
         plan_file="draft.md", repo_root=str(tmp_path), plan_name="draft", max_cycles=8,
@@ -203,7 +203,7 @@ def test_collect_make_plan_state_reflects_a_live_state_json(tmp_path):
     )
     plan_state.save(st, rundir / "state.json")
 
-    state = collect_make_plan_state(tmp_path, "draft")
+    state = collect_refine_plan_state(tmp_path, "draft")
     assert state["started"] is True
     assert state["cycle"] == 2
     assert state["phase"] == "review"
@@ -213,7 +213,7 @@ def test_collect_make_plan_state_reflects_a_live_state_json(tmp_path):
     assert state["last_blocking"] == ["fix the thing"]
 
 
-def test_collect_make_plan_state_reads_the_cycles_jsonl_tail(tmp_path):
+def test_collect_refine_plan_state_reads_the_cycles_jsonl_tail(tmp_path):
     rundir = _rundir(tmp_path)
     cycles_path = rundir / "cycles.jsonl"
     finding_key.append_cycle(
@@ -222,7 +222,7 @@ def test_collect_make_plan_state_reads_the_cycles_jsonl_tail(tmp_path):
     )
     finding_key.append_cycle("draft.md", str(cycles_path), 1, "final", "PASS", [])
 
-    state = collect_make_plan_state(tmp_path, "draft")
+    state = collect_refine_plan_state(tmp_path, "draft")
     assert [c["cycle"] for c in state["timeline"]] == [0, 1]
     assert state["timeline"][0]["phase"] == "review"
     assert state["timeline"][0]["verdict"] == "FAIL"
@@ -231,17 +231,17 @@ def test_collect_make_plan_state_reads_the_cycles_jsonl_tail(tmp_path):
     assert state["timeline"][1]["blocking_count"] == 0
 
 
-def test_collect_make_plan_state_skips_malformed_cycles_lines(tmp_path):
+def test_collect_refine_plan_state_skips_malformed_cycles_lines(tmp_path):
     rundir = _rundir(tmp_path)
     cycles_path = rundir / "cycles.jsonl"
     cycles_path.parent.mkdir(parents=True, exist_ok=True)
     cycles_path.write_text("not json\n", encoding="utf-8")
 
-    state = collect_make_plan_state(tmp_path, "draft")
+    state = collect_refine_plan_state(tmp_path, "draft")
     assert state["timeline"] == []
 
 
-def test_collect_make_plan_state_reports_finding_descriptions_not_just_counts(tmp_path):
+def test_collect_refine_plan_state_reports_finding_descriptions_not_just_counts(tmp_path):
     rundir = _rundir(tmp_path)
     cycles_path = rundir / "cycles.jsonl"
     finding_key.append_cycle(
@@ -249,13 +249,13 @@ def test_collect_make_plan_state_reports_finding_descriptions_not_just_counts(tm
         [{"ref": "PR 1", "desc": "missing test coverage for the happy path", "reviewer": 0}],
     )
 
-    state = collect_make_plan_state(tmp_path, "draft")
+    state = collect_refine_plan_state(tmp_path, "draft")
     assert state["timeline"][0]["findings"] == [
         {"ref": "PR 1", "desc": "missing test coverage for the happy path", "reviewer": 0}
     ]
 
 
-def test_collect_make_plan_state_reads_run_meta_when_present(tmp_path):
+def test_collect_refine_plan_state_reads_run_meta_when_present(tmp_path):
     rundir = _rundir(tmp_path)
     rundir.mkdir(parents=True, exist_ok=True)
     (rundir / "run_meta.json").write_text(
@@ -264,23 +264,23 @@ def test_collect_make_plan_state_reads_run_meta_when_present(tmp_path):
         encoding="utf-8",
     )
 
-    state = collect_make_plan_state(tmp_path, "draft")
+    state = collect_refine_plan_state(tmp_path, "draft")
     assert state["meta"]["pid"] == 4242
     assert state["meta"]["worktree"] == "/x/.worktrees/draft"
 
 
-def test_collect_make_plan_state_tolerates_a_missing_or_corrupt_run_meta(tmp_path):
-    state = collect_make_plan_state(tmp_path, "draft")
+def test_collect_refine_plan_state_tolerates_a_missing_or_corrupt_run_meta(tmp_path):
+    state = collect_refine_plan_state(tmp_path, "draft")
     assert state["meta"] == {}
 
     rundir = _rundir(tmp_path)
     rundir.mkdir(parents=True, exist_ok=True)
     (rundir / "run_meta.json").write_text("not json", encoding="utf-8")
-    state = collect_make_plan_state(tmp_path, "draft")
+    state = collect_refine_plan_state(tmp_path, "draft")
     assert state["meta"] == {}
 
 
-def test_collect_make_plan_state_parses_pr_units_off_the_active_draft(tmp_path):
+def test_collect_refine_plan_state_parses_pr_units_off_the_active_draft(tmp_path):
     rundir = _rundir(tmp_path)
     rundir.mkdir(parents=True, exist_ok=True)
     draft = tmp_path / "draft.md"
@@ -289,12 +289,12 @@ def test_collect_make_plan_state_parses_pr_units_off_the_active_draft(tmp_path):
         json.dumps({"plan_file": str(draft)}), encoding="utf-8",
     )
 
-    state = collect_make_plan_state(tmp_path, "draft")
+    state = collect_refine_plan_state(tmp_path, "draft")
     assert [u["pr_index"] for u in state["pr_units"]] == ["1", "2", "3", "4"]
     assert state["pr_units"][3]["pr_depends_on"] == ["2", "3"]
     assert state["pr_units"][0]["files_count"] == 1
 
 
-def test_collect_make_plan_state_reports_no_pr_units_before_consolidation(tmp_path):
-    state = collect_make_plan_state(tmp_path, "draft")
+def test_collect_refine_plan_state_reports_no_pr_units_before_consolidation(tmp_path):
+    state = collect_refine_plan_state(tmp_path, "draft")
     assert state["pr_units"] == []

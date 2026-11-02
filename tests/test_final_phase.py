@@ -6118,7 +6118,7 @@ def _origin_adds_plan(tmp_path):
 
 
 def test_fast_forward_base_takes_dirty_files_that_already_match_the_base(tmp_path):
-    """The 57-dev report: make-plan leaves its converged plan in the
+    """The 57-dev report: refine-plan leaves its converged plan in the
     operator's checkout, ship-plan merges those same bytes (and delivers
     them there itself), and the fast-forward was refused over a working
     tree that differed from the base in nothing."""

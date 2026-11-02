@@ -100,7 +100,7 @@ def _rerun_command(result: RunResult, paths: RunPaths) -> str:
     The command name has to track `reasona.cli`'s own subparser, not
     this module's history: it said `reasona-plan run` until the merge into
     reasona (docs/ARCHITECTURE.md Appendix A) made `reasona
-    make-plan` the only installed spelling, and it kept printing the dead
+    refine-plan` the only installed spelling, and it kept printing the dead
     one afterwards because no test compared it against the CLI. It is
     spelled out literally rather than reconstructed from the parser --
     argparse exposes no "the flag string that produced this value" -- so
@@ -110,7 +110,7 @@ def _rerun_command(result: RunResult, paths: RunPaths) -> str:
     Names `paths.operator_plan_file`, never `paths.plan_file` -- on
     INCOMPLETE/ABORT with a kept run worktree, `plan_file` is the copy
     INSIDE it (docs/plans/01-3-make-plan-worktree.md PR 2). Printing that
-    path would have the operator re-run `make-plan` against the worktree
+    path would have the operator re-run `refine-plan` against the worktree
     copy itself: `paths_for()` would then resolve `repo_root` to the
     worktree, `operator_plan_file == plan_file`, and a later `CONVERGED`'s
     `shutil.copy()` in `_finish_converged()` would raise `SameFileError` --
@@ -129,7 +129,7 @@ def _rerun_command(result: RunResult, paths: RunPaths) -> str:
     if result.profile_flag:
         flags.append(f"--profile {result.profile_flag}")
     flag_str = (" " + " ".join(flags)) if flags else ""
-    return f"reasona make-plan {paths.operator_plan_file} --workdir <workdir>{flag_str}"
+    return f"reasona refine-plan {paths.operator_plan_file} --workdir <workdir>{flag_str}"
 
 
 def render(result: RunResult) -> str:

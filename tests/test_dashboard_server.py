@@ -91,12 +91,12 @@ def test_unknown_path_is_404(server_url):
     assert exc_info.value.code == 404
 
 
-# ---- mode="make-plan" -- the single dev<->review loop, no PR units --------
+# ---- mode="refine-plan" -- the single dev<->review loop, no PR units --------
 
 
 @pytest.fixture
-def make_plan_server_url(tmp_path):
-    """Same shape as `server_url`, but serving `mode="make-plan"` against a
+def refine_plan_server_url(tmp_path):
+    """Same shape as `server_url`, but serving `mode="refine-plan"` against a
     DRAFT plan document with no PR units at all -- the plan text is never
     parsed in this mode, so it need not even be manifest-shaped."""
     started = threading.Event()
@@ -116,7 +116,7 @@ def make_plan_server_url(tmp_path):
 
         mod.ThreadingHTTPServer = RecordingServer
         try:
-            run_dashboard(tmp_path, "draft", "# just a draft\n", host="127.0.0.1", port=0, open_browser=False, mode="make-plan")
+            run_dashboard(tmp_path, "draft", "# just a draft\n", host="127.0.0.1", port=0, open_browser=False, mode="refine-plan")
         finally:
             mod.ThreadingHTTPServer = orig
 
@@ -129,29 +129,29 @@ def make_plan_server_url(tmp_path):
     t.join(timeout=5)
 
 
-def test_make_plan_mode_serves_make_plan_state(make_plan_server_url):
-    with urllib.request.urlopen(make_plan_server_url + "api/state") as resp:
+def test_refine_plan_mode_serves_refine_plan_state(refine_plan_server_url):
+    with urllib.request.urlopen(refine_plan_server_url + "api/state") as resp:
         data = json.loads(resp.read())
-    assert data["mode"] == "make-plan"
+    assert data["mode"] == "refine-plan"
     assert data["plan_name"] == "draft"
     assert data["started"] is False
 
 
-def test_make_plan_mode_reflects_a_live_state_json(tmp_path, make_plan_server_url):
+def test_refine_plan_mode_reflects_a_live_state_json(tmp_path, refine_plan_server_url):
     from reasona.plan import state as plan_state
 
     rundir = tmp_path / ".reasona" / "log" / "plan" / "draft"
     st = plan_state.State(plan_file="draft.md", repo_root=str(tmp_path), plan_name="draft", max_cycles=8, cycle=3, phase="final", verdict="PASS")
     plan_state.save(st, rundir / "state.json")
 
-    with urllib.request.urlopen(make_plan_server_url + "api/state") as resp:
+    with urllib.request.urlopen(refine_plan_server_url + "api/state") as resp:
         data = json.loads(resp.read())
     assert data["started"] is True
     assert data["cycle"] == 3
     assert data["phase"] == "final"
 
 
-# ---- start_background() -- run-plan/make-plan's own auto-start path -------
+# ---- start_background() -- run-plan/refine-plan's own auto-start path -------
 
 
 def test_display_host_uses_the_lan_ip_for_every_interface_binds(monkeypatch):

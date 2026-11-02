@@ -51,33 +51,33 @@ def _index(tmp_path):
 
 
 def test_the_first_operator_record_is_the_authorized_plan(tmp_path, clock):
-    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.record(tmp_path, PLAN, "refine-plan-start", Source.OPERATOR, ORIGINAL)
 
     assert plan_history.authorized(tmp_path, PLAN) == ORIGINAL
     [entry] = _index(tmp_path)
-    assert entry["event"] == "make-plan-start" and entry["source"] == "operator"
+    assert entry["event"] == "refine-plan-start" and entry["source"] == "operator"
     assert (plan_history.history_dir(tmp_path, PLAN) / entry["file"]).read_text(encoding="utf-8") == ORIGINAL
 
 
 def test_no_operator_record_means_no_audit(tmp_path, clock):
-    assert plan_history.audit(tmp_path, PLAN, "make-plan-converged", ORIGINAL) is None
+    assert plan_history.audit(tmp_path, PLAN, "refine-plan-converged", ORIGINAL) is None
 
 
 def test_an_untouched_plan_audits_clean(tmp_path, clock):
-    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.record(tmp_path, PLAN, "refine-plan-start", Source.OPERATOR, ORIGINAL)
     noted = ORIGINAL.replace(_SCOPE, "  - note: PR 1 is now PR 2\n" + _SCOPE)
 
-    audit = plan_history.audit(tmp_path, PLAN, "make-plan-converged", noted)
+    audit = plan_history.audit(tmp_path, PLAN, "refine-plan-converged", noted)
 
     assert audit.drift.clean and audit.detail is None
     assert "1 decided, none changed" in audit.render()
 
 
 def test_a_reworded_decision_is_reported_with_its_detail(tmp_path, clock):
-    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.record(tmp_path, PLAN, "refine-plan-start", Source.OPERATOR, ORIGINAL)
     reworded = ORIGINAL.replace("(i) 3 (ii) 5", "(i) 3 (ii) 5 (iii) a config key")
 
-    audit = plan_history.audit(tmp_path, PLAN, "make-plan-converged", reworded)
+    audit = plan_history.audit(tmp_path, PLAN, "refine-plan-converged", reworded)
 
     assert list(audit.drift.reworded) == ["retry-cap"]
     assert "reworded: [key: retry-cap]" in audit.render()
@@ -205,13 +205,13 @@ _SKELETON = _HEAD.replace("Unrelated body text.", "A skeleton's body.") + _SCOPE
 _CONVERGED = ORIGINAL.replace("follows [key: retry-cap].", "follows [key: retry-cap], five retries.")
 
 
-def test_the_plan_make_plan_delivered_is_authorized_whole_by_the_next_operator_record(tmp_path, clock):
-    """project-e plan 66-4: the operator's skeleton, make-plan's rewrite of it,
+def test_the_plan_refine_plan_delivered_is_authorized_whole_by_the_next_operator_record(tmp_path, clock):
+    """project-e plan 66-4: the operator's skeleton, refine-plan's rewrite of it,
     and the operator's few edits to that rewrite merged with five clashes
-    into a plan neither of them wrote. The operator's file after make-plan
+    into a plan neither of them wrote. The operator's file after refine-plan
     delivers is the plan they received and kept."""
-    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, _SKELETON)
-    plan_history.audit(tmp_path, PLAN, "make-plan-converged", _CONVERGED)
+    plan_history.record(tmp_path, PLAN, "refine-plan-start", Source.OPERATOR, _SKELETON)
+    plan_history.audit(tmp_path, PLAN, "refine-plan-converged", _CONVERGED)
     shipped = _CONVERGED + "  - decided: (ii)\n"
 
     plan_history.record(tmp_path, PLAN, "ship-plan-start", Source.OPERATOR, shipped)
@@ -222,23 +222,37 @@ def test_the_plan_make_plan_delivered_is_authorized_whole_by_the_next_operator_r
     assert "clashes" not in _index(tmp_path)[-2]
 
 
+def test_a_history_recorded_under_make_plan_still_delivers_whole(tmp_path, clock):
+    """A history written before the command was named refine-plan ends on
+    `make-plan-converged`, and the next operator record still authorizes
+    that plan whole."""
+    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, _SKELETON)
+    plan_history.audit(tmp_path, PLAN, "make-plan-converged", _CONVERGED)
+    shipped = _CONVERGED + "  - decided: (ii)\n"
+
+    plan_history.record(tmp_path, PLAN, "ship-plan-start", Source.OPERATOR, shipped)
+
+    assert plan_history.authorized(tmp_path, PLAN) == shipped
+    assert _index(tmp_path)[-1]["authorized_whole"] is True
+
+
 def test_an_unedited_delivered_plan_is_authorized_too(tmp_path, clock):
     """Equal to the record before it, and recorded all the same: skipped,
     the authorized plan would stay the skeleton."""
-    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, _SKELETON)
-    plan_history.audit(tmp_path, PLAN, "make-plan-converged", _CONVERGED)
+    plan_history.record(tmp_path, PLAN, "refine-plan-start", Source.OPERATOR, _SKELETON)
+    plan_history.audit(tmp_path, PLAN, "refine-plan-converged", _CONVERGED)
 
     plan_history.record(tmp_path, PLAN, "run-plan-start", Source.OPERATOR, _CONVERGED)
 
     assert plan_history.authorized(tmp_path, PLAN) == _CONVERGED
-    assert [e["event"] for e in _index(tmp_path)] == ["make-plan-start", "make-plan-converged", "run-plan-start"]
+    assert [e["event"] for e in _index(tmp_path)] == ["refine-plan-start", "refine-plan-converged", "run-plan-start"]
 
 
 def test_authorizing_the_delivered_plan_reports_what_it_authorizes(tmp_path, clock, monkeypatch):
     reports = []
     monkeypatch.setattr(plan_history.console, "report", lambda plan, msg: reports.append(msg))
-    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
-    plan_history.audit(tmp_path, PLAN, "make-plan-converged", _CONVERGED)
+    plan_history.record(tmp_path, PLAN, "refine-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.audit(tmp_path, PLAN, "refine-plan-converged", _CONVERGED)
 
     plan_history.record(tmp_path, PLAN, "ship-plan-start", Source.OPERATOR, _CONVERGED)
 
@@ -254,8 +268,8 @@ def _delivered_detail(tmp_path, monkeypatch, converged, shipped):
     """The detail authorizing `shipped`, delivered as `converged`, writes."""
     reports = []
     monkeypatch.setattr(plan_history.console, "report", lambda plan, msg: reports.append(msg))
-    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
-    plan_history.audit(tmp_path, PLAN, "make-plan-converged", converged)
+    plan_history.record(tmp_path, PLAN, "refine-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.audit(tmp_path, PLAN, "refine-plan-converged", converged)
     reports.clear()
 
     plan_history.record(tmp_path, PLAN, "ship-plan-start", Source.OPERATOR, shipped)
@@ -265,7 +279,7 @@ def _delivered_detail(tmp_path, monkeypatch, converged, shipped):
 
 
 def test_a_decision_the_operator_typed_after_delivery_is_not_self_decided(tmp_path, clock, monkeypatch):
-    """project-e plan 66-8: two decisions the operator answered after make-plan
+    """project-e plan 66-8: two decisions the operator answered after refine-plan
     converged were listed as decided without the operator."""
     detail = _delivered_detail(tmp_path, monkeypatch, _CONVERGED, _CONVERGED + "  - decided: (ii)\n")
 
@@ -280,7 +294,7 @@ def test_a_decision_the_operator_changed_after_delivery_is_not_self_decided(tmp_
     assert "Decided without the operator" not in detail
 
 
-def test_a_decision_make_plan_delivered_is_self_decided(tmp_path, clock, monkeypatch):
+def test_a_decision_refine_plan_delivered_is_self_decided(tmp_path, clock, monkeypatch):
     converged = _CONVERGED + "  - decided: (ii)\n"
 
     detail = _delivered_detail(tmp_path, monkeypatch, converged, converged)
@@ -289,8 +303,8 @@ def test_a_decision_make_plan_delivered_is_self_decided(tmp_path, clock, monkeyp
 
 
 def test_an_operator_record_after_the_authorized_delivery_merges_again(tmp_path, clock):
-    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
-    plan_history.audit(tmp_path, PLAN, "make-plan-converged", _CONVERGED)
+    plan_history.record(tmp_path, PLAN, "refine-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.audit(tmp_path, PLAN, "refine-plan-converged", _CONVERGED)
     plan_history.record(tmp_path, PLAN, "ship-plan-start", Source.OPERATOR, _CONVERGED)
     by_dev = _CONVERGED.replace("Unrelated body text.", "Dev's body text.")
     plan_history.audit(tmp_path, PLAN, "run-plan-end", by_dev)
@@ -318,8 +332,8 @@ def test_an_accepted_change_joins_the_authorized_plan_alone(tmp_path, clock):
 
 
 def test_a_record_equal_to_the_last_one_is_skipped(tmp_path, clock):
-    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
-    plan_history.record(tmp_path, PLAN, "make-plan-decisions", Source.OPERATOR, ORIGINAL)
+    plan_history.record(tmp_path, PLAN, "refine-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.record(tmp_path, PLAN, "refine-plan-decisions", Source.OPERATOR, ORIGINAL)
 
     assert len(_index(tmp_path)) == 1
 
@@ -336,6 +350,6 @@ def test_a_record_that_cannot_be_written_never_raises(tmp_path, clock):
     blocker = tmp_path / ".reasona"
     blocker.write_text("not a directory", encoding="utf-8")
 
-    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.record(tmp_path, PLAN, "refine-plan-start", Source.OPERATOR, ORIGINAL)
 
-    assert plan_history.audit(tmp_path, PLAN, "make-plan-converged", ORIGINAL) is None
+    assert plan_history.audit(tmp_path, PLAN, "refine-plan-converged", ORIGINAL) is None

@@ -81,7 +81,7 @@ only: reformatting an **already-written, free-form** PRD into the strict format 
      - decided: (i) — 0 cross-category pairs among the 28 dispatched, so nothing breaks today
    ```
 
-   Both `make-plan`'s format gate and `run-plan`'s Open Decisions Gate parse the section with
+   Both `refine-plan`'s format gate and `run-plan`'s Open Decisions Gate parse the section with
    `reasona/plan/check_plan.py`, so its shape is load-bearing rather than cosmetic. Each rule earns
    its place: a section written as a **table** reports **zero** entries, because the rows are invisible to
    the parser and every decision in them goes uncounted — `check_plan.py` rejects column-0 table rows for
@@ -253,7 +253,7 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
     above, even in a file that also holds a kept line. Records: a stale link quoted as a defect's evidence,
     a provenance note marking the place as former ("formerly `docs/x.md` §7"), an entry in a ledger the
     repository never edits retroactively. Not records: where a tracked defect lives now (a backlog entry's
-    location), a runbook, config or source comment telling a reader where to look. The make-plan advisory
+    location), a runbook, config or source comment telling a reader where to look. The refine-plan advisory
     lists, per section of a doc a PR moves, the lines outside its `files` that name it, to account for one
     by one.
 ```
@@ -350,7 +350,7 @@ are spelled out in the source. Do it **exhaustively**, in this order:
      at once — a verdict kind and a route, an error kind and the layer that reports it — write the outcome
      for every combination as one table row in Items. Fix cycles then check a change against the rows
      instead of re-deriving the rule from prose. Keep it to multi-axis decisions: a longer plan costs
-     `make-plan` more review cycles.
+     `refine-plan` more review cycles.
    - **List the documents that state what a PR changes.** When a PR changes behaviour a document
      describes, find every document that states the changed fact — by concept, not by one phrasing — and
      list each in `files`. The Item states the fact those documents must reflect, not their paths: `files`
@@ -363,7 +363,7 @@ are spelled out in the source. Do it **exhaustively**, in this order:
      `## <title> [shared: <key>]`, and each PR it rules lists the key in `shared:`. Only the units that list
      it receive it; a PR section that merely names the section in prose leaves the dev to find it.
    - **Avoid an acceptance item that depends on the PR body.** The dev↔review convergence loop
-     (`make-plan`) runs entirely in a worktree, before any PR exists — `final_phase.create_pr()` is the
+     (`refine-plan`) runs entirely in a worktree, before any PR exists — `final_phase.create_pr()` is the
      only code path that opens one, and it runs after that loop converges. A criterion phrased as "기록
      여부를 PR 본문에서 확인" cannot be judged at review time: there is no PR body to read yet.
      reasona's `finding_adapter.demote_pr_meta_findings()` (§3.167 of reasona's `docs/ARCHITECTURE.md`)
@@ -383,11 +383,11 @@ are spelled out in the source. Do it **exhaustively**, in this order:
    List anything uncovered — an uncovered resilience feature, test corpus, metric, or runbook is a
    silent scope loss. **Loop back to step 3 until nothing is uncovered.**
 6. **Verify parseability.** Run `reasona compile-plan <file>` → `plan valid: <n> unit(s)`, where `<n>`
-   equals the number of PRs you authored. Each `ADVISORY:` line after it is a shape `make-plan`'s reviewers
+   equals the number of PRs you authored. Each `ADVISORY:` line after it is a shape `refine-plan`'s reviewers
    will judge (a shared-file pair, a source file's serial span, an edge over a shared doc); settle it now. Then run the **Invariants**
    checklist above. `compile-plan`
    checks structure only — parsing, profile resolution, acceptance-file generation — never the Open
-   Decisions Gate above, and neither does `make-plan`'s own convergence loop. An undecided entry compiles
+   Decisions Gate above, and neither does `refine-plan`'s own convergence loop. An undecided entry compiles
    clean and converges clean; only `run-plan` refuses to dispatch a single unit while one remains, by
    design — the gate belongs at the point real compute is about to be spent, not earlier.
 

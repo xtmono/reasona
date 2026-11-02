@@ -64,7 +64,7 @@ DEFAULT_PROFILE = "default-plan"
 PROFILE_KEY = "plan-profile"
 PROFILE_ENV = "REASONA_PLAN_PROFILE"
 
-#: The prompts a make-plan run dispatches.
+#: The prompts a refine-plan run dispatches.
 ROLES = ("review", "consolidate", "dev_fix", "final_review", "confirm_regression", "final_confirm_regression")
 
 #: make-prd dispatches this one and none of `ROLES`.
@@ -80,7 +80,7 @@ def resolve_profile_name(
 ) -> str:
     """flag > REASONA_PLAN_PROFILE env var > project `plan-profile:` > global > "default-plan".
 
-    run-plan's own chain under make-plan's names, so `dev-profile` never
+    run-plan's own chain under refine-plan's names, so `dev-profile` never
     selects a plan profile: the two name different prompt sets.
     """
     return dev_prompt_profile.resolve_profile_name(

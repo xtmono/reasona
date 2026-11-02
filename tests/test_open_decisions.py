@@ -131,7 +131,7 @@ def test_entry_summary_never_includes_a_continuation_line_signature():
     assert "plan-level|foo-bar" not in summary
 
 
-# --- a resumed make-plan takes the operator's decisions, and only those ------
+# --- a resumed refine-plan takes the operator's decisions, and only those ------
 
 _BASELINE = PLAN_NO_SECTION + """
 ## Open decisions (human)
@@ -211,7 +211,7 @@ def test_a_decision_for_a_key_the_revision_lacks_is_refused():
 
 # --- strip_self_decided ------------------------------------------------------
 #
-# The 57-dev/plan-10 report: `make-plan`'s own dev role, not the operator,
+# The 57-dev/plan-10 report: `refine-plan`'s own dev role, not the operator,
 # wrote `decided:` onto an entry it had just escalated -- a decision only a
 # human is supposed to make, made unattended and then shipped as the run's
 # revision. `dev_fix()`/`consolidate()` call `strip_self_decided()` around
@@ -678,7 +678,7 @@ def test_text_citing_an_undecided_key_is_not_reported():
 
 # --- drift: the finished plan against the one the operator authorized -------
 #
-# The guards above run inside make-plan's dev turns. `drift()` is the check
+# The guards above run inside refine-plan's dev turns. `drift()` is the check
 # after the fact, over any stage: what a finished plan's decisions look like
 # against the text the operator authorized.
 

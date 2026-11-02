@@ -74,7 +74,7 @@ def test_every_kind_is_told_to_read_agents_md():
     review's own profile-template prompts (`reference/templates/review.md`,
     `compliance.md`).
 
-    `doc` (make-plan's `consolidate_prompt`/`dev_fix_prompt`) carries it
+    `doc` (refine-plan's `consolidate_prompt`/`dev_fix_prompt`) carries it
     too, with different framing -- reading code and reading a code
     reviewer's diff is not the same task as authoring a plan, but the
     reference source for the instruction says so for exactly this role:

@@ -194,7 +194,7 @@ def test_per_role_shadowing_not_whole_profile_shadowing(tmp_path, monkeypatch):
 def test_a_bare_repo_still_resolves_every_role_via_the_packaged_default(tmp_path, monkeypatch):
     """A repo with neither the project nor the global layer set up gets a
     working prompt for every packaged profile --
-    the reinstated packaged fallback, same shape as make-plan's own
+    the reinstated packaged fallback, same shape as refine-plan's own
     `default-plan` default."""
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
     workdir = tmp_path / "bare-repo"

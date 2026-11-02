@@ -706,7 +706,7 @@ def _crlf(text: str) -> bytes:
 
 
 def test_lf_ours_merges_with_crlf_blobs_into_lf():
-    """make-plan's case: its revision is LF text, the blobs are a CRLF
+    """refine-plan's case: its revision is LF text, the blobs are a CRLF
     document's bytes. Every line differed, so every merge conflicted."""
     merged, why = plan_doc.merge_revision(_OURS.encode(), _crlf(_BASE), _crlf(_THEIRS), labels=_LABELS)
 

@@ -168,4 +168,4 @@ def test_the_interval_is_a_five_minute_cap_on_both_watching_pipelines():
 
     for scope in (config_file.RUN_PLAN, config_file.SHIP_PLAN):
         assert scope.defaults["gh_rerun_interval_s"] == 300
-    assert "gh_rerun_interval_s" not in config_file.MAKE_PLAN.defaults
+    assert "gh_rerun_interval_s" not in config_file.REFINE_PLAN.defaults

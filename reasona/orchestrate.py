@@ -209,7 +209,7 @@ def plan_upstream_warning(workdir: str | Path, plan_path: str | Path, *, base: s
 def _report_unaccounted_doc_references(
     workdir: Path, plan_name: str, plan_path: str | Path, units: list[UnitPlan],
 ) -> None:
-    """make-plan's doc-move advisory, recounted on the tree this run starts
+    """refine-plan's doc-move advisory, recounted on the tree this run starts
     from, for each unit not yet shipped. A plan written against an older
     tree misses referencers other plans added since. Reported only: the
     unit fixes any line its diff breaks that no later unit takes (the
@@ -226,7 +226,7 @@ def _report_unaccounted_doc_references(
         console.report(
             up.stage_name,
             f"doc references: PR {up.index}: {len(advisories)} moved doc(s) with lines outside every "
-            "unit's files: pointing into them -- the unit fixes any its diff breaks (make-plan advisory, "
+            "unit's files: pointing into them -- the unit fixes any its diff breaks (refine-plan advisory, "
             "recounted on today's tree)",
         )
 

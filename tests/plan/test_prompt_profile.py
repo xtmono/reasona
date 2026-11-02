@@ -85,7 +85,7 @@ def test_every_result_producing_role_states_the_output_shape_up_front_too(tmp_pa
 
 
 def test_profile_name_layers_flag_over_env_over_project_over_global():
-    """The chain every other make-plan setting resolves through."""
+    """The chain every other refine-plan setting resolves through."""
     project, global_ = {"plan-profile": "from-project"}, {"plan-profile": "from-global"}
     env = {"REASONA_PLAN_PROFILE": "from-env"}
     r = prompt_profile.resolve_profile_name

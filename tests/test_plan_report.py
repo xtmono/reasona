@@ -529,7 +529,7 @@ def _git_repo(root: Path, files: dict[str, str]) -> Path:
 
 
 def test_a_name_only_an_untracked_file_quotes_is_still_absent(tmp_path):
-    """An untracked file quotes a plan without implementing it -- make-plan's
+    """An untracked file quotes a plan without implementing it -- refine-plan's
     own state under `.reasona/log/plan/` carries every name the plan wrote."""
     repo = _git_repo(tmp_path, {"src/lib.rs": "fn other() {}\n"})
     state = repo / ".reasona" / "log" / "plan" / "p" / "state.json"

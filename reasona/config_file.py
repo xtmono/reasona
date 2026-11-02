@@ -7,7 +7,7 @@ scoped to exactly two layers, as decided for this project:
 
 The filename is `reasona.yml`, not a generic `config.yaml` -- `.reasona/`
 is the shared namespace this whole product family lives under, and this
-one FILE is shared too: `reasona make-plan` (the former `reasona-plan`,
+one FILE is shared too: `reasona refine-plan` (the former `reasona-plan`,
 merged into this package -- `reasona/plan/`) reads/writes the same
 `reasona.yml`, under its own top-level key (`plan-models:`) next to this
 module's `dev-models:`. Namespacing by KEY, not by a separate file per
@@ -42,18 +42,18 @@ chain (`reasona.model_config.resolve()` for `dev-models`,
 takes `models_key` explicitly rather than hardcoding `dev-models` -- see
 its own docstring.
 
-Three more top-level keys -- `run_plan:`, `make_plan:`, `ship_plan:` --
+Three more top-level keys -- `run_plan:`, `refine_plan:`, `ship_plan:` --
 hold every stage cap, convergence window, retry ceiling and timeout the
 three pipeline commands run under. One section per COMMAND, not per half:
 the three are different pipelines that share code, and a key name they
 share does not mean the same thing in each. See `LimitScope` and
-`RUN_PLAN_DEFAULTS`/`MAKE_PLAN_DEFAULTS`/`SHIP_PLAN_DEFAULTS` for the full
+`RUN_PLAN_DEFAULTS`/`REFINE_PLAN_DEFAULTS`/`SHIP_PLAN_DEFAULTS` for the full
 key list and each one's default:
 
     run_plan:
       review_cycles: 8
       ci_fast_timeout_s: 300
-    make_plan:
+    refine_plan:
       cycles: 8
     ship_plan:
       gh_review_max_wait_s: 1200
@@ -61,8 +61,8 @@ key list and each one's default:
 Any subset of keys may be present; an absent key falls through the same
 five layers every model slot uses -- flag > env var > project -> global ->
 default (`resolve_limit()`). The env layer is named after the command too,
-so the two spellings correspond exactly: `make_plan: cycles` is
-`REASONA_MAKE_PLAN_CYCLES`.
+so the two spellings correspond exactly: `refine_plan: cycles` is
+`REASONA_REFINE_PLAN_CYCLES`.
 
 The two file layers are what make a cap live-tunable during an in-progress
 run rather than only on the next launch: every judgment point resolves
@@ -73,7 +73,8 @@ moment the process starts and so cannot track a file edit; that is what
 those two layers are for, pinning ONE run against a file the others follow.
 
 These three replaced a single `dev-limits:` section (and the `plan-limits:`
-that briefly followed it). A config still carrying either is reported, not
+that briefly followed it), and `refine_plan:` was `make_plan:` until the
+command was renamed. A config still carrying any of those is reported, not
 ignored -- `check_retired_sections()`.
 """
 
@@ -351,11 +352,11 @@ def resolve_pre_pr_ci(project_cfg: dict, global_cfg: dict) -> tuple[str | None, 
 # installed package; the modules that defined them import their default
 # FROM here now, so each value has exactly one home.
 #
-# The namespace is the COMMAND, not the half. `run-plan`, `make-plan` and
+# The namespace is the COMMAND, not the half. `run-plan`, `refine-plan` and
 # `ship-plan` are three different pipelines that happen to share code, and a
 # name they share does not mean the same thing in each: `run-plan`'s
 # `dev_dispatch_timeout_s` bounds a code dev on a 46-file type migration,
-# `make-plan`'s bounds a dev editing one markdown document, and
+# `refine-plan`'s bounds a dev editing one markdown document, and
 # `inconclusive_attempts` is a 4-dispatched-cycle budget in `cycle_gate` but
 # a 3-attempt retry loop in `plan.orchestrate`. One number for two of those
 # is a number that fits neither.
@@ -364,7 +365,7 @@ def resolve_pre_pr_ci(project_cfg: dict, global_cfg: dict) -> tuple[str | None, 
 # prefix and its own default set, and the three line up exactly:
 #
 #     run_plan:  { review_cycles: 8 }   REASONA_RUN_PLAN_REVIEW_CYCLES=8
-#     make_plan: { cycles: 8 }          REASONA_MAKE_PLAN_CYCLES=8
+#     refine_plan: { cycles: 8 }          REASONA_REFINE_PLAN_CYCLES=8
 #     ship_plan: { gh_review_max_wait_s: 1200 }
 #                                       REASONA_SHIP_PLAN_GH_REVIEW_MAX_WAIT_S=1200
 
@@ -546,10 +547,10 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     "exhausted_retries": 15,
 }
 
-#: `make-plan`: the dev <-> reviewer(s) <-> final-audit convergence loop
+#: `refine-plan`: the dev <-> reviewer(s) <-> final-audit convergence loop
 #: over one plan DOCUMENT. No `plan_` prefix on any key -- the section name
 #: already says which command these belong to.
-MAKE_PLAN_DEFAULTS: dict[str, int] = {
+REFINE_PLAN_DEFAULTS: dict[str, int] = {
     # The convergence loop itself (`plan.orchestrate.run()`), re-resolved at
     # the top of every cycle. `run-plan`'s nearest equivalent is
     # `review_cycles`, and the two are deliberately separate numbers: one
@@ -630,7 +631,7 @@ RUN_PLAN_OPTIONS: dict[str, object] = {
     "quiet": False,
 }
 
-MAKE_PLAN_OPTIONS: dict[str, object] = {
+REFINE_PLAN_OPTIONS: dict[str, object] = {
     "dashboard_host": "0.0.0.0",
     "dashboard_port": 8765,
     "quiet": False,
@@ -692,15 +693,16 @@ class LimitScope:
 
 
 RUN_PLAN = LimitScope("run-plan", "run_plan", "REASONA_RUN_PLAN_", RUN_PLAN_DEFAULTS, RUN_PLAN_OPTIONS)
-MAKE_PLAN = LimitScope("make-plan", "make_plan", "REASONA_MAKE_PLAN_", MAKE_PLAN_DEFAULTS, MAKE_PLAN_OPTIONS)
+REFINE_PLAN = LimitScope("refine-plan", "refine_plan", "REASONA_REFINE_PLAN_", REFINE_PLAN_DEFAULTS, REFINE_PLAN_OPTIONS)
 SHIP_PLAN = LimitScope("ship-plan", "ship_plan", "REASONA_SHIP_PLAN_", SHIP_PLAN_DEFAULTS, SHIP_PLAN_OPTIONS)
 
-#: The sections these three replaced. Present in a loaded config, they are
-#: reported rather than ignored -- see `RETIRED_SECTIONS`'s use in
-#: `check_retired_sections()`.
+#: The sections these three replaced, and the one renamed with its command.
+#: Present in a loaded config, they are reported rather than ignored -- see
+#: `RETIRED_SECTIONS`'s use in `check_retired_sections()`.
 RETIRED_SECTIONS: dict[str, tuple[str, ...]] = {
-    "dev-limits": ("run_plan", "make_plan", "ship_plan"),
-    "plan-limits": ("make_plan", "ship_plan"),
+    "dev-limits": ("run_plan", "refine_plan", "ship_plan"),
+    "plan-limits": ("refine_plan", "ship_plan"),
+    "make_plan": ("refine_plan",),
 }
 
 
@@ -739,7 +741,7 @@ RETIRED_KEYS: dict[str, str] = {
 
 def check_retired_keys(cfg: dict, source: str) -> None:
     found = []
-    for section in ("run_plan", "make_plan", "ship_plan"):
+    for section in ("run_plan", "refine_plan", "ship_plan"):
         entries = cfg.get(section)
         if not isinstance(entries, dict):
             continue
@@ -765,8 +767,10 @@ def check_retired_sections(cfg: dict, source: str) -> None:
         if old not in cfg:
             continue
         named = ", ".join(f"{s}:" for s in sections)
+        if len(sections) == 1:
+            raise LimitError(f"{source}: `{old}:` is `{named}` now -- rename the section; its keys are unchanged.")
         raise LimitError(
-            f"{source}: `{old}:` no longer exists. run-plan, make-plan and ship-plan "
+            f"{source}: `{old}:` no longer exists. run-plan, refine-plan and ship-plan "
             f"each keep their own caps now, so move every key under it to whichever "
             f"of {named} the command it was tuning reads. "
             f"README.md's \"Caps and timeouts\" lists which keys each one has."

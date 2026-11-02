@@ -88,7 +88,7 @@
   #log .line .u { color: var(--running); margin-right: 4px; }
   #empty-state { margin: auto; color: var(--dim); text-align: center; }
 
-  /* make-plan mode -- one converging loop instead of a PR graph */
+  /* refine-plan mode -- one converging loop instead of a PR graph */
   #loop { padding: 20px; overflow: auto; }
   .stat-row { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 20px; }
   .stat-card {
@@ -181,7 +181,7 @@ function logLine(stageName, text, ts) {
   t.className = "t";
   // `ts` is a unix-epoch-seconds float from `cycles.jsonl` (the event's own
   // real time) when the caller has one; falls back to poll time only for a
-  // caller that has no per-event timestamp to give (make-plan mode).
+  // caller that has no per-event timestamp to give (refine-plan mode).
   t.textContent = fmtClock(ts ? new Date(ts * 1000) : new Date());
   const u = document.createElement("span");
   u.className = "u";
@@ -334,9 +334,9 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
 
-// ---- make-plan mode -- one converging dev<->review loop, no PR graph ----
+// ---- refine-plan mode -- one converging dev<->review loop, no PR graph ----
 
-let prevMakePlan = null;
+let prevRefinePlan = null;
 
 function verdictClass(v) {
   if (v === "PASS") return "pass";
@@ -363,7 +363,7 @@ function basename(p) {
   return p.split("/").pop();
 }
 
-function diffAndLogMakePlan(prev, data) {
+function diffAndLogRefinePlan(prev, data) {
   if (!prev) {
     logLine(data.plan_name, data.started ? `resumed at cycle ${data.cycle} (${data.phase})` : "run starting...");
     return;
@@ -381,7 +381,7 @@ function diffAndLogMakePlan(prev, data) {
   }
 }
 
-function renderMakePlan(data) {
+function renderRefinePlan(data) {
   document.getElementById("plan-name").textContent = data.plan_name;
   document.getElementById("clock").textContent = fmtClock(new Date());
   document.getElementById("graph").style.display = "none";
@@ -389,7 +389,7 @@ function renderMakePlan(data) {
   loop.style.display = "block";
 
   if (!data.started) {
-    loop.innerHTML = `<div id="empty-state">No make-plan run recorded yet for "${escapeHtml(data.plan_name)}".</div>`;
+    loop.innerHTML = `<div id="empty-state">No refine-plan run recorded yet for "${escapeHtml(data.plan_name)}".</div>`;
     return;
   }
 
@@ -478,10 +478,10 @@ async function poll() {
     const res = await fetch("/api/state", {cache: "no-store"});
     const data = await res.json();
     if (data.error) throw new Error(data.error);
-    if (data.mode === "make-plan") {
-      diffAndLogMakePlan(prevMakePlan, data);
-      prevMakePlan = data;
-      renderMakePlan(data);
+    if (data.mode === "refine-plan") {
+      diffAndLogRefinePlan(prevRefinePlan, data);
+      prevRefinePlan = data;
+      renderRefinePlan(data);
     } else {
       const byIndex = {};
       for (const u of data.units) {

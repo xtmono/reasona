@@ -84,7 +84,7 @@ rule with exceptions:
   every reviewer or every bugbot at once) is the hard blocker above. Every
   role left out is one console line, a row in the unit's ledger, and a line
   of the closing report under `roles skipped at capacity`
-  (`docs/ARCHITECTURE.md` §3.301, §3.307). `make-plan`
+  (`docs/ARCHITECTURE.md` §3.301, §3.307). `refine-plan`
   does the same for the reviewers of one review cycle, and reports each as
   `left out at capacity:` beside its `reduced reviewer set` mark (§3.305).
   The warmup batch ahead of a unit's cycle-0 does not wait on capacity and
@@ -111,7 +111,7 @@ rule with exceptions:
 the eventual abort message, name the identical `agent:model:effort` spec
 the run started with. `reasona/plan/orchestrate.py`'s `dispatch_role()`
 retries Inconclusive within one dispatch: its own loop runs
-`make_plan: inconclusive_attempts` attempts total (3 by default), with the
+`refine_plan: inconclusive_attempts` attempts total (3 by default), with the
 literal 2-second `time.sleep` between them, and it is what names the last
 attempt's own failure in the abort message. `reasona/pr_cycle.py`
 (via `cycle_gate.py`) carries a DIFFERENT retry shape in code — an
@@ -263,7 +263,7 @@ Runs without this file, but not recommended — defaults if absent:
 This project applies no turn budget on top of the effort segment (see the
 per-tool table above). The one limit a dispatch runs under is the wall
 clock -- for `run-plan` (this table's roles): a dev-shaped role gets 3600
-seconds and every other role gets 900 seconds. `make-plan`'s own roles
+seconds and every other role gets 900 seconds. `refine-plan`'s own roles
 (`dev`/`review`/`final_audit`, the resolution keys `reasona/plan/model_config.py`
 uses -- `dispatch_role()` itself is called with only two literal `role=`
 strings, `"dev"` and `"plan_reviewer"`, the latter shared by `review` and
@@ -366,11 +366,11 @@ warmup still timed out after its three tries is passed on the same way, with the
 `warmup: <role> index <index> (<spec>) timed out -- left for its first dispatch`; that dispatch warms
 the role again and blocks the unit with the reason above if it still times out.
 
-`make-plan`'s own `dispatch_role()` (`reasona/plan/orchestrate.py`, around line 328) resolves a
+`refine-plan`'s own `dispatch_role()` (`reasona/plan/orchestrate.py`, around line 328) resolves a
 session per dispatch rather than through a separate pre-batch, and raises `AbortRun` on a warmup
 failure with the shape `"{role}[{index}] warmup failed at {spec}: {detail}"` instead of a `blocked`
 unit outcome — the same hard-abort, never-retried disposition, just a different message shape to
-match what an operator running `make-plan` actually sees.
+match what an operator running `refine-plan` actually sees.
 
 **Where session ids live.** An entry records the session id, the tool, the resolved model, when it was
 warmed and, for `claude`/`muse` only, `created_in` — the directory the dispatch that created the
@@ -381,12 +381,12 @@ after its warmup dispatch, which runs in the unit (or reviewer) worktree rather 
 field -- so the field is omitted rather than filled with the wrong path. No probe reads it for those
 tools either. Each `(phase, role, index)` gets its own file:
 `<workdir>/.reasona/log/<half>/<plan_name>/<stage_name>/sessions/<phase>-<role>-<index>.json`
-(`<half>` is `dev` for `run-plan`, `plan` for `make-plan`; `make-plan` has no PR-unit sublevel, so
+(`<half>` is `dev` for `run-plan`, `plan` for `refine-plan`; `refine-plan` has no PR-unit sublevel, so
 for it the path is one level shallower:
 `<workdir>/.reasona/log/plan/<plan_name>/sessions/<phase>-<role>-<index>.json` --
 `reasona/plan/orchestrate.py`'s `SESSION_STAGE = ""`; `reasona/session_store.py`). `<phase>`
 is the same naming-scheme phase a dispatch's own run-log carries (`main`/`bugbot`/`compliance` for
-`run-plan`; `main`/`final` for `make-plan`) -- a `main`-phase review fix and the scan stage's
+`run-plan`; `main`/`final` for `refine-plan`) -- a `main`-phase review fix and the scan stage's
 `bugbot`-phase fix on the same unit now warm two independent conversations rather than sharing one,
 so resuming a `dev` session no longer mixes findings from unrelated phases into one conversation's
 context. `compliance` names a scanner's own session (`compliance-compliance-1.json`), never a dev
@@ -419,7 +419,7 @@ Don't change a prompt's item notation without checking the parser — a
 mismatch drops findings as a silent false PASS (`docs/ARCHITECTURE.md`
 §3.8.2).
 
-`make-plan` and `make-prd` read their own profile, `default-plan` unless
+`refine-plan` and `make-prd` read their own profile, `default-plan` unless
 `plan-profile:` (or `--profile`, `REASONA_PLAN_PROFILE`) names another.
 
 ## 3. Per-repo config (optional) — `<repo>/.reasona/`
@@ -575,9 +575,9 @@ only when the plan document itself changed, not for a plain retry.
 To parse and validate a plan without dispatching anything, `compile-plan`
 (§6) still works standalone.
 
-### 7.1 Authoring a plan (`make-plan`) -- worktree, delivery, and the guard
+### 7.1 Authoring a plan (`refine-plan`) -- worktree, delivery, and the guard
 
-When `<repo>` is a git repository, `make-plan` revises a draft in a
+When `<repo>` is a git repository, `refine-plan` revises a draft in a
 dedicated worktree of its own (`<repo>/.worktrees/<plan-name>/_run`,
 `reasona/worktree.py`'s `ensure_run_worktree()`), not against `<repo>`
 directly. Every role -- `dev` and every `plan_reviewer`/`final_audit`
@@ -631,7 +631,7 @@ does **not** produce a Finding: unlike the dev half's
 `RoleStatus.INCONCLUSIVE`, the plan half assigns no `RoleStatus` to a trip
 at all -- it simply discards whatever the whole step's roles reported and
 retries the step within the same budget an ordinary INCONCLUSIVE dispatch
-already gets (`make_plan: inconclusive_attempts`), untrusting every
+already gets (`refine_plan: inconclusive_attempts`), untrusting every
 role the step ran, not just one -- with N reviewers concurrent in one
 worktree there is no way to attribute a mid-batch write to a single one of
 them. Exhausting that budget aborts the run, naming the guard's own

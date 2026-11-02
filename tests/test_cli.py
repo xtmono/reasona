@@ -82,7 +82,7 @@ pr_units:
 
 @pytest.mark.parametrize("out", [False, True])
 def test_compile_plan_prints_the_plan_advisories(tmp_path, capsys, out):
-    """64-plan: the operator reads them before make-plan, not as a
+    """64-plan: the operator reads them before refine-plan, not as a
     BLOCKING review finding a cycle later."""
     plan = tmp_path / "plan.md"
     plan.write_text(_DOC_EDGE_PLAN)
@@ -353,41 +353,41 @@ def test_run_plan_run_log_follows_rundir(tmp_path, monkeypatch):
     console.set_enabled(True)
 
 
-def test_make_plan_records_progress_lines_in_the_plans_run_log(tmp_path, monkeypatch):
+def test_refine_plan_records_progress_lines_in_the_plans_run_log(tmp_path, monkeypatch):
     from reasona import console
     from reasona.plan import orchestrate as plan_orchestrate
 
     plan = tmp_path / "plan.md"
-    plan.write_text(_MAKE_PLAN_VALID_PLAN, encoding="utf-8")
+    plan.write_text(_REFINE_PLAN_VALID_PLAN, encoding="utf-8")
 
     def _fake_run(*_a, **_kw):
-        console.report("make-plan", "cycle 1 dev")
+        console.report("refine-plan", "cycle 1 dev")
         return plan_orchestrate.RunResult(outcome="CONVERGED", cycles=1)
 
     monkeypatch.setattr(plan_orchestrate, "run", _fake_run)
 
-    main(["make-plan", str(plan), "--workdir", str(tmp_path), "--quiet"])
+    main(["refine-plan", str(plan), "--workdir", str(tmp_path), "--quiet"])
     console.report("pr-9", "after the run")
 
     log = plan_orchestrate.paths_for(str(plan), tmp_path).rundir / console.RUN_LOG
     text = log.read_text(encoding="utf-8")
-    assert text.splitlines()[0].endswith(" [make-plan] cycle 1 dev")
+    assert text.splitlines()[0].endswith(" [refine-plan] cycle 1 dev")
     assert "after the run" not in text
     console.set_enabled(True)
 
 
-def test_make_plan_keeps_its_summary_in_its_log(tmp_path, monkeypatch, capsys):
+def test_refine_plan_keeps_its_summary_in_its_log(tmp_path, monkeypatch, capsys):
     import json
 
     from reasona import console
     from reasona.plan import orchestrate as plan_orchestrate, report as plan_report
 
     plan = tmp_path / "plan.md"
-    plan.write_text(_MAKE_PLAN_VALID_PLAN, encoding="utf-8")
+    plan.write_text(_REFINE_PLAN_VALID_PLAN, encoding="utf-8")
     result = plan_orchestrate.RunResult(outcome="CONVERGED", cycles=1)
     monkeypatch.setattr(plan_orchestrate, "run", lambda *_a, **_kw: result)
 
-    main(["make-plan", str(plan), "--workdir", str(tmp_path), "--quiet"])
+    main(["refine-plan", str(plan), "--workdir", str(tmp_path), "--quiet"])
 
     rundir = plan_orchestrate.paths_for(str(plan), tmp_path).rundir
     assert (rundir / console.RUN_LOG).read_text(encoding="utf-8").endswith(
@@ -396,25 +396,25 @@ def test_make_plan_keeps_its_summary_in_its_log(tmp_path, monkeypatch, capsys):
     rows = [json.loads(r) for r in (rundir / console.SUMMARY_LOG).read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 1
     assert (rows[0]["command"], rows[0]["plan"], rows[0]["outcome"], rows[0]["cycles"]) == (
-        "make-plan", "plan", "CONVERGED", 1,
+        "refine-plan", "plan", "CONVERGED", 1,
     )
     console.set_enabled(True)
 
 
-def test_make_plan_keeps_its_decision_audit_in_its_summary_record(tmp_path, monkeypatch, capsys):
+def test_refine_plan_keeps_its_decision_audit_in_its_summary_record(tmp_path, monkeypatch, capsys):
     import json
 
     from reasona import console, open_decisions, plan_history
     from reasona.plan import orchestrate as plan_orchestrate
 
     plan = tmp_path / "plan.md"
-    plan.write_text(_MAKE_PLAN_VALID_PLAN, encoding="utf-8")
+    plan.write_text(_REFINE_PLAN_VALID_PLAN, encoding="utf-8")
     decided = "\n## Open decisions (human)\n\n- [key: retry] Retry policy?\n  - decided: none\n"
     audit = plan_history.Audit(open_decisions.drift(decided, decided), tmp_path, None)
     result = plan_orchestrate.RunResult(outcome="CONVERGED", cycles=1, decision_audit=audit)
     monkeypatch.setattr(plan_orchestrate, "run", lambda *_a, **_kw: result)
 
-    main(["make-plan", str(plan), "--workdir", str(tmp_path), "--quiet"])
+    main(["refine-plan", str(plan), "--workdir", str(tmp_path), "--quiet"])
 
     rundir = plan_orchestrate.paths_for(str(plan), tmp_path).rundir
     [row] = [json.loads(r) for r in (rundir / console.SUMMARY_LOG).read_text(encoding="utf-8").splitlines()]
@@ -966,9 +966,9 @@ def test_run_plan_rejects_port_with_a_clear_error(tmp_path, capsys):
     assert "--port" in err
 
 
-# --- make-plan runs in its own worktree (docs/plans/01-3-make-plan-worktree.md PR 2) ----
+# --- refine-plan runs in its own worktree (docs/plans/01-3-make-plan-worktree.md PR 2) ----
 
-_MAKE_PLAN_VALID_PLAN = """---
+_REFINE_PLAN_VALID_PLAN = """---
 plan: sample
 index_family: arabic
 pr_units:
@@ -991,13 +991,13 @@ pr_units:
 **Rollback**: revert
 """
 
-_MAKE_PLAN_REVIEW_PASS = """=== reasona-plan-review RESULT ===
+_REFINE_PLAN_REVIEW_PASS = """=== reasona-plan-review RESULT ===
 VERDICT: PASS
 BLOCKING:
 NON_BLOCKING:
 === END ==="""
 
-_MAKE_PLAN_DEV_PASS = """=== reasona-plan-dev RESULT ===
+_REFINE_PLAN_DEV_PASS = """=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: fixed it
 CONFLICT: none
@@ -1006,11 +1006,11 @@ SCOPE: n/a
 === END ==="""
 
 
-def _make_plan_fake_dispatch(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
-    return _MAKE_PLAN_REVIEW_PASS if role == "plan_reviewer" else _MAKE_PLAN_DEV_PASS
+def _refine_plan_fake_dispatch(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+    return _REFINE_PLAN_REVIEW_PASS if role == "plan_reviewer" else _REFINE_PLAN_DEV_PASS
 
 
-def test_make_plan_converges_by_copying_the_finished_document_back_and_removing_the_worktree(tmp_path, monkeypatch):
+def test_refine_plan_converges_by_copying_the_finished_document_back_and_removing_the_worktree(tmp_path, monkeypatch):
     import subprocess
 
     from reasona.plan import orchestrate as plan_orchestrate
@@ -1021,30 +1021,30 @@ def test_make_plan_converges_by_copying_the_finished_document_back_and_removing_
     subprocess.run(["git", "config", "user.email", "t@t.example"], cwd=str(repo), check=True)
     subprocess.run(["git", "config", "user.name", "t"], cwd=str(repo), check=True)
     plan = repo / "plan.md"
-    plan.write_text(_MAKE_PLAN_VALID_PLAN, encoding="utf-8")
+    plan.write_text(_REFINE_PLAN_VALID_PLAN, encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True)
     subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
 
     monkeypatch.setattr("shutil.which", lambda name: None)
-    monkeypatch.setattr(plan_orchestrate, "dispatch_role", _make_plan_fake_dispatch)
+    monkeypatch.setattr(plan_orchestrate, "dispatch_role", _refine_plan_fake_dispatch)
 
-    rc = main(["make-plan", str(plan), "--workdir", str(repo)])
+    rc = main(["refine-plan", str(plan), "--workdir", str(repo)])
 
     assert rc == 0
     assert not plan_orchestrate.worktree.run_worktree_path(repo, "plan").is_dir()
-    assert plan.read_text() == _MAKE_PLAN_VALID_PLAN  # dev never changed it, so the copy-back is a no-op content-wise
+    assert plan.read_text() == _REFINE_PLAN_VALID_PLAN  # dev never changed it, so the copy-back is a no-op content-wise
 
 
-def test_make_plan_on_a_non_git_target_runs_in_place_without_a_worktree(tmp_path, monkeypatch):
+def test_refine_plan_on_a_non_git_target_runs_in_place_without_a_worktree(tmp_path, monkeypatch):
     from reasona.plan import orchestrate as plan_orchestrate
 
     plan = tmp_path / "plan.md"
-    plan.write_text(_MAKE_PLAN_VALID_PLAN, encoding="utf-8")
+    plan.write_text(_REFINE_PLAN_VALID_PLAN, encoding="utf-8")
 
     monkeypatch.setattr("shutil.which", lambda name: None)
-    monkeypatch.setattr(plan_orchestrate, "dispatch_role", _make_plan_fake_dispatch)
+    monkeypatch.setattr(plan_orchestrate, "dispatch_role", _refine_plan_fake_dispatch)
 
-    rc = main(["make-plan", str(plan), "--workdir", str(tmp_path)])
+    rc = main(["refine-plan", str(plan), "--workdir", str(tmp_path)])
 
     assert rc == 0
     assert not (tmp_path / ".worktrees").exists()
@@ -1258,7 +1258,7 @@ def test_ship_plan_normalizes_workdir_to_an_absolute_path(tmp_path, monkeypatch)
 def test_ship_plan_keeps_its_summary_and_progress_in_its_own_log(tmp_path, monkeypatch, capsys):
     """ship-plan printed its result to stderr alone, so a reboot that took
     the console copy took the only record. It now keeps a `run.log` and a
-    `summary.jsonl` like run-plan and make-plan, in its own stage directory
+    `summary.jsonl` like run-plan and refine-plan, in its own stage directory
     so a run-plan of the same plan never shares the file."""
     import json
 
@@ -1418,7 +1418,7 @@ def test_ship_plan_returns_1_on_failure(tmp_path, monkeypatch):
 # --- generated limit flags ----------------------------------------------------
 
 @pytest.mark.parametrize("command,section", [
-    ("run-plan", "run_plan"), ("make-plan", "make_plan"), ("ship-plan", "ship_plan"),
+    ("run-plan", "run_plan"), ("refine-plan", "refine_plan"), ("ship-plan", "ship_plan"),
 ])
 def test_every_cap_a_command_reads_has_exactly_one_flag(command, section):
     """Generated FROM the scope, so a key added to the defaults cannot ship
@@ -1426,7 +1426,7 @@ def test_every_cap_a_command_reads_has_exactly_one_flag(command, section):
     `--gh-review-max-wait`) must not gain a second spelling."""
     from reasona import cli, config_file
 
-    scope = {"run_plan": config_file.RUN_PLAN, "make_plan": config_file.MAKE_PLAN,
+    scope = {"run_plan": config_file.RUN_PLAN, "refine_plan": config_file.REFINE_PLAN,
              "ship_plan": config_file.SHIP_PLAN}[section]
     sub = cli.build_parser()._subparsers._group_actions[0].choices[command]
     aliases = cli._LIMIT_FLAG_ALIASES.get(section, {})

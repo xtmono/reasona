@@ -57,7 +57,7 @@ _ROLE_FLAGS = ("dev", "review", "recheck", "bugbot", "compliance", "final_audit"
 #: key -- and `_add_limit_flags()` skips generating a second one, so no cap
 #: ever has two flags.
 _LIMIT_FLAG_ALIASES: dict[str, dict[str, str]] = {
-    "make_plan": {"cycles": "max_cycles"},
+    "refine_plan": {"cycles": "max_cycles"},
     "run_plan": {"gh_review_max_wait_s": "gh_review_max_wait"},
     "ship_plan": {"gh_review_max_wait_s": "gh_review_max_wait"},
 }
@@ -293,7 +293,7 @@ def _add_role_flags(parser: argparse.ArgumentParser, roles: tuple[str, ...]) -> 
 
 
 def _add_plan_profile_flag(parser: argparse.ArgumentParser) -> None:
-    """Shared by `make-plan` and `make-prd`: both dispatch prompts of the
+    """Shared by `refine-plan` and `make-prd`: both dispatch prompts of the
     one plan profile."""
     parser.add_argument(
         "--profile", default=None, metavar="NAME",
@@ -307,7 +307,7 @@ def _add_plan_profile_flag(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_dashboard_flags(parser: argparse.ArgumentParser) -> None:
-    """Shared by `run-plan` and `make-plan`: both auto-start a live
+    """Shared by `run-plan` and `refine-plan`: both auto-start a live
     dashboard (`dashboard_server.start_background()`) alongside their own
     console output by default, so an operator gets the GUI without a
     second `reasona dashboard` invocation in another terminal --
@@ -449,7 +449,7 @@ def _cmd_compile_plan(args: argparse.Namespace) -> int:
     else:
         print(f"plan valid: {len(units)} unit(s)", file=sys.stderr)
 
-    # Shown for the author to act on before make-plan; never a failure.
+    # Shown for the author to act on before refine-plan; never a failure.
     for a in format_gate.advisories(args.plan_file, _workdir(args)):
         print(f"ADVISORY: {a}", file=sys.stderr)
     return 0
@@ -820,9 +820,9 @@ def _detect_dashboard_mode(plan_text: str, workdir: Path) -> str:
     """`--mode auto`'s own detector: `run-plan`'s own `p_run` help text
     calls its `plan_file` "manifest form" -- i.e. it declares its PR units
     in `pr_units:` YAML frontmatter (`parse_manifest_units()`). A
-    `make-plan` DRAFT document -- authored before any of that exists yet
+    `refine-plan` DRAFT document -- authored before any of that exists yet
     -- has none, since producing that frontmatter (via `compile-plan`,
-    downstream of a converged `make-plan` run) is the whole point of the
+    downstream of a converged `refine-plan` run) is the whole point of the
     loop. `workdir` is unused here (both parsers are pure text parses) but
     kept for symmetry with `resolve_plan_units()`'s own signature and in
     case a future signal needs it.
@@ -830,7 +830,7 @@ def _detect_dashboard_mode(plan_text: str, workdir: Path) -> str:
     from reasona.plan_compile import parse_manifest_units
 
     units, errors = parse_manifest_units(plan_text)
-    return "run-plan" if units and not errors else "make-plan"
+    return "run-plan" if units and not errors else "refine-plan"
 
 
 def _cmd_dashboard(args: argparse.Namespace) -> int:
@@ -880,21 +880,21 @@ def _cmd_calibrate_report(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_make_plan(args: argparse.Namespace) -> int:
-    """`make-plan` -- the former standalone `reasona-plan run`, merged into
+def _cmd_refine_plan(args: argparse.Namespace) -> int:
+    """`refine-plan` -- the former standalone `reasona-plan run`, merged into
     this CLI. See `reasona.plan.orchestrate.run()`'s own docstring for
     the dev<->review(s)<->final-audit convergence loop this drives."""
     from reasona import config_file, console, run_lock
     from reasona.plan import orchestrate as plan_orchestrate, report as plan_report
 
-    _pin_limit_flags(args, config_file.MAKE_PLAN)
-    _pin_option_flags(args, config_file.MAKE_PLAN)
+    _pin_limit_flags(args, config_file.REFINE_PLAN)
+    _pin_option_flags(args, config_file.REFINE_PLAN)
     workdir = _workdir(args)
-    opts = _resolved_options(args, config_file.MAKE_PLAN, workdir)
+    opts = _resolved_options(args, config_file.REFINE_PLAN, workdir)
     console.set_enabled(not opts["quiet"])
     plan_path = Path(args.plan_file)
     try:
-        with run_lock.acquire(workdir, plan_path.stem, "make-plan"):
+        with run_lock.acquire(workdir, plan_path.stem, "refine-plan"):
             console.set_log_file(plan_orchestrate.paths_for(plan_path, workdir).rundir / console.RUN_LOG)
             if plan_path.is_file():
                 # A missing plan_file is a graceful ABORT inside
@@ -902,7 +902,7 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
                 # is_file()`) -- read it here only when it exists, so this
                 # dashboard convenience never turns that into an unhandled
                 # FileNotFoundError instead.
-                _maybe_start_dashboard(args, workdir, plan_path.stem, plan_path.read_text(encoding="utf-8"), mode="make-plan", host=opts["dashboard_host"], port=opts["dashboard_port"])
+                _maybe_start_dashboard(args, workdir, plan_path.stem, plan_path.read_text(encoding="utf-8"), mode="refine-plan", host=opts["dashboard_host"], port=opts["dashboard_port"])
             result = plan_orchestrate.run(
                 args.plan_file, workdir=workdir,
                 dev_flag=args.dev, review_flags=args.review, final_audit_flag=args.final_audit,
@@ -910,7 +910,7 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
             )
             console.summary(plan_report.render(result))
             console.summary_record({
-                "command": "make-plan", "plan": plan_path.stem,
+                "command": "refine-plan", "plan": plan_path.stem,
                 "outcome": result.outcome, "cycles": result.cycles, "reason": result.reason,
                 "decisions": result.decision_audit.as_record() if result.decision_audit else None,
             })
@@ -1002,7 +1002,7 @@ Environment variables (model override, by command):
     REASONA_DEV_RECHECK_MODEL         REASONA_DEV_DEV_ESCALATION_MODEL
     REASONA_DEV_BUGBOT_MODEL
 
-  make-plan (REASONA_PLAN_*_MODEL):
+  refine-plan (REASONA_PLAN_*_MODEL):
     REASONA_PLAN_DEV_MODEL
     REASONA_PLAN_REVIEW_MODEL         (comma-separated -- one entry per reviewer)
     REASONA_PLAN_FINAL_AUDIT_MODEL
@@ -1013,23 +1013,23 @@ grammar").
 Environment variables (prompt profile, by command):
 
   REASONA_DEV_PROFILE               run-plan   (`dev-profile:`)
-  REASONA_PLAN_PROFILE              make-plan / make-prd   (`plan-profile:`)
+  REASONA_PLAN_PROFILE              refine-plan / make-prd   (`plan-profile:`)
 
 Environment variables (caps and timeouts, by command):
 
   REASONA_RUN_PLAN_<KEY>            e.g. REASONA_RUN_PLAN_REVIEW_CYCLES
-  REASONA_MAKE_PLAN_<KEY>           e.g. REASONA_MAKE_PLAN_CYCLES
+  REASONA_REFINE_PLAN_<KEY>         e.g. REASONA_REFINE_PLAN_CYCLES
   REASONA_SHIP_PLAN_<KEY>           e.g. REASONA_SHIP_PLAN_GH_REVIEW_MAX_WAIT_S
 
 <KEY> is one of that command's own reasona.yml keys, uppercased -- the two
-spellings always correspond. `run_plan:`/`make_plan:`/`ship_plan:` in
+spellings always correspond. `run_plan:`/`refine_plan:`/`ship_plan:` in
 reasona.yml hold the same keys; see README.md's "Caps and timeouts" for
 the full list.
 
 Every one of those keys also has a flag on its own subcommand, spelled
 like the key -- `--review-cycles`, `--ci-full-timeout-s`,
 `--inconclusive-attempts`. Two keep an older name rather than gaining a
-second spelling: make_plan.cycles is `--max-cycles`, and
+second spelling: refine_plan.cycles is `--max-cycles`, and
 gh_review_max_wait_s is `--gh-review-max-wait`.
 
 Priority, for every setting above: --flag > env var >
@@ -1041,7 +1041,7 @@ or env var is fixed for the life of the process and so pins that one run.
 
 def build_parser() -> argparse.ArgumentParser:
     from reasona.config_file import (
-        MAKE_PLAN, MAKE_PLAN_DEFAULTS, RUN_PLAN, RUN_PLAN_DEFAULTS, SHIP_PLAN,
+        REFINE_PLAN, REFINE_PLAN_DEFAULTS, RUN_PLAN, RUN_PLAN_DEFAULTS, SHIP_PLAN,
     )
 
     parser = argparse.ArgumentParser(
@@ -1224,15 +1224,15 @@ def build_parser() -> argparse.ArgumentParser:
         "dashboard",
         help="Serve a live graph of a plan run's PR units in a browser",
     )
-    p_dashboard.add_argument("plan_file", help="Path to the plan document -- either a run-plan manifest or a make-plan DRAFT")
+    p_dashboard.add_argument("plan_file", help="Path to the plan document -- either a run-plan manifest or a refine-plan DRAFT")
     p_dashboard.add_argument("--workdir", default=None, help="Target repository root, resolved to an absolute path (default: cwd)")
     p_dashboard.add_argument("--host", default="127.0.0.1")
     p_dashboard.add_argument("--port", type=int, default=8765)
     p_dashboard.add_argument(
-        "--mode", choices=["auto", "run-plan", "make-plan"], default="auto",
+        "--mode", choices=["auto", "run-plan", "refine-plan"], default="auto",
         help=(
             "Which run this plan_file belongs to: run-plan's PR-unit graph "
-            "(.reasona/log/dev/<plan>/) or make-plan's single dev<->review "
+            "(.reasona/log/dev/<plan>/) or refine-plan's single dev<->review "
             "convergence loop (.reasona/log/plan/<plan>/). 'auto' (default) "
             "detects by whether plan_file itself resolves any PR units."
         ),
@@ -1283,44 +1283,44 @@ def build_parser() -> argparse.ArgumentParser:
     p_calibrate.add_argument("--plans", default="docs/plans", metavar="DIR", help="Plans directory, relative to --workdir (default: docs/plans)")
     p_calibrate.set_defaults(func=_cmd_calibrate_report)
 
-    p_make_plan = sub.add_parser(
-        "make-plan",
+    p_refine_plan = sub.add_parser(
+        "refine-plan",
         help="Author/converge a plan document (dev<->review(s)<->final-audit loop) -- the former `reasona-plan run`",
     )
-    p_make_plan.add_argument("plan_file", help="Path to the DRAFT plan document (.md)")
-    p_make_plan.add_argument("--workdir", default=None, help="Target repo the plan reconciles against (default: cwd)")
-    p_make_plan.add_argument(
+    p_refine_plan.add_argument("plan_file", help="Path to the DRAFT plan document (.md)")
+    p_refine_plan.add_argument("--workdir", default=None, help="Target repo the plan reconciles against (default: cwd)")
+    p_refine_plan.add_argument(
         "--dev", default=None, metavar="MODEL",
         help="Highest priority -- overrides REASONA_PLAN_DEV_MODEL and config file.",
     )
-    p_make_plan.add_argument(
+    p_refine_plan.add_argument(
         "--review", action="append", default=None, metavar="MODEL",
         help="Repeatable -- each adds one independent reviewer. Highest priority -- "
              "overrides REASONA_PLAN_REVIEW_MODEL (comma-separated list) and config file.",
     )
-    p_make_plan.add_argument(
+    p_refine_plan.add_argument(
         "--final-audit", dest="final_audit", default=None, metavar="MODEL",
         help="Highest priority -- overrides REASONA_PLAN_FINAL_AUDIT_MODEL and config file.",
     )
-    _add_plan_profile_flag(p_make_plan)
-    p_make_plan.add_argument(
+    _add_plan_profile_flag(p_refine_plan)
+    p_refine_plan.add_argument(
         "--max-cycles", dest="max_cycles", type=int, default=None, metavar="N",
         help=(
             "Cap on the dev<->review convergence loop. Omitted, every cycle "
-            "reads make_plan.cycles from .reasona/reasona.yml "
-            f"({MAKE_PLAN_DEFAULTS['cycles']} by default), so "
+            "reads refine_plan.cycles from .reasona/reasona.yml "
+            f"({REFINE_PLAN_DEFAULTS['cycles']} by default), so "
             "raising it keeps a converging run going instead of only the "
             "next one; given, this value is pinned for the whole run."
         ),
     )
-    p_make_plan.add_argument(
+    p_refine_plan.add_argument(
         "--restart", action="store_true",
         help="Clear state.json/cycles.jsonl/draft.orig.md and start over.",
     )
-    _add_dashboard_flags(p_make_plan)
-    _add_option_flags(p_make_plan, MAKE_PLAN)
-    _add_limit_flags(p_make_plan, MAKE_PLAN)
-    p_make_plan.set_defaults(func=_cmd_make_plan, announce_build=True)
+    _add_dashboard_flags(p_refine_plan)
+    _add_option_flags(p_refine_plan, REFINE_PLAN)
+    _add_limit_flags(p_refine_plan, REFINE_PLAN)
+    p_refine_plan.set_defaults(func=_cmd_refine_plan, announce_build=True)
 
     p_make_prd = sub.add_parser(
         "make-prd",
@@ -1339,7 +1339,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ship_plan = sub.add_parser(
         "ship-plan",
-        help="Ship a converged plan document to a merged PR -- the step after make-plan",
+        help="Ship a converged plan document to a merged PR -- the step after refine-plan",
     )
     p_ship_plan.add_argument("plan_file", help="Path to the plan document under docs/plans/")
     p_ship_plan.add_argument("--workdir", default=None, help="Target repository root, resolved to an absolute path (default: cwd)")

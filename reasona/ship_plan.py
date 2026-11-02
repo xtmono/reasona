@@ -19,7 +19,7 @@ repository in the middle of planning normally carries several untracked plan
 drafts. This command reads and checks the document in the operator's own
 checkout (`repo_root`), but commits, pushes and merges inside a dedicated
 ship worktree (`worktree.ensure_run_worktree(..., segment=RunSegment.SHIP)`)
--- the same isolation `make-plan`'s own run worktree gives its document, so
+-- the same isolation `refine-plan`'s own run worktree gives its document, so
 neither the operator's checkout nor a sibling draft mid-edit there is ever
 touched by this driver's own git operations. `_baseline_fingerprints()`
 snapshots every untracked path (and its content hash) in a tree before this
@@ -499,7 +499,7 @@ def _diff_against_base(workdir: Path, base: str, ref: str = "HEAD") -> list[str]
 
 def _baseline_copy_path(repo_root: Path, plan_name: str) -> Path:
     """The operator's own bytes as this run first saw them -- what a
-    resume's check compares the current copy against, `make-plan`'s own
+    resume's check compares the current copy against, `refine-plan`'s own
     `draft.orig.md` under this stage's ledger directory."""
     return ledger.unit_dir(repo_root, plan_name, STAGE_NAME) / "draft.orig.md"
 
@@ -1105,7 +1105,7 @@ def _cleanup_after_merge(
     in the returned reason when the two actually differed (an operator edit
     made while the watch ran, or a fix-role revision committed inside the
     worktree) -- so the superseded bytes are recoverable rather than merely
-    gone, `make-plan`'s own `_finish_converged()` contract carried over
+    gone, `refine-plan`'s own `_finish_converged()` contract carried over
     verbatim. A delivery failure (the operator's file made read-only, say)
     leaves the worktree and its own local branch in place rather than
     torn down, since `_finish_converged()`'s own "converged, but could not
@@ -1570,7 +1570,7 @@ def run_ship_plan(
         if not teardown_ok:
             return _fail(teardown_reason)
         ledger.clear(repo_root, plan_name, [STAGE_NAME])
-        # `make-plan`'s own `clear_run()` unlinks `draft.orig.md` here too --
+        # `refine-plan`'s own `clear_run()` unlinks `draft.orig.md` here too --
         # without this, a stale baseline from before this restart survives
         # it, and the very next resume compares the operator's untouched
         # copy against a baseline from a run this restart discarded, firing
@@ -1681,7 +1681,7 @@ def run_ship_plan(
     # after a fix-role cycle ALWAYS shows it differing from the branch, so a
     # rule that STOPPED on that difference would refuse every ordinary
     # resume. What a resume checks is the operator's copy against this
-    # baseline instead: `make-plan`'s own `setup()` rule (the same file, the
+    # baseline instead: `refine-plan`'s own `setup()` rule (the same file, the
     # same comparison, `open_decisions.take_decisions()`) -- decisions are
     # carried into the branch's revision, any other edit ends the run. The
     # baseline is taken here, before the worktree exists, but the check

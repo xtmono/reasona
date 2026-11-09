@@ -63,6 +63,61 @@ def test_pty_reports_configured_window_size(tmp_path):
     assert "columns=200 lines=50" in text
 
 
+def test_pty_keeps_output_of_a_child_that_exits_before_the_runner_lets_go(tmp_path, monkeypatch):
+    """macOS discards unread pty output when the runner's close of the
+    slave is the last one, and the master then reads EOF with no data. Under
+    load a quick child exits before that close; holding the close until the
+    child has written and exited makes that order certain."""
+    import pty
+
+    outfile = tmp_path / "out.log"
+    written = tmp_path / "written"
+    code = (
+        "import sys; "
+        "sys.stdout.write('HELLO\\n'); sys.stdout.flush(); "
+        f"open({str(written)!r}, 'w').close()"
+    )
+    real_openpty, real_close = pty.openpty, os.close
+    slaves = []
+
+    def openpty():
+        master, slave = real_openpty()
+        slaves.append(slave)
+        return master, slave
+
+    def close_after_exit(fd):
+        if fd in slaves:
+            slaves.remove(fd)
+            deadline = time.monotonic() + 10
+            while not written.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            time.sleep(0.3)
+        real_close(fd)
+
+    monkeypatch.setattr(pty, "openpty", openpty)
+    monkeypatch.setattr(runner.os, "close", close_after_exit)
+    rc = runner.run(_py(code), cwd=str(tmp_path), timeout=10, outfile=str(outfile), mode=Mode.PTY).rc
+    assert rc == 0
+    assert "HELLO" in _read(outfile)
+
+
+def test_pty_returns_promptly_when_a_grandchild_keeps_the_terminal(tmp_path):
+    """The runner holds the slave open itself, so no EOF ends the read
+    loop. A grandchild that keeps the terminal open does not make it wait."""
+    outfile = tmp_path / "out.log"
+    code = (
+        "import subprocess, sys; "
+        "subprocess.Popen(['sleep', '5'], stdout=sys.stdout, close_fds=False); "
+        "sys.stdout.write('HELLO\\n'); sys.stdout.flush(); "
+        "sys.exit(0)"
+    )
+    start = time.monotonic()
+    rc = runner.run(_py(code), cwd=str(tmp_path), timeout=30, outfile=str(outfile), mode=Mode.PTY).rc
+    assert rc == 0
+    assert time.monotonic() - start < 5, "runner waited for the grandchild instead of the child"
+    assert "HELLO" in _read(outfile)
+
+
 def test_merge_logs_interleaves_stderr_as_json_and_keeps_long_stdout_line_whole(tmp_path):
     outfile = tmp_path / "out.log"
     long_payload = json.dumps({"type": "result", "text": "x" * 5000})

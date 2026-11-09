@@ -427,11 +427,17 @@ def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[
         env=env,
         start_new_session=True,
     )
-    os.close(slave_fd)
     _track(proc.pid)
 
+    # The slave stays open here until the output is read. On macOS, when
+    # this process makes the last close of the slave, the unread output is
+    # discarded and the master reads EOF with no data. A quick child exits
+    # before that close under load: 33 of 400 concurrent runs lost their
+    # output. With the slave held, no EOF comes, so the loop ends once the
+    # child has exited and the master stays quiet, as `_run_pipe` does.
     sink = TextSink(strip_ansi=True)
     deadline = time.monotonic() + timeout
+    exited_at: float | None = None
     rc: int | None = None
     timed_out = False
 
@@ -446,20 +452,32 @@ def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[
                     timed_out = True
                     break
 
+                if exited_at is None and proc.poll() is not None:
+                    exited_at = time.monotonic()
+                if exited_at is not None and time.monotonic() - exited_at > _EXIT_GRACE:
+                    break
+
+                wait_for = min(remaining, 1.0)
+                if exited_at is not None:
+                    wait_for = min(wait_for, 0.2)
                 try:
-                    ready, _, _ = select.select([master_fd], [], [], min(remaining, 1.0))
+                    ready, _, _ = select.select([master_fd], [], [], wait_for)
                 except (OSError, ValueError):
                     break
 
-                if ready:
-                    try:
-                        chunk = os.read(master_fd, 65536)
-                    except OSError:
+                if not ready:
+                    if exited_at is not None:
                         break
-                    if not chunk:
-                        break
-                    fout.write(sink.feed(chunk))
-                    fout.flush()
+                    continue
+
+                try:
+                    chunk = os.read(master_fd, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                fout.write(sink.feed(chunk))
+                fout.flush()
 
             if rc is None:
                 proc.wait()
@@ -467,10 +485,11 @@ def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[
             if not timed_out:
                 _kill_tree(proc.pid, _Leader.REAPED)
         finally:
-            try:
-                os.close(master_fd)
-            except OSError:
-                pass
+            for fd in (master_fd, slave_fd):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
             fout.write(sink.close())
             if timed_out:
                 fout.write(f"\n{_TIMEOUT_MARKER.format(timeout=timeout)}\n")

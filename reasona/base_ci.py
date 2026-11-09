@@ -27,8 +27,10 @@ minutes -- each unit's gh-review fix then changed the same test on its own.
 `gh_review.plan_ci_response()` records each failed check here instead, and
 a second unit of the plan failing the same check the same way
 (`record_gh_failure()`) is evidence enough that the failure is not its own.
-The first unit to fail has no witness yet and gets its fix; every later one
-is held. Kept for the process too, for the same reason.
+The first unit to fail has no witness yet and gets its fix, and keeps
+getting it when it fails again: a later unit held on its account is no
+second witness. Every later one is held. Kept for the process too, for the
+same reason.
 """
 
 from __future__ import annotations
@@ -48,6 +50,11 @@ _RUNS: dict[tuple[str, str], ci_gate.CiRun] = {}
 #: compiled and downloaded, and in what order.
 SIGNATURE_LINES = 30
 
+#: A line that says something failed, wherever in the log it is. `go test`
+#: names the failing test far above its end, which is one summary line per
+#: package -- the same in every unit of a plan.
+_FAILURE_RE = re.compile(r"\b(?:fail|failed|failure|error|panic|panicked)\b", re.I)
+
 #: What differs between two runs of one failure: the runner's line
 #: timestamp, colour codes, and every number (a duration, a thread id, a
 #: line shifted by an unrelated edit).
@@ -56,7 +63,8 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _NUMBER_RE = re.compile(r"\d+")
 
 _FAILURES_LOCK = threading.Lock()
-_FAILURES: dict[tuple[str, str, str], set[str]] = {}
+#: Each key's units in the order they first recorded it.
+_FAILURES: dict[tuple[str, str, str], list[str]] = {}
 
 
 def run_on_base(
@@ -103,20 +111,28 @@ def record_gh_failure(plan_name: str, unit: str, check: str, log: str) -> list[s
     """Record that `unit` failed GitHub's `check` with `log`, and return the
     other units of `plan_name` that failed it the same way, sorted.
 
-    The same way: the last `SIGNATURE_LINES` lines, compared as a set once
-    `_signature_line()` drops what varies between runs. A set, because a
-    job interleaves stdout and stderr in no fixed order."""
+    The same way: the last `SIGNATURE_LINES` lines and every line that
+    says something failed, compared as a set once `_signature_line()` drops
+    what varies between runs. A set, because a job interleaves stdout and
+    stderr in no fixed order.
+
+    The unit that recorded the key first shares with nobody: the others
+    were held on its account, so they witness nothing about it."""
     key = (plan_name, check, _signature(log))
     with _FAILURES_LOCK:
-        units = _FAILURES.setdefault(key, set())
-        units.add(unit)
-        return sorted(units - {unit})
+        units = _FAILURES.setdefault(key, [])
+        if unit not in units:
+            units.append(unit)
+        if unit == units[0]:
+            return []
+        return sorted(set(units) - {unit})
 
 
 def _signature(log: str) -> str:
     lines = [line for line in map(_signature_line, log.splitlines()) if line]
-    tail = sorted(set(lines[-SIGNATURE_LINES:]))
-    return hashlib.sha256("\n".join(tail).encode("utf-8")).hexdigest()
+    failed = {line for line in lines if _FAILURE_RE.search(line)}
+    compared = sorted(failed | set(lines[-SIGNATURE_LINES:]))
+    return hashlib.sha256("\n".join(compared).encode("utf-8")).hexdigest()
 
 
 def _signature_line(line: str) -> str:

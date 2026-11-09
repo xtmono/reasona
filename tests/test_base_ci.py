@@ -228,7 +228,67 @@ def test_the_same_log_on_another_check_or_plan_shares_nothing(_no_failures):
     assert base_ci.record_gh_failure("66-4", "pr-14", "test (libs)", _LIBS_B) == []
 
 
-def test_only_the_end_of_the_log_is_compared(_no_failures):
+def test_the_first_unit_failing_again_is_not_held_by_a_later_one(_no_failures):
+    """A Go plan (2026-11-06): the later unit was held as the first one's
+    witness, and the first one's next failure was then held as the later
+    one's -- neither got a fix."""
+    base_ci.record_gh_failure("66-3", "pr-9", "test (libs)", _LIBS_A)
+    assert base_ci.record_gh_failure("66-3", "pr-14", "test (libs)", _LIBS_B) == ["pr-9"]
+
+    assert base_ci.record_gh_failure("66-3", "pr-9", "test (libs)", _LIBS_A) == []
+    assert base_ci.record_gh_failure("66-3", "pr-14", "test (libs)", _LIBS_B) == ["pr-9"]
+
+
+def _go_log(failure: str) -> str:
+    """A `go test` job: the failing test's output, then one summary line per
+    package -- the same packages, and so the same tail, in every unit."""
+    packages = "".join(
+        f"2026-11-06T12:55:14.{i}Z ok  \texample.com/svc/internal/pkg{i}\t{i}.0{i}s\n"
+        for i in range(base_ci.SIGNATURE_LINES)
+    )
+    return (
+        f"2026-11-06T11:25:42.0Z {failure}\n"
+        "2026-11-06T11:25:42.1Z FAIL\n"
+        "2026-11-06T11:25:42.2Z FAIL\texample.com/svc/cmd/svc\t55.946s\n"
+        + packages
+        + "2026-11-06T12:56:09.1Z FAIL\n"
+        "2026-11-06T12:56:09.3Z make[1]: *** [Makefile:202: test-race] Error 1\n"
+        "2026-11-06T12:56:09.3Z ##[error]Process completed with exit code 2.\n"
+    )
+
+
+def test_go_units_failing_different_tests_share_nothing(_no_failures):
+    base_ci.record_gh_failure("03", "pr-6", "go-ci", _go_log("--- FAIL: TestOutputDeadlineReleased (0.30s)"))
+
+    assert base_ci.record_gh_failure(
+        "03", "pr-10", "go-ci", _go_log("--- FAIL: TestRunAPIDeliversAuditOutbox (10.15s)"),
+    ) == []
+
+
+def test_go_units_failing_the_same_test_share_it(_no_failures):
+    base_ci.record_gh_failure("03", "pr-6", "go-ci", _go_log("--- FAIL: TestOutputDeadlineReleased (0.30s)"))
+
+    assert base_ci.record_gh_failure(
+        "03", "pr-10", "go-ci", _go_log("--- FAIL: TestOutputDeadlineReleased (0.14s)"),
+    ) == ["pr-6"]
+
+
+def test_failures_told_apart_only_at_the_end_share_nothing(_no_failures):
+    """A linter prints no failure word of its own: what it found is at the
+    end of the log, beside the `make`/runner lines every failure ends on."""
+    def lint(finding):
+        return (
+            f"2026-11-06T11:25:42.0Z internal/api/server.go:12:2: {finding}\n"
+            "2026-11-06T11:25:42.3Z make: *** [Makefile:90: lint] Error 1\n"
+            "2026-11-06T11:25:42.3Z ##[error]Process completed with exit code 2.\n"
+        )
+
+    base_ci.record_gh_failure("03", "pr-6", "go-ci", lint("ineffectual assignment to err"))
+
+    assert base_ci.record_gh_failure("03", "pr-10", "go-ci", lint("unused parameter: ctx")) == []
+
+
+def test_what_units_compiled_is_not_compared(_no_failures):
     """Units differ in what they compiled and in what order. The test run
     that ends the log is the same."""
     def compiled(names):

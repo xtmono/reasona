@@ -16318,3 +16318,29 @@ already green and the branch lookup itself is the suspect, take that unchanged p
 
 Tests: `tests/test_merge_ci.py` (a cancel whose next run failed names that run's sha and url, the rendered line,
 a plain failure's line unchanged, a cancel with no later run keeps the cancelled run's url).
+
+## 3.360 A shared GitHub CI failure is matched on its failure lines, and its first unit stays unheld
+
+§3.313's signature read only the last 30 lines of the failed steps. `go test` prints the failing test far
+above that and ends with one summary line per package, the same in every unit once numbers are dropped. A Go
+plan (2026-11-06, `go-ci`) met it: one unit failed `TestRunAPIDeliversAuditOutbox`, another a different test
+and a 10-minute timeout, and all four kept logs had one signature. The first unit to fail then failed again
+and was held on the later unit's account, though that unit had been held on its own -- neither got a fix,
+twice, and their dependants were skipped.
+
+- `base_ci._signature()` compares the last `SIGNATURE_LINES` lines together with every line that says
+  something failed (`fail`, `failed`, `failure`, `error`, `panic`, `panicked`, as words). The tail stays: a
+  linter names no failure word of its own, and every failed job ends on the same `make` and runner `error`
+  lines, so those lines alone would match any two failures.
+- `base_ci.record_gh_failure()` keeps each key's units in the order they first recorded it, and the first
+  one shares with nobody. It gets its fix every time it fails, within its `ship_cycles` budget. Later units
+  are held as before.
+
+Altered behavior: §3.313 held the first unit too when its fix left the same failure. It is now fixed again,
+so a failure the base really carries costs that one unit its fix rounds before a human sees it. Two units
+that fail different tests under one tail are no longer held. Measured: the four logs of the Go plan now give
+four signatures, and the six of project-e plan 66-3 still give one.
+
+Tests: `tests/test_base_ci.py` (Go units failing different tests share nothing, the same test shares; two
+lint findings told apart only at the end share nothing; the first unit failing again is not held by a later
+one, which still is; what units compiled is not compared).

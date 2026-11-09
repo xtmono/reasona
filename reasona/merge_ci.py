@@ -67,6 +67,11 @@ UNKNOWN = "unknown"
 _GH_TIMEOUT = 60
 _POLL_SECONDS = 15
 
+#: The event of a run GitHub starts on its own -- Dependabot updates, CodeQL
+#: default setup -- and attaches to the base branch's newest commit, whatever
+#: that commit merged. It grades no unit's code.
+_DYNAMIC_EVENT = "dynamic"
+
 
 @dataclass(frozen=True)
 class MergeCiVerdict:
@@ -111,11 +116,13 @@ def _rows(workdir: Path, sha: str, *, run_fn, timeout: int) -> tuple[list[dict] 
     are none" -- but both render as `UNKNOWN`, so the distinction only
     matters to the wait loop, which keeps polling through either UNLESS
     `gh` is missing outright.
+
+    A `_DYNAMIC_EVENT` run is left out: it is not the commit's CI.
     """
     code, out, err = run_fn(
         [
             "gh", "run", "list", "--commit", sha, "--limit", "20",
-            "--json", "name,status,conclusion,url,workflowName,createdAt,headBranch",
+            "--json", "name,status,conclusion,url,workflowName,createdAt,headBranch,event",
         ],
         workdir,
         timeout=timeout,
@@ -128,7 +135,9 @@ def _rows(workdir: Path, sha: str, *, run_fn, timeout: int) -> tuple[list[dict] 
         parsed = json.loads(out)
     except json.JSONDecodeError:
         return None, False
-    return (parsed if isinstance(parsed, list) else None), False
+    if not isinstance(parsed, list):
+        return None, False
+    return [row for row in parsed if row.get("event") != _DYNAMIC_EVENT], False
 
 
 def _state(rows: list[dict] | None) -> tuple[str, tuple[str, ...], str | None]:

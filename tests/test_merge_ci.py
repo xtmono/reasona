@@ -61,6 +61,41 @@ def test_a_failing_run_on_the_merge_commit_is_reported_as_failed():
     assert not got.green
 
 
+def _dependabot(conclusion):
+    """A Dependabot update job: GitHub attaches it to the base branch's
+    newest commit with event `dynamic`, whatever that commit merged."""
+    return {**_row("go_modules in /. - Update #1684437991", conclusion, url="https://run/dependabot"),
+            "event": "dynamic"}
+
+
+def test_a_dependabot_run_on_the_merge_commit_is_not_its_ci():
+    got = merge_ci.verdict(
+        Path("."), "pr-1", "8c5c921b",
+        run_fn=_gh({"8c5c921b": [_dependabot("failure"), {**_row("ci", "success"), "event": "push"}]}),
+    )
+
+    assert got.green
+    assert got.failed == ()
+
+
+def test_a_red_push_run_beside_a_dependabot_run_is_still_reported():
+    got = merge_ci.verdict(
+        Path("."), "pr-1", "8c5c921b",
+        run_fn=_gh({"8c5c921b": [_dependabot("success"),
+                                 {**_row("ci", "failure", url="https://run/ci"), "event": "push"}]}),
+    )
+
+    assert got.state == merge_ci.FAILURE
+    assert got.failed == ("ci",)
+    assert got.url == "https://run/ci"
+
+
+def test_a_commit_with_only_a_dependabot_run_has_no_verdict_yet():
+    got = merge_ci.verdict(Path("."), "pr-1", "8c5c921b", run_fn=_gh({"8c5c921b": [_dependabot("failure")]}))
+
+    assert got.state == merge_ci.UNKNOWN
+
+
 def test_an_all_green_merge_commit_is_reported_green():
     """음성 -- a clean base branch must not be dressed up as a finding."""
     got = merge_ci.verdict(

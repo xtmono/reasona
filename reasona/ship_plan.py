@@ -916,15 +916,13 @@ def _push_branch(workdir: Path, branch: str) -> tuple[bool, str]:
     """Push `HEAD` to `branch` on origin, explicitly -- never left for
     `final_phase.create_pr()` to do on this driver's behalf.
 
-    `create_pr()` only pushes on its own "no existing PR, no known ledger
-    URL" path -- it returns straight from `existing_pr_url()`/`known_pr_url`
-    without pushing anything whenever either is truthy. That is exactly the
-    taken-over-branch path (an existing PR found via `find_duplicate_pr()`
-    or the ledger): the commit `_stage_and_commit()` just made on top of
-    that branch would otherwise never reach the remote at all, leaving the
-    PR's actual head stale while this driver believes it shipped. Pushing
-    here, right after the commit and before `create_pr()` is ever called,
-    closes that gap regardless of which path `create_pr()` takes.
+    The taken-over-branch path (an existing PR found via
+    `find_duplicate_pr()` or the ledger) is where it matters: the commit
+    `_stage_and_commit()` just made on top of that branch has to reach it.
+    `create_pr()` pushes a reused PR's missing commits too, but a refused
+    push here is read by `_orphaned_push_reason()`, which tells a real
+    non-fast-forward apart -- so this driver pushes first, and
+    `create_pr()` then finds the branch already at HEAD.
     """
     code, out, err = _shell.run(["git", "push", "-u", "origin", f"HEAD:{branch}"], workdir, timeout=180, retries=2)
     if code != 0:

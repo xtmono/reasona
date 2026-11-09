@@ -780,11 +780,10 @@ def test_takeover_from_duplicate_pr_uses_no_second_branch(repo, monkeypatch):
 
 
 def test_takeover_commit_reaches_the_prs_remote_head(repo, monkeypatch):
-    """`final_phase.create_pr()` short-circuits to `known_pr_url`/`existing`
-    without ever pushing once either is truthy -- exactly the takeover path
-    below. The commit `_stage_and_commit()` makes on top of the taken-over
-    branch must still reach origin on its own, or the PR's real remote head
-    stays on whatever it was before this run."""
+    """The takeover path below reuses an existing PR. The commit
+    `_stage_and_commit()` makes on top of the taken-over branch must reach
+    origin, or the PR's real remote head stays on whatever it was before
+    this run."""
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
 

@@ -1633,6 +1633,30 @@ def merge_commit_sha(workdir: Path, pr_num: int | str) -> str | None:
     return sha if code == 0 and sha else None
 
 
+def _push_reused(workdir: Path, head: str | None) -> tuple[bool, str]:
+    """Push local HEAD to a reused PR's branch when `origin` lacks it.
+
+    `(True, "")` when the branch already holds HEAD, `(True, "pushed local
+    commits")` after a push, `(False, why)` when the push is refused. Never
+    forced: a branch that moved off local HEAD's line (a `--restart` re-cut,
+    another checkout's push) is a person's to reconcile, the same standing
+    the pre-merge push gate takes."""
+    local = _head_sha(workdir)
+    if head:
+        code, out, _ = _run(["git", "ls-remote", "origin", head], workdir, timeout=60, retries=2)
+        remote = out.split()[0] if code == 0 and out.strip() else None
+        target = f"HEAD:{head}"
+    else:
+        remote, target = remote_head(workdir)[0], "HEAD"
+    if local is not None and local == remote:
+        return True, ""
+
+    code, _, err = _run(["git", "push", "origin", target], workdir, timeout=180, retries=2)
+    if code != 0:
+        return False, f"git push failed -- its CI would grade a head without the local commits: {_shell.brief(err, 200)}"
+    return True, "pushed local commits"
+
+
 def create_pr(
     workdir: Path, *, title: str, body: str, head: str | None = None,
     base: str | None = None, known_pr_url: str | None = None,
@@ -1658,12 +1682,23 @@ def create_pr(
     `gh` detecting the current branch from CWD", which breaks whenever the
     caller's working directory differs from the branch's own worktree,
     exactly the shape this project's per-unit worktrees have).
+
+    A reused PR is given local HEAD before it is returned: a re-run's sync
+    and fixes commit locally, and the gh-review that follows reads the CI of
+    whatever head the PR holds (`_push_reused()`).
     """
     existing = existing_pr_url(workdir)
     if existing:
-        return existing, "reused existing PR"
-    if known_pr_url:
-        return known_pr_url, "reused PR recorded in the ledger (gh pr view did not see it)"
+        url, reason = existing, "reused existing PR"
+    elif known_pr_url:
+        url, reason = known_pr_url, "reused PR recorded in the ledger (gh pr view did not see it)"
+    else:
+        url = None
+    if url:
+        pushed, detail = _push_reused(workdir, head)
+        if not pushed:
+            return None, f"{reason} {url}, but {detail}"
+        return url, f"{reason}, {detail}" if detail else reason
 
     code, _, err = _run(["git", "push", "-u", "origin", "HEAD"], workdir, timeout=180, retries=2)
     if code != 0:
@@ -4365,21 +4400,14 @@ def run_final_stage(
         stage_name=stage_name, plan_name=plan_name, declared_files=list(unit.files), live_manifest=live_manifest,
         # Seeded from what `origin` ACTUALLY holds, never from local HEAD --
         # `initial_head_sha`'s own contract is "the sha the caller knows it
-        # just pushed", and local HEAD is not that whenever `run_gh_pr()`
-        # above took its `reused existing PR` path: `create_pr()` returns
-        # before its `git push`, so a `sync` merge commit made earlier in
-        # this same phase is still local-only. Seeding the local sha there
-        # pins the settle window to a commit GitHub can never report on,
-        # `_awaiting_verdict_for_push()` answers True on every poll, and the
-        # watch spends its entire `max_wait_seconds` before blocking on a PR
-        # whose checks were green the whole time (target-repo
-        # `54-1-recovered-review-fixes-plan` pr-1/pr-2, 2026-09-07: four
-        # consecutive runs blocked this way; local HEAD `a414b9fc` vs the
-        # PR's own head `09fe83c2`). The pre-merge push gate below is what
-        # reconciles the two, and it runs AFTER this watch -- so this seed
-        # has to describe the remote as it stands now, not as that later
-        # push will leave it. `None` (ls-remote failed) restores the
-        # start-blind behavior rather than guessing.
+        # just pushed". `create_pr()` pushes local HEAD on its reuse path
+        # too, so the two agree after `run_gh_pr()`; a seed read from local
+        # HEAD where they did not would pin the settle window to a commit
+        # GitHub can never report on, and the watch would spend its whole
+        # `max_wait_seconds` before blocking on a PR whose checks were green
+        # (target-repo `54-1-recovered-review-fixes-plan` pr-1/pr-2,
+        # 2026-09-07). `None` (ls-remote failed) restores the start-blind
+        # behavior rather than guessing.
         initial_head_sha=remote_head(workdir)[0],
         )
     dispatches = dispatches + review_result.dispatches

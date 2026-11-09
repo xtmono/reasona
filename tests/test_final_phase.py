@@ -4109,18 +4109,15 @@ def test_gh_review_receives_the_units_pushed_head_sha(tmp_path, monkeypatch):
 
 
 def test_gh_review_is_seeded_from_origin_not_a_local_only_head(tmp_path, monkeypatch):
-    """The seed describes `origin`, never local HEAD -- because the two
-    genuinely differ whenever `run_gh_pr()` took its `reused existing PR`
-    path (`create_pr()` returns before its own `git push`) and this phase's
-    `sync` already committed a base merge locally.
-
-    Seeding local HEAD there pins `run_gh_review()`'s settle window to a
-    commit GitHub can never report on, so `_awaiting_verdict_for_push()`
-    answers True on every poll and the watch spends its whole
-    `max_wait_seconds` before blocking -- on a PR whose checks were green
-    throughout (target-repo `54-1-recovered-review-fixes-plan`
-    pr-1/pr-2, 2026-09-07, four consecutive runs). The pre-merge push that
-    reconciles the two runs AFTER this watch, so it cannot rescue it."""
+    """The seed describes `origin`, never local HEAD -- the sha the caller
+    knows it pushed. `create_pr()` pushes a reused PR to local HEAD, so the
+    two normally agree. Where they do not, seeding local HEAD pins
+    `run_gh_review()`'s settle window to a commit GitHub can never report
+    on, so `_awaiting_verdict_for_push()` answers True on every poll and the
+    watch spends its whole `max_wait_seconds` before blocking -- on a PR
+    whose checks were green throughout (target-repo
+    `54-1-recovered-review-fixes-plan` pr-1/pr-2, 2026-09-07, four
+    consecutive runs)."""
     _stub(monkeypatch)
     monkeypatch.setattr(final_phase, "remote_head", lambda w: ("0ffbeef0" * 5, "issue/1-x"))
     captured = {}
@@ -6028,6 +6025,91 @@ def test_a_pr_create_that_keeps_failing_still_fails(tmp_path, monkeypatch):
     assert url is None
     assert "gh pr create failed" in reason and "502" in reason
     assert gh.tried() == final_phase._PR_CREATE_ATTEMPTS
+
+
+# --- create_pr: a reused PR carries local HEAD -------------------------------
+
+def _pr_branch(tmp_path, *, ahead: int):
+    """A unit worktree on `issue/1-x`, pushed to a bare `origin`, then
+    `ahead` commits further locally -- a re-run whose sync and fixes made
+    commits the PR has not seen."""
+    origin = tmp_path / "origin.git"
+    _git(["init", "-q", "--bare", str(origin)], tmp_path)
+    work = tmp_path / "work"
+    _git(["init", "-q", "-b", "issue/1-x", str(work)], tmp_path)
+    _git(["remote", "add", "origin", str(origin)], work)
+    for i in range(ahead + 1):
+        (work / "a.txt").write_text(f"v{i}\n")
+        _git(["add", "-A"], work)
+        _git(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", f"c{i}"], work)
+        if i == 0:
+            _git(["push", "-q", "origin", "HEAD"], work)
+    return work, origin
+
+
+def _gh_finds_pr(monkeypatch, *, open_pr: bool):
+    """`gh pr view` answers from a fake; every git call runs for real."""
+    calls = []
+    real_run = final_phase._run
+
+    def _run(cmd, workdir, **kw):
+        calls.append(cmd)
+        if cmd[0] == "gh":
+            return (0, "https://gh/pr/9\n", "") if open_pr else (1, "", "no pull requests found")
+        return real_run(cmd, workdir, **kw)
+
+    monkeypatch.setattr(final_phase, "_run", _run)
+    return calls
+
+
+def _origin_head(origin) -> str:
+    return _rev_parse(origin, "refs/heads/issue/1-x")
+
+
+@pytest.mark.parametrize("open_pr, known", [(True, None), (False, "https://gh/pr/9")])
+def test_a_reused_pr_is_given_the_local_commits_it_lacks(tmp_path, monkeypatch, open_pr, known):
+    """A re-run's gh-review read CI two days old: the reused PR's head never
+    got the five commits the run's sync, review and scan had made."""
+    work, origin = _pr_branch(tmp_path, ahead=2)
+    _gh_finds_pr(monkeypatch, open_pr=open_pr)
+
+    url, reason = final_phase.create_pr(work, title="t", body="b", head="issue/1-x", base="main", known_pr_url=known)
+
+    assert url == "https://gh/pr/9"
+    assert _origin_head(origin) == _rev_parse_head(work)
+    assert "pushed" in reason
+
+
+def test_a_reused_pr_already_at_local_head_is_not_pushed(tmp_path, monkeypatch):
+    work, origin = _pr_branch(tmp_path, ahead=0)
+    calls = _gh_finds_pr(monkeypatch, open_pr=True)
+
+    url, reason = final_phase.create_pr(work, title="t", body="b", head="issue/1-x", base="main")
+
+    assert url == "https://gh/pr/9"
+    assert reason == "reused existing PR"
+    assert not [c for c in calls if c[:2] == ["git", "push"]]
+
+
+def test_a_reused_pr_whose_branch_moved_elsewhere_is_not_forced(tmp_path, monkeypatch):
+    """A `--restart` re-cut leaves local HEAD off origin's line: the push is
+    refused, and nothing is forced over what the PR holds."""
+    work, origin = _pr_branch(tmp_path, ahead=1)
+    # origin: c0 -> remote (another checkout); local: c0 -> c1.
+    side = tmp_path / "side"
+    subprocess.run(["git", "clone", "-q", "-b", "issue/1-x", str(origin), str(side)], check=True)
+    (side / "a.txt").write_text("remote\n")
+    _git(["add", "-A"], side)
+    _git(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "remote"], side)
+    _git(["push", "-q", "origin", "HEAD"], side)
+    before = _origin_head(origin)
+    _gh_finds_pr(monkeypatch, open_pr=True)
+
+    url, reason = final_phase.create_pr(work, title="t", body="b", head="issue/1-x", base="main")
+
+    assert url is None
+    assert "git push failed" in reason and "https://gh/pr/9" in reason
+    assert _origin_head(origin) == before
 
 
 # --- fast_forward_base: the operator's own checkout ------------------------

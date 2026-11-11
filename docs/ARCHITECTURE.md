@@ -16401,3 +16401,26 @@ tests. Only the providers that run under a PTY (agy, cursor) are exposed.
 Tests: `tests/agent/test_runner.py` (a child that exits before the runner would close the slave keeps its
 output; a grandchild that keeps the terminal open does not hold the dispatch; the existing PTY tests for ANSI
 stripping, window size, Korean text and timeout still pass).
+
+## 3.364 A shipped unit's worktree gets ten minutes to go, and a removal that fails is reported
+
+`worktree._remove_worktree()` gave `git worktree remove --force` 60 seconds and dropped its exit code and the
+branch deletion's. project-a plan 081 pr-3 (2026-11-10) shipped with a 28G Rust build tree in its worktree.
+The removal was cut off part way: 609 tracked files were gone, `target/` and other directories stayed, the
+worktree stayed registered, and its branch stayed checked out there. No log line recorded it, and no later
+step removes a shipped unit's worktree again.
+
+- The removal gets `_REMOVE_TIMEOUT` (600 seconds). Both `remove_unit_worktree()` and
+  `remove_run_worktree()` use it.
+- `remove_unit_worktree()` returns `""`, or why the worktree or its branch stayed: the removal's or the
+  branch deletion's error, or the timeout. It still never raises.
+- After a merge, a reason is written to the console as `worktree cleanup failed -- <reason>`. The unit's
+  outcome stays `shipped`, and its reason in the closing summary gains the same text. `--restart`'s reset
+  writes `restart: worktree cleanup failed -- <reason>`.
+- Altered behavior: a removal that takes long now holds that unit's job slot and delays its base sync until
+  it ends, up to ten minutes, where it used to give up after one. A worktree left after a failure is still
+  not removed by a later run; the operator removes it.
+
+Tests: `tests/test_worktree.py` (a removal cut off is reported with its reason and is given at least 600
+seconds; a full removal returns no reason), `tests/test_orchestrate.py` (a shipped unit whose worktree stays
+names it in its outcome and the summary; units removed cleanly do not).

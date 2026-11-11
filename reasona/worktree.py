@@ -140,12 +140,27 @@ def _cleanup_empty_ancestors(start: Path, stop: Path) -> None:
         current = current.parent
 
 
-def _remove_worktree(workdir: Path, path: Path, branch: str) -> None:
+#: How long `git worktree remove` may take. A Rust unit's build tree reached
+#: 28G (project-a plan 081 pr-3), and 60s removed only part of it: the
+#: worktree stayed registered, half its files gone, and its branch stayed
+#: checked out there.
+_REMOVE_TIMEOUT = 600
+
+
+def _remove_worktree(workdir: Path, path: Path, branch: str) -> str:
     """Shared teardown used by both `remove_unit_worktree()` and
-    `remove_run_worktree()`."""
+    `remove_run_worktree()`. `""`, or why the worktree or its branch stayed."""
     _reap_worktree_processes(path)
-    _shell.run(["git", "worktree", "remove", "--force", str(path)], workdir, timeout=60)
-    _shell.run(["git", "branch", "-D", branch], workdir, timeout=30)
+    code, out, err = _shell.run(
+        ["git", "worktree", "remove", "--force", str(path)], workdir, timeout=_REMOVE_TIMEOUT,
+    )
+    if code != 0:
+        return (err or out).strip()[:300]
+
+    code, out, err = _shell.run(["git", "branch", "-D", branch], workdir, timeout=30)
+    if code != 0:
+        return (err or out).strip()[:300]
+    return ""
 
 
 def ensure_unit_worktree(
@@ -169,27 +184,27 @@ def ensure_unit_worktree(
     return path, branch
 
 
-def remove_unit_worktree(workdir: str | Path, plan_name: str, stage_name: str) -> None:
+def remove_unit_worktree(workdir: str | Path, plan_name: str, stage_name: str) -> str:
     """Best-effort cleanup after a unit has actually shipped (squash-merged).
 
     Never called for a failed/blocked unit -- that worktree is left in
     place as the evidence of what happened, for the operator to inspect.
-    Failure here is logged by the caller if it wants to, not raised: a
+    Returns `""`, or why the worktree or its branch stayed. Never raises: a
     leftover worktree after a successful ship is a cleanup nit, not a
     correctness problem, and must never turn a real success into a
-    reported failure.
+    reported failure. The caller reports the reason.
     """
     workdir = Path(workdir)
     path = unit_worktree_path(workdir, plan_name, stage_name)
     if not path.is_dir():
-        return
+        return ""
     # The branch may have been renamed since creation (`gh_pr.py` renames it
     # to `issue/<N>-<slug>` once the issue exists) -- read whatever it is
     # NOW from the worktree itself rather than assuming `unit_branch_name()`
     # still applies.
     _, branch_out, _ = _shell.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], path, timeout=30)
     branch = branch_out.strip() or unit_branch_name(plan_name, stage_name)
-    _remove_worktree(workdir, path, branch)
+    return _remove_worktree(workdir, path, branch)
 
 
 class RunSegment(enum.Enum):

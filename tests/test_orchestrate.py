@@ -292,7 +292,7 @@ def _fake_ensure_worktree(workdir, plan_name, stage_name, *, base):
 
 
 def _fake_remove_worktree(workdir, plan_name, stage_name):
-    pass
+    return ""
 
 
 def _fake_dispatch_cycle0(**kw):
@@ -2240,6 +2240,7 @@ def test_a_shipped_units_worktree_is_removed(tmp_path):
 
     def _remove(workdir, plan_name, stage_name):
         removed.append(stage_name)
+        return ""
 
     def tail_fn(**kw):
         return _tail_ok(kw["stage_name"])
@@ -2248,6 +2249,27 @@ def test_a_shipped_units_worktree_is_removed(tmp_path):
     result = _run(tmp_path, cycle_fn, ship_fn, ship=True, final_stage_fn=tail_fn, remove_worktree_fn=_remove)
     assert result.passed
     assert removed == ["pr-1", "pr-2", "pr-3"]
+    assert not any("worktree cleanup failed" in o.reason for o in result.outcomes)
+
+
+def test_a_shipped_unit_whose_worktree_stays_says_so_in_the_summary(tmp_path):
+    """project-a plan 081 pr-3: removing a 28G build tree outran the
+    removal timeout, and the half-deleted worktree was left with no line in
+    any log. The unit still shipped; the summary names what stayed."""
+    def _remove(workdir, plan_name, stage_name):
+        return "git worktree remove --force: timed out after 600s" if stage_name == "pr-2" else ""
+
+    def tail_fn(**kw):
+        return _tail_ok(kw["stage_name"])
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, ship=True, final_stage_fn=tail_fn, remove_worktree_fn=_remove)
+
+    assert result.passed
+    reasons = {o.stage_name: o.reason for o in result.outcomes}
+    assert "worktree cleanup failed -- git worktree remove --force: timed out after 600s" in reasons["pr-2"]
+    assert "worktree cleanup failed" not in reasons["pr-1"]
+    assert "worktree cleanup failed" in result.render()
 
 
 def test_a_pr_open_units_worktree_is_not_removed(tmp_path):
@@ -2259,6 +2281,7 @@ def test_a_pr_open_units_worktree_is_not_removed(tmp_path):
 
     def _remove(workdir, plan_name, stage_name):
         removed.append(stage_name)
+        return ""
 
     def tail_fn(**kw):
         return TailResult(

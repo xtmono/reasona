@@ -697,7 +697,9 @@ def restart_units(
                     "back to. Close or merge the PR by hand, then re-run.",
                 )
                 continue
-        remove_worktree_fn(workdir, plan_name, up.stage_name)
+        cleanup_failure = remove_worktree_fn(workdir, plan_name, up.stage_name)
+        if cleanup_failure:
+            console.report(up.stage_name, f"restart: worktree cleanup failed -- {cleanup_failure}")
         reset.append(up.stage_name)
 
     ledger.clear(workdir, plan_name, reset)
@@ -1765,6 +1767,7 @@ def _process_unit(
             break
 
         tail: TailResult | None = None
+        cleanup_failure = ""
         if ship:
             # The boundary between "this unit's code is done and clean" and
             # "this unit starts creating things on GitHub". `run_pr_cycle()`
@@ -1879,7 +1882,9 @@ def _process_unit(
                 # Shipped -- the worktree has done its job. A
                 # failed/blocked unit's worktree is left in place
                 # deliberately (module docstring on why).
-                remove_worktree_fn(workdir, plan_name, up.stage_name)
+                cleanup_failure = remove_worktree_fn(workdir, plan_name, up.stage_name)
+                if cleanup_failure:
+                    console.report(up.stage_name, f"worktree cleanup failed -- {cleanup_failure}")
                 # `origin/<base>` just moved. Bring the operator's own
                 # checkout with it, under a lock because `job>1` can land
                 # two units at once and both would reach for the same
@@ -1921,6 +1926,10 @@ def _process_unit(
             status, reason = "blocked", tail.reason
         elif tail is not None:
             status, reason = "shipped", tail.reason
+            # The unit shipped all the same; the summary names what stayed
+            # on disk for the operator to remove.
+            if cleanup_failure:
+                reason = f"{reason}; worktree cleanup failed -- {cleanup_failure}"
         else:
             status = "shipped" if decision.passed else "failed"
             reason = decision.reason

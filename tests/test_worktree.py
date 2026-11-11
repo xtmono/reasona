@@ -91,7 +91,7 @@ def test_remove_unit_worktree_deletes_the_checkout_and_its_current_branch(tmp_pa
     path, branch = worktree.ensure_unit_worktree(repo, "plan", "pr-1", base="main")
     assert path.is_dir()
 
-    worktree.remove_unit_worktree(repo, "plan", "pr-1")
+    assert worktree.remove_unit_worktree(repo, "plan", "pr-1") == ""
 
     assert not path.is_dir()
     branches = subprocess.run(
@@ -120,6 +120,28 @@ def test_remove_unit_worktree_follows_a_rename_before_deleting(tmp_path):
             ["git", "branch", "--list", name], cwd=repo, capture_output=True, text=True, check=True,
         ).stdout
         assert branches.strip() == "", f"{name} should have been deleted"
+
+
+def test_a_removal_that_does_not_finish_is_reported(tmp_path, monkeypatch):
+    """project-a plan 081 pr-3: `git worktree remove` on a 28G build tree
+    was cut off at 60s. Half the files were gone, the worktree stayed
+    registered, and the removal's exit code was dropped."""
+    repo = _repo(tmp_path)
+    worktree.ensure_unit_worktree(repo, "plan", "pr-1", base="main")
+    real_run = worktree._shell.run
+    timeouts = []
+
+    def cut_off(cmd, workdir, *, timeout=300, retries=0):
+        if cmd[:3] == ["git", "worktree", "remove"]:
+            timeouts.append(timeout)
+            return 124, "", f"{' '.join(cmd)}: timed out after {timeout}s"
+        return real_run(cmd, workdir, timeout=timeout, retries=retries)
+
+    monkeypatch.setattr(worktree._shell, "run", cut_off)
+    reason = worktree.remove_unit_worktree(repo, "plan", "pr-1")
+
+    assert "timed out" in reason
+    assert timeouts and timeouts[0] >= 600, "a large build tree needs minutes, not 60s"
 
 
 def test_remove_unit_worktree_on_a_never_created_worktree_does_not_raise(tmp_path):

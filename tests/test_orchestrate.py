@@ -2272,6 +2272,39 @@ def test_a_shipped_unit_whose_worktree_stays_says_so_in_the_summary(tmp_path):
     assert "worktree cleanup failed" in result.render()
 
 
+def test_a_refused_base_sync_is_named_once_in_the_summary(tmp_path, monkeypatch):
+    """After each merge the run fast-forwards the operator's checkout. A
+    refusal leaves that checkout behind the base, and the closing report
+    reads it (`plan_report.stale_references()`), so the summary says so."""
+    def fast_forward(workdir, *, base):
+        return False, "git merge --ff-only refused: local changes"
+
+    monkeypatch.setattr(orchestrate.final_phase_mod, "fast_forward_base", fast_forward)
+    cycle_fn, ship_fn = _recorder()
+    result = _run(
+        tmp_path, cycle_fn, ship_fn, ship=True, final_stage_fn=lambda **kw: _tail_ok(kw["stage_name"]),
+    )
+
+    assert result.passed
+    text = result.render()
+    assert text.count("base sync refused") == 1
+    for stage in ("pr-1", "pr-2", "pr-3"):
+        assert f"{stage}: git merge --ff-only refused: local changes" in text
+
+
+def test_a_base_sync_that_went_through_adds_no_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        orchestrate.final_phase_mod, "fast_forward_base", lambda workdir, *, base: (True, "fast-forwarded"),
+    )
+    cycle_fn, ship_fn = _recorder()
+    result = _run(
+        tmp_path, cycle_fn, ship_fn, ship=True, final_stage_fn=lambda **kw: _tail_ok(kw["stage_name"]),
+    )
+
+    assert result.passed
+    assert "base sync refused" not in result.render()
+
+
 def test_a_pr_open_units_worktree_is_not_removed(tmp_path):
     """Only an actual MERGED outcome earns cleanup -- PR_OPEN still has an
     open PR pointing at that branch."""

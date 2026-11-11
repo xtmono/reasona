@@ -123,6 +123,9 @@ class UnitOutcome:
     # actually touched. Optional so a hand-built outcome in a test need not
     # supply one.
     unit: PRUnit | None = None
+    # Why the fast-forward of the operator's checkout after this unit's
+    # merge was refused; `""` when it went through or never ran.
+    base_sync_refusal: str = ""
 
 
 @dataclass
@@ -167,6 +170,15 @@ class PlanRunResult:
         ]
         for o in self.outcomes:
             lines.append(f"  [{o.status:>7}] {o.stage_name} ({o.profile}): {plan_contract.plain_text(o.reason)}")
+
+        # Said once: every later refusal leaves the same checkout behind,
+        # and the closing report reads that checkout.
+        refusals = [f"{o.stage_name}: {o.base_sync_refusal}" for o in self.outcomes if o.base_sync_refusal]
+        if refusals:
+            lines.append(
+                "  base sync refused -- the operator's checkout is behind the base; "
+                "fast-forward it by hand: " + "; ".join(refusals)
+            )
         return "\n".join(lines)
 
 
@@ -1768,6 +1780,7 @@ def _process_unit(
 
         tail: TailResult | None = None
         cleanup_failure = ""
+        sync_refusal = ""
         if ship:
             # The boundary between "this unit's code is done and clean" and
             # "this unit starts creating things on GitHub". `run_pr_cycle()`
@@ -1896,7 +1909,7 @@ def _process_unit(
                     synced, sync_detail = final_phase_mod.fast_forward_base(workdir, base=base)
                 console.report(up.stage_name, f"base sync: {sync_detail}")
                 if not synced:
-                    base_sync_warnings.append(f"{up.stage_name}: {sync_detail}")
+                    sync_refusal = sync_detail
         else:
             # `--no-ship`: no sync, no final_audit, no PR, no merge --
             # just the review/scan verdict's own preview of whether
@@ -1936,7 +1949,7 @@ def _process_unit(
         outcome = UnitOutcome(
             unit=up.unit, stage_name=up.stage_name, profile=up.profile,
             status=status, reason=reason,
-            cycle_result=cycle, ship_decision=decision, tail=tail,
+            cycle_result=cycle, ship_decision=decision, tail=tail, base_sync_refusal=sync_refusal,
         )
     ledger.mark_unit_terminal(
         workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
@@ -1948,11 +1961,6 @@ def _process_unit(
 #: units concurrently and every one of them reaches for the SAME repo-root
 #: index; two `git merge --ff-only` runs there race on `index.lock`.
 _BASE_SYNC_LOCK = threading.Lock()
-
-#: Reasons `fast_forward_base()` refused, collected across a run so the
-#: teardown can say the operator's checkout is behind ONCE rather than
-#: leaving it to be noticed later.
-base_sync_warnings: list[str] = []
 
 
 #: What a cycle-0 CI-fix dispatch is told it is looking at.

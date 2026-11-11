@@ -16424,3 +16424,20 @@ step removes a shipped unit's worktree again.
 Tests: `tests/test_worktree.py` (a removal cut off is reported with its reason and is given at least 600
 seconds; a full removal returns no reason), `tests/test_orchestrate.py` (a shipped unit whose worktree stays
 names it in its outcome and the summary; units removed cleanly do not).
+
+## 3.365 The closing summary names a refused base sync once
+
+After each merge, the run fast-forwards the operator's checkout (`final_phase.fast_forward_base()`). A refusal
+was written to the console and appended to the module-level list `orchestrate.base_sync_warnings`, which was
+meant to let the run's end say once that the checkout is behind. Nothing ever read the list. The closing
+report reads that checkout (§3.319), so a refusal could leave it listing references fixed after the
+refusal, with no sign in the summary of why. Being module-level, the list also carried values from one run
+into the next in the same process.
+
+- The refusal is kept on the unit's outcome (`UnitOutcome.base_sync_refusal`), and the list is deleted.
+- `PlanRunResult.render()` ends with one line when any unit's sync was refused: `base sync refused -- the
+  operator's checkout is behind the base; fast-forward it by hand: <stage>: <reason>; ...`.
+- The per-unit console line `base sync: <detail>` is unchanged. A unit's status does not change.
+
+Tests: `tests/test_orchestrate.py` (refusals after three merges give one line naming each unit; a sync that
+went through adds none).

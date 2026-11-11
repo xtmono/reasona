@@ -98,23 +98,6 @@ def test_dev_prompt_addendum_appends_when_given_and_is_absent_otherwise():
     assert with_addendum.startswith(without[:50])
 
 
-# ---- load_addendum ----------------------------------------------------------
-
-
-def test_load_addendum_returns_empty_string_when_path_is_none():
-    assert role_prompt.load_addendum(None) == ""
-
-
-def test_load_addendum_returns_empty_string_when_file_is_missing(tmp_path):
-    assert role_prompt.load_addendum(tmp_path / "nope.md") == ""
-
-
-def test_load_addendum_returns_file_contents_when_present(tmp_path):
-    p = tmp_path / "addendum.md"
-    p.write_text("Use 4-space indentation.\n")
-    assert role_prompt.load_addendum(p) == "Use 4-space indentation."
-
-
 # ---- fix-cycle prompt --------------------------------------------------------
 
 

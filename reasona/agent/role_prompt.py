@@ -23,7 +23,6 @@ COMMIT SHAPE keeps that summary accurate.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from pathlib import Path
 
 from reasona import role_preamble
 from reasona.finding_adapter import DispositionBasis
@@ -69,21 +68,6 @@ def _ci_line(ci_command: str | None) -> str:
         f"[CI gate]: {name}. Do not run a project-wide build/test yourself "
         "before committing -- commit as soon as your edit is complete."
     )
-
-
-def load_addendum(path: Path | None) -> str:
-    """Read an optional profile-specific addendum file.
-
-    Returns `""` -- never appended, never an error -- when `path` is `None`
-    or does not exist, so a profile that has not written one gets a byte-for-
-    byte identical prompt to before this existed.
-    """
-    if path is None:
-        return ""
-    try:
-        return path.read_text().strip()
-    except FileNotFoundError:
-        return ""
 
 
 def _with_addendum(task: str, addendum: str) -> str:

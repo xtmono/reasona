@@ -128,6 +128,20 @@ def _isolated_provider_config_roots(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path_factory.mktemp("codex-config-root")))
 
 
+@pytest.fixture(autouse=True)
+def _no_developer_api_keys(monkeypatch):
+    """A `claude` dispatch runs on the API keys `ClaudeProvider.api_key_vars`
+    names when they are set, and a key the API refused stays out for the
+    rest of the process (`agent.api_keys`). The developer's shell may set
+    both: each test starts with no key and none refused, and sets its own."""
+    from reasona.agent import api_keys
+    from reasona.agent.providers.claude import ClaudeProvider
+
+    for var in (*ClaudeProvider.api_key_vars, ClaudeProvider.api_key_env):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(api_keys, "_refused", set())
+
+
 #: What `gh` does inside the suite: fail at once, the way the real binary
 #: fails in a tmp repository with no GitHub remote.
 _GH_STUB = """#!/bin/sh

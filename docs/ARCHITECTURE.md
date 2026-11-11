@@ -16441,3 +16441,35 @@ into the next in the same process.
 
 Tests: `tests/test_orchestrate.py` (refusals after three merges give one line naming each unit; a sync that
 went through adds none).
+
+## 3.366 A `claude` dispatch runs on the operator's API keys before the subscription login
+
+A Claude subscription comes with API credit that `claude -p` can use, and a dispatch on it does not draw on
+the subscription's usage limit. reasona ran every `claude` dispatch on the subscription login. Measured
+2026-11-11 (CLI 2.1.322): with `ANTHROPIC_API_KEY` set, `claude -p` runs on the key even in a profile that is
+also logged in; the `init` event reports `apiKeySource: ANTHROPIC_API_KEY`.
+
+- `ClaudeProvider.api_key_vars` names the operator's two shell variables, `ANTHROPIC_API_KEY1` and
+  `ANTHROPIC_API_KEY2`, in order. `dispatch.run_role()` passes the first one set and not refused to the
+  CLI as `ANTHROPIC_API_KEY` (`agent.api_keys`). With neither set, the environment is unchanged.
+- `ClaudeProvider.credit_marker()` reads a turn that ended on an assistant event typed `billing_error`
+  ("Credit balance is too low"). This shape is read from the CLI's source, not measured: no key without
+  credit was at hand.
+- A rejected key is `auth_marker()`'s `api_error_status=401`. Measured 2026-11-11: an invalid key ends the
+  turn on `authentication_failed` and a result carrying 401, "Invalid API key · Fix external API key".
+- When a dispatch on a key is refused either way, the key is left out, the console says
+  `<var>: out of credit (error=billing_error) -- running again on <next var>` or
+  `<var>: key rejected (api_error_status=401) -- running again on <next var>` (`without an API key` after
+  the last), and the dispatch runs again at once. A conversation the refused turn created is resumed, as
+  after an overload (§3.301).
+- A refused key stays out for the rest of the process. Credit added or a key fixed later is used only
+  after a restart. Each new process sends one dispatch to a refused key before moving on.
+- Unchanged: a rate limit or an overload on a key is waited out as before (§3.214, §3.301), on the same
+  key. With no key in use, a rejected login stays the hard blocker it was, and `billing_error` is not
+  acted on. A run started before the variables were set does not see them.
+
+Tests: `tests/agent/test_providers.py` (`credit_marker()` reads `billing_error` and nothing else),
+`tests/agent/test_dispatch.py` (first key used; out of credit or rejected moves to the next at once and
+later dispatches skip it; both refused runs on no key; the rerun resumes the conversation; no key set leaves
+the env as it was; the subscription out of credit is not rerun, rejected stays a hard blocker; an overload
+keeps the key; `codex` gets no key).

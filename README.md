@@ -262,6 +262,15 @@ role -- `reasona/model_config.py` for the `run-plan` half,
 namespaces on purpose, `REASONA_DEV_*` vs `REASONA_PLAN_*`, so the same-
 named `review` role on both halves never collides).
 
+### API keys for `claude`
+
+A `claude` dispatch runs on an API key when the shell that starts reasona sets one:
+`ANTHROPIC_API_KEY1` first, then `ANTHROPIC_API_KEY2`, then the subscription login. reasona passes the key
+to `claude -p` as `ANTHROPIC_API_KEY`. A key the API refuses -- out of credit, or rejected as invalid -- is
+skipped for the rest of the process, and the dispatch runs again at once on the next. The variables must
+reach a non-interactive shell (`~/.zshenv`, not `~/.zprofile`): a run started in a detached tmux session
+gets only that. See docs/ARCHITECTURE.md §3.366.
+
 ## CLI
 
 ```bash

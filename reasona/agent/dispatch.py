@@ -27,6 +27,7 @@ from functools import partial
 from pathlib import Path
 
 from reasona import console, role_preamble, session_store
+from reasona.agent import api_keys
 from reasona.agent import env as env_mod
 from reasona.agent import exhaustion
 from reasona.agent import warmup
@@ -442,6 +443,10 @@ class DispatchResult:
     started_at: float | None = None
     timed_out: bool = False
     classification: DispatchClassification | None = None
+    #: Why the API refused the API key this dispatch ran on: out of credit
+    #: (`Provider.credit_marker()`) or rejected (`Provider.auth_marker()`).
+    #: `None` when it did not, or no key was in use.
+    key_refusal: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -1000,21 +1005,38 @@ def run_role(
     instead of the bare `role`; see `classify_dispatch()`'s own docstring
     for why that distinction matters once a caller dispatches several
     differently-labeled roles under one `role` string.
+
+    A provider with API keys (`Provider.api_key_vars`) runs on the first one
+    set and not refused (`api_keys.pick()`). A key the API refuses -- out of
+    credit or rejected -- is dropped and the dispatch runs again at once on
+    the next, then on no key at all. Each move is reported. None of this
+    waits. With no key in use, a rejection stays the hard blocker it was.
     """
+    provider = registry.get(model.adapter)
     create = new_session
 
     def _once() -> tuple[DispatchResult, exhaustion.Outage | None]:
         nonlocal create
-        result = _run_role_once(
-            role=role, prompt=prompt, model=model, workdir=workdir, log_path=log_path,
-            prompt_path=prompt_path, timeout=timeout, limits=limits or {}, session_id=session_id,
-            new_session=create, run_process_fn=run_process_fn, tracker=tracker,
-            tracker_key=tracker_key,
-        )
-        # A turn that failed overloaded still created its conversation, and
-        # creating it again is refused: the re-run resumes it.
-        create = create and not conversation_started(log_path, session_id)
-        return result, _outage(result.classification, limits)
+        while True:
+            env = env_mod.filtered_env()
+            key = api_keys.pick(provider, env)
+            result = _run_role_once(
+                role=role, prompt=prompt, model=model, workdir=workdir, log_path=log_path,
+                prompt_path=prompt_path, timeout=timeout, limits=limits or {}, session_id=session_id,
+                new_session=create, run_process_fn=run_process_fn, tracker=tracker,
+                tracker_key=tracker_key, env=api_keys.env_for(provider, env, key),
+            )
+            # A turn that failed overloaded still created its conversation, and
+            # creating it again is refused: the re-run resumes it.
+            create = create and not conversation_started(log_path, session_id)
+            if key is None or result.key_refusal is None:
+                return result, _outage(result.classification, limits)
+
+            # Every pass drops one key, so the loop ends on the last.
+            api_keys.refuse(key)
+            following = api_keys.pick(provider, env)
+            where = f"on {following}" if following else "without an API key"
+            console.report(role, f"{key}: {result.key_refusal} -- running again {where}")
 
     return exhaustion.retry(_once, label=role, spec=_spec(model), wait_fn=wait_fn)
 
@@ -1066,6 +1088,7 @@ def _run_role_once(
     run_process_fn,
     tracker: DispatchTracker | None,
     tracker_key: str | None,
+    env: dict[str, str],
 ) -> DispatchResult:
     """One dispatch of `run_role()` -- see its docstring."""
     run = run_process_fn or run_process
@@ -1098,7 +1121,7 @@ def _run_role_once(
         outfile=str(log_path),
         mode=provider.exec_spec.mode,
         merge_logs=provider.exec_spec.merge_logs,
-        env=env_mod.filtered_env(),
+        env=env,
     )
     duration_seconds = time.monotonic() - dispatch_started_at
     # From the runner's own report, never from `rc == 124` alone: a child
@@ -1145,5 +1168,17 @@ def _run_role_once(
     return DispatchResult(
         returncode=result.rc, stderr_tail=tail, duration_seconds=duration_seconds,
         started_at=started_at, timed_out=result.timed_out,
-        classification=classification,
+        classification=classification, key_refusal=_key_refusal(provider, log_text),
     )
+
+
+def _key_refusal(provider: Provider, log_text: str) -> str | None:
+    """Why the API refused the dispatch's API key, or `None`."""
+    credit = provider.credit_marker(log_text)
+    if credit is not None:
+        return f"out of credit ({credit})"
+
+    rejected = provider.auth_marker(log_text)
+    if rejected is not None:
+        return f"key rejected ({rejected})"
+    return None

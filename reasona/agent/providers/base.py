@@ -199,6 +199,13 @@ class Provider:
     #: follow one gets neither -- its prompt goes in argv whole, and the
     #: driver reads its stdout instead.
     reads_paths: bool = True
+    #: Environment variables that may hold an API key for this tool, in the
+    #: order a dispatch tries them (`agent.api_keys`). Empty: the tool runs
+    #: on whatever login it has.
+    api_key_vars: tuple[str, ...] = ()
+    #: The variable the tool itself reads an API key from; the chosen key's
+    #: value is passed to it under this name.
+    api_key_env: str = ""
 
     def build_command(
         self,
@@ -324,6 +331,20 @@ class Provider:
 
         The default returns `None`: a provider with no such field is
         classified by the marker scan alone.
+
+        Must never raise on empty or malformed input, for the same reason
+        `extract_result` must not.
+        """
+        return None
+
+    def credit_marker(self, raw_output: str) -> str | None:
+        """Evidence that the API refused the dispatch's API key for want of
+        credit, read from a typed field of the CLI's own events, or `None`.
+
+        `dispatch.run_role()` acts on this, as on `auth_marker()`, only for a
+        dispatch that ran on one of `api_key_vars`: it moves to the next key
+        at once, since credit does not come back by waiting. The default
+        returns `None`.
 
         Must never raise on empty or malformed input, for the same reason
         `extract_result` must not.

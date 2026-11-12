@@ -118,6 +118,17 @@ env: {}
 #  UV_CACHE_DIR: /cache/uv
 #  ANTHROPIC_API_KEY: null
 
+# ---------------------------------------------------------------------------
+# Absolute paths every role may READ outside its worktree, never write --
+# e.g. a data store a Makefile target reads through an `env:` path variable.
+# Same commands as `env:`. This file's list replaces the global one; `[]`
+# turns it off. An entry that is, holds or lies under the main checkout is
+# an error (its symlink target too). run.log names the paths.
+# ---------------------------------------------------------------------------
+
+read_only_paths: []
+#  - /Volumes/store/data
+
 run_plan:                        # models: `dev-models:` above, all 7 roles
   # --- how many cycles each stage may spend ------------------------------
   review_cycles: 10              # dev <-> review rounds per unit

@@ -913,3 +913,97 @@ def test_resolve_env_keeps_a_value_as_written():
 def test_resolve_env_refuses_a_value_it_cannot_set(section):
     with pytest.raises(config_file.ConfigError, match="env"):
         config_file.resolve_env({"env": section}, {})
+
+
+# --- read_only_paths: -----------------------------------------------------------
+
+
+def test_read_only_paths_project_list_replaces_the_global_one(tmp_path):
+    workdir = tmp_path / "repo"
+    workdir.mkdir()
+    project_cfg = {"read_only_paths": ["/data/project"]}
+    global_cfg = {"read_only_paths": ["/data/global"]}
+
+    assert config_file.resolve_read_only_paths(project_cfg, global_cfg, workdir) == ("/data/project",)
+
+
+def test_read_only_paths_global_list_applies_when_the_project_has_none(tmp_path):
+    workdir = tmp_path / "repo"
+    workdir.mkdir()
+    resolved = config_file.resolve_read_only_paths({}, {"read_only_paths": ["/data/a", "/data/b"]}, workdir)
+
+    assert resolved == ("/data/a", "/data/b")
+
+
+def test_read_only_paths_empty_project_list_turns_the_global_one_off(tmp_path):
+    workdir = tmp_path / "repo"
+    workdir.mkdir()
+    resolved = config_file.resolve_read_only_paths({"read_only_paths": []}, {"read_only_paths": ["/data/a"]}, workdir)
+
+    assert resolved == ()
+
+
+def test_read_only_paths_is_empty_without_the_key(tmp_path):
+    assert config_file.resolve_read_only_paths({}, {}, tmp_path) == ()
+
+
+def test_read_only_paths_accepts_a_sibling_whose_name_starts_like_the_checkout(tmp_path):
+    """`/x/repo-data` begins with the text `/x/repo` but is not under it."""
+    workdir = tmp_path / "repo"
+    workdir.mkdir()
+    sibling = tmp_path / "repo-data"
+    sibling.mkdir()
+
+    assert config_file.resolve_read_only_paths({"read_only_paths": [str(sibling)]}, {}, workdir) == (str(sibling),)
+
+
+def test_read_only_paths_accepts_the_store_a_checkout_symlink_points_at(tmp_path):
+    """The checkout's `.data` links to the store: the store itself is outside."""
+    workdir = tmp_path / "repo"
+    workdir.mkdir()
+    store = tmp_path / "store" / "data"
+    store.mkdir(parents=True)
+    (workdir / ".data").symlink_to(store)
+
+    assert config_file.resolve_read_only_paths({"read_only_paths": [str(store)]}, {}, workdir) == (str(store),)
+
+
+@pytest.mark.parametrize("value", [
+    "/data/a",
+    [3],
+    [None],
+    ["data/relative"],
+    ["~/data"],
+])
+def test_read_only_paths_refuses_what_is_not_a_list_of_absolute_paths(tmp_path, value):
+    with pytest.raises(config_file.ConfigError, match="read_only_paths"):
+        config_file.resolve_read_only_paths({"read_only_paths": value}, {}, tmp_path)
+
+
+def _checkout_with_store(tmp_path):
+    workdir = tmp_path / "repo"
+    (workdir / "src").mkdir(parents=True)
+    store = tmp_path / "store"
+    store.mkdir()
+    (workdir / ".data").symlink_to(store)
+    (store / "into-checkout").symlink_to(workdir / "src")
+    return workdir
+
+
+@pytest.mark.parametrize("entry", [
+    lambda workdir: workdir,                                 # the checkout itself
+    lambda workdir: workdir / "src",                         # a path under it
+    lambda workdir: workdir.parent,                          # a path that holds it
+    lambda workdir: workdir / ".data",                       # under it as written; the link leads out
+    lambda workdir: workdir.parent / "store" / "into-checkout",  # outside as written; the link leads in
+], ids=["checkout", "under", "holds", "link-out", "link-in"])
+def test_read_only_paths_refuses_the_main_checkout(tmp_path, entry):
+    workdir = _checkout_with_store(tmp_path)
+
+    with pytest.raises(config_file.ConfigError, match="main checkout"):
+        config_file.resolve_read_only_paths({"read_only_paths": [str(entry(workdir))]}, {}, workdir)
+
+
+def test_read_only_paths_refusal_names_the_layer(tmp_path):
+    with pytest.raises(config_file.ConfigError, match="global reasona.yml"):
+        config_file.resolve_read_only_paths({}, {"read_only_paths": ["relative"]}, tmp_path)

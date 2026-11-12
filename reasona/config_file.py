@@ -401,6 +401,46 @@ def resolve_env(project_cfg: dict, global_cfg: dict) -> dict[str, str | None]:
     }
 
 
+def _overlaps(path: Path, checkout: Path) -> bool:
+    """Whether one of the two holds the other, or they are the same."""
+    return path == checkout or checkout in path.parents or path in checkout.parents
+
+
+def _read_only_section(cfg: dict, source: str, workdir: Path) -> tuple[str, ...]:
+    """`read_only_paths:` out of one layer, each entry checked."""
+    section = cfg["read_only_paths"]
+    if not isinstance(section, list):
+        raise ConfigError(f"{source}: read_only_paths must be a list of absolute paths")
+
+    # The checkout both as written and as resolved: either spelling of it
+    # reaches the same files.
+    checkouts = {Path(workdir).absolute(), Path(workdir).resolve()}
+    for entry in section:
+        if not isinstance(entry, str) or not Path(entry).is_absolute():
+            raise ConfigError(f"{source}: read_only_paths entry {entry!r} is not an absolute path")
+
+        # Written and resolved: `<checkout>/.data` may link outside, and an
+        # outside link may lead back in. Either one is the checkout's files.
+        spellings = {Path(entry), Path(entry).resolve()}
+        if any(_overlaps(p, c) for p in spellings for c in checkouts):
+            raise ConfigError(f"{source}: read_only_paths entry {entry} overlaps the main checkout {workdir}")
+    return tuple(section)
+
+
+def resolve_read_only_paths(project_cfg: dict, global_cfg: dict, workdir: Path) -> tuple[str, ...]:
+    """The paths outside its worktree every role may read, never write.
+    The project list replaces the global one; an empty one turns it off.
+
+        read_only_paths: [/Volumes/store/data]
+
+    The main checkout stays off limits: an entry that is it, holds it or
+    lies under it is an error."""
+    for cfg, source in ((project_cfg, "project .reasona/reasona.yml"), (global_cfg, "global reasona.yml")):
+        if "read_only_paths" in cfg:
+            return _read_only_section(cfg, source, workdir)
+    return ()
+
+
 # --- caps and timeouts, per command -------------------------------------------
 #
 # Every stage cap, convergence window, retry ceiling and timeout the three

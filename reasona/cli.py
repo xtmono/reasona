@@ -594,7 +594,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     rundir = Path(opts["rundir"]).resolve() if opts["rundir"] else None
     log_base = rundir or ledger.run_dir(workdir, plan_name)
     console.set_log_file(log_base / console.RUN_LOG)
-    _report_env(args)
+    _report_applied(args)
     try:
         _maybe_start_dashboard(args, workdir, plan_name, plan_text, mode="run-plan", host=opts["dashboard_host"], port=opts["dashboard_port"])
 
@@ -906,7 +906,7 @@ def _cmd_refine_plan(args: argparse.Namespace) -> int:
     try:
         with run_lock.acquire(workdir, plan_path.stem, "refine-plan"):
             console.set_log_file(plan_orchestrate.paths_for(plan_path, workdir).rundir / console.RUN_LOG)
-            _report_env(args)
+            _report_applied(args)
             if plan_path.is_file():
                 # A missing plan_file is a graceful ABORT inside
                 # `plan_orchestrate.run()` itself (`plan_path_check.
@@ -978,7 +978,7 @@ def _cmd_ship_plan(args: argparse.Namespace) -> int:
             # In ship-plan's own stage directory, beside its ledger, so a
             # run-plan of the same plan never writes the same `run.log`.
             console.set_log_file(ledger.unit_dir(workdir, plan_name, ship_plan.STAGE_NAME) / console.RUN_LOG)
-            _report_env(args)
+            _report_applied(args)
             result = ship_plan.run_ship_plan(
                 plan_file=plan_file, workdir=workdir, base=opts["base"],
                 merge=not opts["no_merge"], gh_review_max_wait_seconds=args.gh_review_max_wait,
@@ -1417,12 +1417,31 @@ def _apply_env(args: argparse.Namespace) -> str:
     return f"env: {'; '.join(parts)}" if parts else ""
 
 
-def _report_env(args: argparse.Namespace) -> None:
-    """`_apply_env()`'s line, as the first line of the run's own log."""
+def _apply_read_only_paths(args: argparse.Namespace) -> str:
+    """Let every role read `read_only_paths:` outside its worktree. Returns
+    the `run.log` line naming them, or `""`.
+
+    Set on every call, empty when none apply, so an earlier `main()` in the
+    same process leaves nothing behind. Only for a command that starts
+    processes (`applies_env`), for `_apply_env()`'s reason."""
+    from reasona import config_file, role_preamble
+
+    paths: tuple[str, ...] = ()
+    if getattr(args, "applies_env", False):
+        workdir = _workdir(args)
+        paths = config_file.resolve_read_only_paths(
+            config_file.load_project(workdir), config_file.load_global(), workdir,
+        )
+    role_preamble.allow_reads(paths)
+    return f"read_only_paths: {', '.join(paths)}" if paths else ""
+
+
+def _report_applied(args: argparse.Namespace) -> None:
+    """What `main()` applied from `reasona.yml`, as the first lines of the
+    run's own log."""
     from reasona import console
 
-    line = getattr(args, "env_line", "")
-    if line:
+    for line in getattr(args, "applied_lines", ()):
         console.report("reasona", line)
 
 
@@ -1448,10 +1467,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        args.env_line = _apply_env(args)
+        lines = (_apply_env(args), _apply_read_only_paths(args))
     except config_file.ConfigError as exc:
         print(f"reasona: {exc}", file=sys.stderr)
         return 1
+    args.applied_lines = [line for line in lines if line]
 
     # Agents run in sessions of their own, beyond any signal to this one.
     if threading.current_thread() is threading.main_thread():

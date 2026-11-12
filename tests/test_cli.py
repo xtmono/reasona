@@ -1862,3 +1862,101 @@ def test_a_bad_env_section_does_not_keep_a_run_from_being_stopped(tmp_path, env_
     assert main(["stop", str(plan), "--workdir", str(workdir)]) == 0
 
     assert ledger.stop_requested(workdir, "plan")
+
+
+# --- read_only_paths: the paths every role may read outside its worktree --------
+
+
+def test_read_only_paths_reach_every_prompt_and_the_log(tmp_path, monkeypatch, env_names):
+    from reasona import console, ledger, orchestrate, role_preamble
+
+    plan, workdir = _plan(tmp_path)
+    store = tmp_path / "store"
+    _write_project_cfg(workdir, f"env:\n  REASONA_TEST_SET: /x\nread_only_paths: [{store}]\n")
+    seen = {}
+
+    def _fake_run_plan(**kw):
+        seen["dev"] = role_preamble.preamble("dev")
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+
+    assert main(["run-plan", str(plan), "--workdir", str(workdir), "--quiet"]) == 0
+
+    assert f"\n    {store}\n" in seen["dev"]
+    lines = (ledger.run_dir(workdir, "plan") / console.RUN_LOG).read_text(encoding="utf-8").splitlines()
+    assert lines[0].endswith(" [reasona] env: set REASONA_TEST_SET")
+    assert lines[1].endswith(f" [reasona] read_only_paths: {store}")
+    console.set_enabled(True)
+
+
+def test_no_read_only_paths_leave_prompts_and_log_alone(tmp_path, monkeypatch):
+    from reasona import console, ledger, orchestrate, role_preamble
+
+    plan, workdir = _plan(tmp_path)
+    seen = {}
+
+    def _fake_run_plan(**kw):
+        seen["dev"] = role_preamble.preamble("dev")
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+
+    assert main(["run-plan", str(plan), "--workdir", str(workdir), "--quiet"]) == 0
+
+    assert "Exception" not in seen["dev"]
+    log = (ledger.run_dir(workdir, "plan") / console.RUN_LOG).read_text(encoding="utf-8")
+    assert "[reasona] read_only_paths:" not in log
+    console.set_enabled(True)
+
+
+def test_read_only_paths_apply_to_refine_plan_and_ship_plan(tmp_path, monkeypatch):
+    from reasona import console, ledger, role_preamble, ship_plan
+    from reasona.plan import orchestrate as plan_orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    _write_project_cfg(workdir, "read_only_paths: [/srv/store]\n")
+    seen = []
+
+    def _stop(*a, **kw):
+        seen.append(role_preamble.preamble("doc"))
+        raise SystemExit(7)
+
+    monkeypatch.setattr(plan_orchestrate, "run", _stop)
+    monkeypatch.setattr(ship_plan, "run_ship_plan", _stop)
+
+    for command in ("refine-plan", "ship-plan"):
+        with pytest.raises(SystemExit):
+            main([command, str(plan), "--workdir", str(workdir)])
+
+    assert len(seen) == 2 and all("\n    /srv/store\n" in p for p in seen)
+    refine_log = plan_orchestrate.paths_for(plan, workdir).rundir / console.RUN_LOG
+    ship_log = ledger.unit_dir(workdir, "plan", ship_plan.STAGE_NAME) / console.RUN_LOG
+    for log in (refine_log, ship_log):
+        assert log.read_text(encoding="utf-8").splitlines()[0].endswith(" [reasona] read_only_paths: /srv/store")
+    console.set_enabled(True)
+
+
+def test_read_only_path_in_the_main_checkout_stops_before_the_command(tmp_path, monkeypatch, capsys):
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    _write_project_cfg(workdir, f"read_only_paths: [{workdir / '.data'}]\n")
+    ran = []
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: ran.append(1))
+
+    assert main(["run-plan", str(plan), "--workdir", str(workdir)]) == 1
+
+    assert ran == []
+    assert "main checkout" in capsys.readouterr().err
+
+
+def test_bad_read_only_paths_do_not_keep_a_run_from_being_stopped(tmp_path):
+    from reasona import ledger
+
+    plan, workdir = _plan(tmp_path)
+    _write_project_cfg(workdir, "read_only_paths: relative\n")
+
+    assert main(["stop", str(plan), "--workdir", str(workdir)]) == 0
+
+    assert ledger.stop_requested(workdir, "plan")

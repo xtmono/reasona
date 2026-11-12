@@ -16550,3 +16550,44 @@ resumed worktree gets none; a unit that does not merge gets no teardown), `tests
 the units and teardown after; teardown on an exception, a stop and a refused plan; neither when the run stops
 before its units; none without a command), `tests/agent/test_runner.py` (`capture()` passes `env`; after a
 stop it kills by default, runs with `AfterStop.RUN`, and a second stop kills that).
+
+## 3.369 `read_only_paths:` names what every role may read outside its worktree
+
+A unit had to measure its memory use against real data before it merged: `make memory-check` runs a
+Makefile target that reads a data store outside the worktree, through a path variable `env:` sets. The dev
+agent refused to run it. Every role prompt opens with `role_preamble._COMMON`, and its rule `STAY IN THE
+WORKTREE. Read and write only under the worktree path ...` forbids that read. More than ten units failed
+with "previous fix cycle made no new commit". A repository's `fragments.yaml` (§3.298) could not lift the
+rule: it reaches only the judging roles, not dev, and the preamble's rules win over the prompt below them.
+
+- `read_only_paths:` in `reasona.yml` is a list of absolute paths. `config_file.resolve_read_only_paths()`
+  takes the project list when the project file has the key, else the global one; `[]` turns a global list
+  off.
+- An entry that is the main checkout (`--workdir`), lies under it or holds it is a `ConfigError`. The entry
+  and the checkout are each compared as written and resolved, so `<checkout>/.data` linking to the store is
+  refused, and so is a store path that links back into the checkout. A value that is not a list and an
+  entry that is not an absolute path are errors too. The command stops with exit code 1 before it starts.
+- `cli.main()` resolves it after `env:` for the same `applies_env` commands (`_apply_read_only_paths()`)
+  and hands it to `role_preamble.allow_reads()`, which keeps it for the process. `preamble()` then adds an
+  `Exception:` paragraph to the worktree rule, one path a line: the agent may read them and run commands
+  that only read them, and never write under them. The call is made on every `main()`, `()` when nothing
+  applies, so one `main()` leaves nothing to the next in the same process.
+- Process state, not a parameter: `prefix()` has nine call sites across run-plan, refine-plan and ship-plan,
+  and every role of a command gets the same list. The test suite resets it per test
+  (`tests/conftest.py::_no_read_only_paths`).
+- The paragraph reaches every role kind: `dev`, `review` (review, bugbot, compliance, final_audit, recheck)
+  and `doc` (refine-plan's document roles, ship-plan's plan edit). Without the key the three preambles are
+  byte-identical to before (compared by hash). No verdict was measured: the change is opt-in and only widens
+  what an agent may read.
+- `run.log` names the paths after the `env:` line: `read_only_paths: <path>, <path>`. `cli._report_env()`
+  became `_report_applied()` and writes every line `main()` applied.
+- Writing is still limited to the worktree, and the review roles' `READ-ONLY` rule is unchanged. The rule is
+  prompt text only; the agent CLIs already run with file access unrestricted.
+
+Tests: `tests/test_config_file.py` (project replaces global; global applies alone; `[]` turns it off; no
+key is empty; a sibling whose name starts like the checkout and a store the checkout links to are accepted;
+non-lists, non-text, relative and `~` entries refused; the checkout, a path under it, one holding it, a link
+out of it and a link into it refused; the error names the layer), `tests/test_role_preamble.py` (every kind
+gets the exception inside the worktree rule; none leaves the preamble as it was), `tests/test_cli.py` (the
+paths reach the prompt and `run.log` after the `env:` line; no key leaves both alone; refine-plan and
+ship-plan get them; a checkout path stops the command; a bad key does not stop `stop`).

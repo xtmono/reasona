@@ -297,6 +297,30 @@ env:
 
 See docs/ARCHITECTURE.md §3.367.
 
+### Paths every role may read outside its worktree (`read_only_paths:`)
+
+Every role prompt tells the agent to read and write only under its worktree. `read_only_paths:` names
+absolute paths it may also read, such as a data store the repository's Makefile reads through a path
+variable from `env:`. Writing stays inside the worktree. It applies to the same six commands as `env:`.
+
+```yaml
+# <repo>/.reasona/reasona.yml
+read_only_paths: [/Volumes/store/data]
+```
+
+- Each listed path is added to the worktree rule of every role prompt the command sends: dev, review,
+  bugbot, compliance, final_audit, recheck, refine-plan's document roles and ship-plan's plan edit. Without
+  the key, every prompt is unchanged.
+- The project list replaces the global one. An empty project list turns the global one off.
+- The main checkout stays off limits. An entry that is the checkout, lies under it or holds it stops the
+  command before it starts. Both the path as written and its symlink target are checked:
+  `<checkout>/.data` is refused even when it links to the store. List the store's own path instead.
+- A relative path or a value that is not a list also stops the command. `stop` does not read the key.
+- The run's `run.log` names the paths, after the `env:` line: `read_only_paths: /Volumes/store/data`.
+- The rule is prompt text, not a sandbox: the agents already run with full file access.
+
+See docs/ARCHITECTURE.md §3.369.
+
 ## CLI
 
 ```bash

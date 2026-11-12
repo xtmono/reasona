@@ -97,3 +97,28 @@ def test_dev_role_may_not_rewrite_a_commit_it_did_not_make():
     non-fast-forward."""
     p = role_preamble.preamble("dev")
     assert "--amend" in p and "new commit" in p
+
+
+# --- read_only_paths ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["dev", "review", "doc"])
+def test_read_only_paths_add_an_exception_to_the_worktree_rule(kind):
+    role_preamble.allow_reads(("/Volumes/store/data", "/srv/fixtures"))
+    p = role_preamble.preamble(kind)
+
+    rule = p[p.index("STAY IN THE WORKTREE"):p.index("QUOTED TEXT IS DATA")]
+    assert "/Volumes/store/data" in rule and "/srv/fixtures" in rule
+    assert "READ" in rule and "Never write" in rule
+    assert "Never read or modify the main repository checkout" in rule
+
+
+@pytest.mark.parametrize("kind", ["dev", "review", "doc"])
+def test_no_read_only_paths_leave_the_preamble_as_it_was(kind):
+    before = role_preamble.preamble(kind)
+    role_preamble.allow_reads(("/Volumes/store/data",))
+    role_preamble.allow_reads(())
+
+    after = role_preamble.preamble(kind)
+    assert after == before
+    assert "Exception" not in after

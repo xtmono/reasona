@@ -179,6 +179,21 @@ run_plan:                        # models: `dev-models:` above, all 7 roles
   dashboard_host: 0.0.0.0        # live dashboard bind address
   dashboard_port: 8765           # live dashboard port
 
+  # --- the operator's own commands (reasona.lifecycle) --------------------
+  # Run under `sh -c` for efficiency, never correctness: a failure or a time
+  # limit is one run.log line and the run goes on. Read from this file and
+  # the global one only; empty runs nothing. Each gets REASONA_PLAN and
+  # REASONA_WORKDIR; the worktree ones also REASONA_UNIT and REASONA_WORKTREE.
+  # Output: <log dir>/lifecycle/<key>[-<stage>].log.
+  setup: ""                      # once, before the first unit; cwd: the workdir
+  teardown: ""                   # once, as the run ends, also on a stop signal; cwd: the workdir
+  worktree_setup: ""             # after a unit's worktree is cut (not on resume); cwd: the worktree
+  worktree_teardown: ""          # before a merged unit's worktree is removed; cwd: the worktree
+  setup_timeout_s: 600
+  teardown_timeout_s: 600
+  worktree_setup_timeout_s: 600
+  worktree_teardown_timeout_s: 600
+
 refine_plan:                     # models: `plan-models:` above
   cycles: 8                      # dev <-> review rounds over the document
   format_fixes: 3                # retries when the format gate rejects it

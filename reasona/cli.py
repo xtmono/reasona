@@ -522,7 +522,8 @@ def _unit_indexes(value: str | None) -> list[str] | None:
 
 def _cmd_run_plan(args: argparse.Namespace) -> int:
     from reasona import (
-        config_file, console, cycles_query, ledger, merge_ci, orchestrate, plan_history, plan_report, run_lock,
+        config_file, console, cycles_query, ledger, lifecycle, merge_ci, orchestrate, plan_history, plan_report,
+        run_lock,
     )
     from reasona.model_config import resolve_all
     from reasona.plan import check_plan
@@ -591,7 +592,8 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     # Beside the units' own logs: `--rundir` moves both, `run_plan()`'s
     # `log_base` rule.
     rundir = Path(opts["rundir"]).resolve() if opts["rundir"] else None
-    console.set_log_file((rundir or ledger.run_dir(workdir, plan_name)) / console.RUN_LOG)
+    log_base = rundir or ledger.run_dir(workdir, plan_name)
+    console.set_log_file(log_base / console.RUN_LOG)
     _report_env(args)
     try:
         _maybe_start_dashboard(args, workdir, plan_name, plan_text, mode="run-plan", host=opts["dashboard_host"], port=opts["dashboard_port"])
@@ -646,7 +648,9 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         # What the operator handed this run: the baseline its own audit
         # below, and every later stage's, compares decisions against.
         plan_history.record(workdir, plan_name, "run-plan-start", plan_history.Source.OPERATOR, plan_text)
+        hook_args = dict(workdir=workdir, plan_name=plan_name, log_base=log_base)
         try:
+            lifecycle.run(lifecycle.Hook.SETUP, **hook_args)
             result = orchestrate.run_plan(
                 workdir=workdir,
                 plan_name=plan_name,
@@ -678,6 +682,10 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         except PlanError as exc:
             print(f"reasona: {exc}", file=sys.stderr)
             return 1
+        finally:
+            # Also on an exception or a stop signal, which
+            # `runner._on_stop()` raises here, in the main thread.
+            lifecycle.run(lifecycle.Hook.TEARDOWN, **hook_args)
         console.summary(result.render())
         reports = []
         # Plan-level teardown, after every unit has already reached a terminal

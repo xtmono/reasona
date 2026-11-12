@@ -142,6 +142,19 @@ def _no_developer_api_keys(monkeypatch):
     monkeypatch.setattr(api_keys, "_refused", set())
 
 
+
+@pytest.fixture
+def fresh_stop(monkeypatch):
+    """`agent.runner`'s stop state, isolated per test, so a test that sends
+    reasona a stop signal leaves later tests able to start a process."""
+    import threading
+
+    from reasona.agent import runner
+
+    monkeypatch.setattr(runner, "_live", set())
+    monkeypatch.setattr(runner, "_stopping", threading.Event())
+    monkeypatch.setattr(runner, "_KILL_GRACE", 0.2)
+
 @pytest.fixture(autouse=True)
 def _no_developer_global_config(monkeypatch, tmp_path_factory):
     """`cli.main()` applies the global `reasona.yml`'s `env:` to

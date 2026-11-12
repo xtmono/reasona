@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from reasona import config_file, orchestrate, plan_history
+from reasona.lifecycle import Hook
 from reasona.model_config import ResolvedModel, resolve
 from reasona.finding_adapter import ReviewResult, RoleStatus
 from reasona.pr_cycle import RoleRunResult
@@ -2250,6 +2251,65 @@ def test_a_shipped_units_worktree_is_removed(tmp_path):
     assert result.passed
     assert removed == ["pr-1", "pr-2", "pr-3"]
     assert not any("worktree cleanup failed" in o.reason for o in result.outcomes)
+
+
+
+@pytest.fixture
+def hooks(monkeypatch):
+    """Every `lifecycle.run()` a unit makes, in order, with each removal."""
+    calls = []
+    monkeypatch.setattr(
+        orchestrate.lifecycle, "run",
+        lambda hook, *, workdir, plan_name, log_base, tree=None: calls.append(
+            (hook, tree.stage_name if tree else None, tree.index if tree else None, tree.path if tree else None)
+        ),
+    )
+    return calls
+
+
+def test_a_new_worktree_gets_its_setup_and_a_merged_one_its_teardown(tmp_path, hooks):
+    def _remove(workdir, plan_name, stage_name):
+        hooks.append(("removed", stage_name, None, None))
+        return ""
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(
+        tmp_path, cycle_fn, ship_fn, ship=True, final_stage_fn=lambda **kw: _tail_ok(kw["stage_name"]),
+        remove_worktree_fn=_remove, job=1,
+    )
+
+    assert result.passed
+    repo = tmp_path / "repo"
+    H = Hook
+    assert hooks == [
+        (H.WORKTREE_SETUP, "pr-1", "1", repo), (H.WORKTREE_TEARDOWN, "pr-1", "1", repo), ("removed", "pr-1", None, None),
+        (H.WORKTREE_SETUP, "pr-2", "2", repo), (H.WORKTREE_TEARDOWN, "pr-2", "2", repo), ("removed", "pr-2", None, None),
+        (H.WORKTREE_SETUP, "pr-3", "3", repo), (H.WORKTREE_TEARDOWN, "pr-3", "3", repo), ("removed", "pr-3", None, None),
+    ]
+
+
+def test_a_resumed_worktree_gets_no_setup(tmp_path, hooks):
+    from reasona import worktree
+
+    cycle_fn, ship_fn = _recorder()
+    repo = _repo(tmp_path)
+    worktree.unit_worktree_path(repo, "testplan", "pr-2").mkdir(parents=True)
+
+    _run(tmp_path, cycle_fn, ship_fn, workdir_override=repo, job=1)
+
+    setups = [stage for hook, stage, _, _ in hooks if hook is Hook.WORKTREE_SETUP]
+    assert setups == ["pr-1", "pr-3"]
+
+
+def test_a_unit_that_does_not_merge_gets_no_teardown(tmp_path, hooks):
+    cycle_fn, ship_fn = _recorder()
+    result = _run(
+        tmp_path, cycle_fn, ship_fn, ship=True, final_stage_fn=lambda **kw: _tail_blocked(kw["stage_name"]), job=1,
+    )
+
+    assert not result.passed
+    assert [hook for hook, *_ in hooks if hook is Hook.WORKTREE_TEARDOWN] == []
+    assert [hook for hook, *_ in hooks if hook is Hook.WORKTREE_SETUP] != []
 
 
 def test_a_shipped_unit_whose_worktree_stays_says_so_in_the_summary(tmp_path):

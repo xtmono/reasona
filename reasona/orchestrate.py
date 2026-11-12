@@ -50,7 +50,7 @@ import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, plan_contract, plan_history, session_store, worktree
+from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, lifecycle, open_decisions, plan_contract, plan_history, session_store, worktree
 from reasona import gh_review as gh_review_mod
 from reasona import ship_gate
 from reasona.agent import role_prompt
@@ -1368,6 +1368,12 @@ def _process_unit(
             workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
         )
         return outcome
+    # Cut just now: a resumed worktree got its setup when it was cut.
+    unit_tree = lifecycle.UnitTree(stage_name=up.stage_name, index=up.index, path=Path(unit_workdir))
+    if not stale_worktree:
+        lifecycle.run(
+            lifecycle.Hook.WORKTREE_SETUP, workdir=workdir, plan_name=plan_name, log_base=log_base, tree=unit_tree,
+        )
 
     # The criteria `ship_gate` runs, from the plan as it reads NOW -- on
     # every run, because a resumed unit never reaches cycle-0 again and kept
@@ -1895,6 +1901,11 @@ def _process_unit(
                 # Shipped -- the worktree has done its job. A
                 # failed/blocked unit's worktree is left in place
                 # deliberately (module docstring on why).
+                # Before the removal, while the tree is still there to clean.
+                lifecycle.run(
+                    lifecycle.Hook.WORKTREE_TEARDOWN, workdir=workdir, plan_name=plan_name, log_base=log_base,
+                    tree=unit_tree,
+                )
                 cleanup_failure = remove_worktree_fn(workdir, plan_name, up.stage_name)
                 if cleanup_failure:
                     console.report(up.stage_name, f"worktree cleanup failed -- {cleanup_failure}")

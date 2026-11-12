@@ -344,6 +344,24 @@ def resolve_pre_pr_ci(project_cfg: dict, global_cfg: dict) -> tuple[str | None, 
     return None, "full"
 
 
+def lifecycle_command(name: str, project_cfg: dict, global_cfg: dict) -> str | None:
+    """`run_plan.<name>` -- one of `reasona.lifecycle.Hook`'s commands --
+    from the project file, else the global one, else `None`. An empty
+    project value turns a global one off. Read from the files only: a command is the repository's, like
+    `ci:`'s, not one run's."""
+    for cfg in (project_cfg, global_cfg):
+        section = cfg.get(RUN_PLAN.section)
+        if not isinstance(section, dict) or name not in section:
+            continue
+        value = section[name]
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ConfigError(f"{RUN_PLAN.section}.{name} must be a shell command, got {type(value).__name__}")
+        return value.strip() or None
+    return None
+
+
 #: A name `env:` may set: what a shell accepts in `export NAME=...`.
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -585,6 +603,13 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     # this many times. 15 x 20 min spans a subscription's five-hour reset.
     "exhausted_retry_wait_s": 1200,
     "exhausted_retries": 15,
+    # The operator's lifecycle commands (`reasona.lifecycle`), each killed
+    # with its process group past this long. A guess, not a measurement:
+    # long enough for a build cache to be copied or refreshed.
+    "setup_timeout_s": 600,
+    "teardown_timeout_s": 600,
+    "worktree_setup_timeout_s": 600,
+    "worktree_teardown_timeout_s": 600,
 }
 
 #: `refine-plan`: the dev <-> reviewer(s) <-> final-audit convergence loop

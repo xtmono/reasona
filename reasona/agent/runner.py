@@ -37,6 +37,7 @@ import subprocess
 import termios
 import threading
 import time
+from collections.abc import Mapping
 from typing import NamedTuple
 
 #: Public so a provider's result extraction (PR 2) can strip the marker line
@@ -499,6 +500,15 @@ def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[
     return RunResult(rc=rc, timed_out=timed_out)
 
 
+class AfterStop(enum.Enum):
+    """What a command started after a stop signal does."""
+
+    #: Killed at once: nothing waits for it, and nothing else would reap it.
+    KILL = "kill"
+    #: Runs to its end or its timeout. A further stop signal still kills it.
+    RUN = "run"
+
+
 class Stderr(enum.Enum):
     """Where `capture()` sends the command's stderr."""
 
@@ -515,7 +525,10 @@ class Captured(NamedTuple):
     timed_out: bool
 
 
-def capture(command: str, *, cwd: str, timeout: int, stderr: Stderr = Stderr.JOINED) -> Captured:
+def capture(
+    command: str, *, cwd: str, timeout: int, stderr: Stderr = Stderr.JOINED,
+    env: Mapping[str, str] | None = None, after_stop: AfterStop = AfterStop.KILL,
+) -> Captured:
     """Run shell `command` in a session of its own and return its output.
 
     A project's CI, formatter and acceptance commands come here instead of
@@ -526,15 +539,19 @@ def capture(command: str, *, cwd: str, timeout: int, stderr: Stderr = Stderr.JOI
     after an exit, and on a stop. Output is held in memory, not written to
     a file with a done marker as `run()` does: callers read it as text.
 
+    `env`, when given, is the command's whole environment; `None` inherits
+    this process's. `after_stop` decides whether a command started after a
+    stop signal runs at all.
+
     Raises `OSError` when the shell cannot start (a missing `cwd`).
     """
     proc = subprocess.Popen(
-        command, shell=True, cwd=cwd,
+        command, shell=True, cwd=cwd, env=env,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT if stderr is Stderr.JOINED else subprocess.DEVNULL,
         start_new_session=True,
     )
-    _track(proc.pid)
+    _track(proc.pid, after_stop)
     try:
         out, timed_out = _await_capture(proc, timeout)
     finally:
@@ -627,11 +644,11 @@ def wait_unless_stopped(seconds: float) -> bool:
     return _stopping.wait(seconds)
 
 
-def _track(pid: int) -> None:
+def _track(pid: int, after_stop: AfterStop = AfterStop.KILL) -> None:
     with _live_lock:
         _live.add(pid)
     # Started after the stop's own sweep: nothing else would reap it.
-    if _stopping.is_set():
+    if _stopping.is_set() and after_stop is AfterStop.KILL:
         _kill_tree(pid)
 
 

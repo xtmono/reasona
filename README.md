@@ -418,6 +418,43 @@ value. Omitted, it is `all`.
 `run-plan --ci-checks <value>` overrides it for one run. A skipped gate is reported as
 `skipped by ci.checks=<value>`.
 
+## Lifecycle commands (opt-in)
+
+Four `run_plan:` keys run a command of the operator's at fixed points of a `run-plan`, for example to copy a
+build cache into each new unit worktree:
+
+```yaml
+# <repo>/.reasona/reasona.yml
+run_plan:
+  setup: |                       # once, before the first unit; cwd: --workdir
+    git fetch -q origin
+    ./scripts/refresh-build-seed
+  worktree_setup: |              # after a unit's worktree is cut; cwd: the worktree
+    [ -e target ] || cp -c -R "$SEED/target" target
+  worktree_teardown: make clean  # before a merged unit's worktree is removed; cwd: the worktree
+  teardown: ""                   # once, as the run ends; cwd: --workdir
+  setup_timeout_s: 1800          # each key has `<key>_timeout_s`, 600 by default
+```
+
+- Each command runs under `sh -c`, in a process group of its own, like a `ci:` command.
+- It gets `REASONA_PLAN` and `REASONA_WORKDIR`. The two worktree commands also get `REASONA_UNIT` (the
+  unit's index) and `REASONA_WORKTREE`.
+- `run.log` gets one line as each starts and one as it ends, with the exit code and the time it took. The
+  command's output is appended to `<log dir>/lifecycle/<key>.log`, or `<key>-<stage>.log` for a worktree
+  command (`worktree_setup-pr-3.log`).
+- The commands are for efficiency, not correctness. A failure, a time limit (the process group is killed),
+  a command that cannot start, or a value reasona cannot use is one `run.log` line, and the unit or run goes on.
+- `teardown` runs also when the run ends on an exception or a stop signal. A stop signal that arrives while
+  it runs kills it.
+- No `worktree_setup` for a worktree a resumed unit reuses, and no `worktree_teardown` for a blocked or failed
+  unit's worktree, which is kept. Reviewer and run worktrees get neither.
+- The commands are read from `reasona.yml` only, the project file before the global one; an empty project
+  value turns a global command off. Each is read again when it runs, so an edit reaches the next unit.
+  The time limits are caps, with a flag and an env var each (`--setup-timeout-s`,
+  `REASONA_RUN_PLAN_SETUP_TIMEOUT_S`).
+
+See docs/ARCHITECTURE.md §3.368.
+
 ## Caps and timeouts
 
 Every stage cap, retry ceiling and timeout the pipeline runs under is a key

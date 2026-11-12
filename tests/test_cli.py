@@ -1769,6 +1769,89 @@ def test_bad_env_section_stops_before_the_command(tmp_path, monkeypatch, capsys,
     assert "env" in capsys.readouterr().err
 
 
+# --- run_plan.setup / run_plan.teardown ------------------------------------------
+
+
+@pytest.fixture
+def run_hooks(monkeypatch):
+    """Each run-wide `lifecycle.run()` and each `orchestrate.run_plan()`, in order."""
+    from reasona import lifecycle
+
+    calls = []
+    monkeypatch.setattr(
+        lifecycle, "run",
+        lambda hook, *, workdir, plan_name, log_base, tree=None: calls.append((hook.value, plan_name, workdir, log_base)),
+    )
+    return calls
+
+
+def test_run_plan_runs_setup_before_the_units_and_teardown_after(tmp_path, monkeypatch, run_hooks):
+    from reasona import ledger, orchestrate
+
+    plan, workdir = _plan(tmp_path)
+
+    def _fake_run_plan(**kw):
+        run_hooks.append("units")
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+
+    assert main(["run-plan", str(plan), "--workdir", str(workdir)]) == 0
+
+    log_base = ledger.run_dir(workdir, "plan")
+    assert run_hooks == [("setup", "plan", workdir, log_base), "units", ("teardown", "plan", workdir, log_base)]
+
+
+@pytest.mark.parametrize("stop", [RuntimeError("unit thread crashed"), SystemExit(143), KeyboardInterrupt()])
+def test_run_plan_runs_teardown_when_the_run_is_cut_short(tmp_path, monkeypatch, run_hooks, stop):
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: (_ for _ in ()).throw(stop))
+
+    with pytest.raises(type(stop)):
+        main(["run-plan", str(plan), "--workdir", str(workdir)])
+
+    assert [call[0] for call in run_hooks] == ["setup", "teardown"]
+
+
+def test_run_plan_runs_teardown_when_the_plan_is_refused(tmp_path, monkeypatch, run_hooks):
+    from reasona import orchestrate
+    from reasona.plan_compile import PlanError
+
+    plan, workdir = _plan(tmp_path)
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: (_ for _ in ()).throw(PlanError("bad manifest")))
+
+    assert main(["run-plan", str(plan), "--workdir", str(workdir)]) == 1
+
+    assert [call[0] for call in run_hooks] == ["setup", "teardown"]
+
+
+def test_run_plan_that_stops_before_its_units_runs_neither(tmp_path, run_hooks):
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+
+    assert main(["run-plan", str(tmp_path / "missing.md"), "--workdir", str(workdir)]) == 1
+
+    assert run_hooks == []
+
+
+def test_run_plan_with_no_lifecycle_command_runs_none(tmp_path, monkeypatch):
+    """Through the real `lifecycle.run()`: no key, no command, no line."""
+    from reasona import console, ledger, orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: _shipped_result())
+
+    assert main(["run-plan", str(plan), "--workdir", str(workdir), "--quiet"]) == 0
+
+    log = (ledger.run_dir(workdir, "plan") / console.RUN_LOG).read_text(encoding="utf-8")
+    assert "run_plan.setup" not in log
+    assert "run_plan.teardown" not in log
+    assert not (ledger.run_dir(workdir, "plan") / "lifecycle").exists()
+    console.set_enabled(True)
+
+
 def test_a_bad_env_section_does_not_keep_a_run_from_being_stopped(tmp_path, env_names):
     """`stop` starts no child process, and is how a running plan is ended."""
     from reasona import ledger

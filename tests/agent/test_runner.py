@@ -350,14 +350,6 @@ def test_a_missing_executable_is_not_reported_as_a_kill():
 
 # --- a stop signal to reasona takes every live agent with it ----------------
 
-@pytest.fixture
-def fresh_stop(monkeypatch):
-    """This module's stop state, isolated per test."""
-    monkeypatch.setattr(runner, "_live", set())
-    monkeypatch.setattr(runner, "_stopping", threading.Event())
-    monkeypatch.setattr(runner, "_KILL_GRACE", 0.2)
-
-
 def _start_sleeper(tmp_path, name):
     """A child `run()` supervises from a worker thread, as a unit does."""
     pidfile = tmp_path / f"{name}.pid"
@@ -504,6 +496,55 @@ def test_a_stop_signal_kills_a_running_capture(tmp_path, fresh_stop):
     assert not thread.is_alive()
     assert gone_within(int(pidfile.read_text()), 3)
     assert runner._live == set()
+
+
+
+def test_capture_passes_the_environment_it_is_given(tmp_path):
+    result = runner.capture(
+        'echo "$REASONA_PLAN"', cwd=str(tmp_path), timeout=10, env={"REASONA_PLAN": "007-pii-labels"},
+    )
+    assert result.output == "007-pii-labels\n"
+
+
+def test_capture_after_a_stop_is_killed_by_default(tmp_path, fresh_stop):
+    with pytest.raises(SystemExit):
+        runner._on_stop(signal.SIGTERM, None)
+
+    result = runner.capture(f"sleep 1; echo ran > {tmp_path / 'ran'}", cwd=str(tmp_path), timeout=10)
+
+    assert result.rc != 0
+    assert not (tmp_path / "ran").exists()
+
+
+def test_capture_after_a_stop_runs_when_asked(tmp_path, fresh_stop):
+    """A run's teardown is the one command meant to run after the stop."""
+    with pytest.raises(SystemExit):
+        runner._on_stop(signal.SIGTERM, None)
+
+    result = runner.capture("echo ran", cwd=str(tmp_path), timeout=10, after_stop=runner.AfterStop.RUN)
+
+    assert result == runner.Captured(rc=0, output="ran\n", timed_out=False)
+
+
+def test_a_second_stop_kills_a_capture_that_runs_after_the_first(tmp_path, fresh_stop):
+    with pytest.raises(SystemExit):
+        runner._on_stop(signal.SIGTERM, None)
+    pidfile = tmp_path / "sh.pid"
+    thread = threading.Thread(
+        target=runner.capture, args=(f"echo $$ > {pidfile}; sleep 30",),
+        kwargs={"cwd": str(tmp_path), "timeout": 60, "after_stop": runner.AfterStop.RUN},
+    )
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not pidfile.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    with pytest.raises(SystemExit):
+        runner._on_stop(signal.SIGTERM, None)
+
+    thread.join(10)
+    assert not thread.is_alive()
+    assert gone_within(int(pidfile.read_text()), 3)
 
 
 # --- what an agent started outside its own group goes with it ---------------

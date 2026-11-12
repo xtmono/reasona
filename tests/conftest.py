@@ -142,6 +142,18 @@ def _no_developer_api_keys(monkeypatch):
     monkeypatch.setattr(api_keys, "_refused", set())
 
 
+@pytest.fixture(autouse=True)
+def _no_developer_global_config(monkeypatch, tmp_path_factory):
+    """`cli.main()` applies the global `reasona.yml`'s `env:` to
+    `os.environ`, where `monkeypatch` cannot undo it. A test reads a global
+    file only when it writes one."""
+    from reasona import config_file
+
+    monkeypatch.setattr(
+        config_file, "GLOBAL_CONFIG_PATH", tmp_path_factory.mktemp("global-config") / "reasona.yml",
+    )
+
+
 #: What `gh` does inside the suite: fail at once, the way the real binary
 #: fails in a tmp repository with no GitHub remote.
 _GH_STUB = """#!/bin/sh

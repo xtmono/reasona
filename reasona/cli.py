@@ -45,6 +45,7 @@ worktree/cycle-0 was already set up by hand.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -591,6 +592,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     # `log_base` rule.
     rundir = Path(opts["rundir"]).resolve() if opts["rundir"] else None
     console.set_log_file((rundir or ledger.run_dir(workdir, plan_name)) / console.RUN_LOG)
+    _report_env(args)
     try:
         _maybe_start_dashboard(args, workdir, plan_name, plan_text, mode="run-plan", host=opts["dashboard_host"], port=opts["dashboard_port"])
 
@@ -896,6 +898,7 @@ def _cmd_refine_plan(args: argparse.Namespace) -> int:
     try:
         with run_lock.acquire(workdir, plan_path.stem, "refine-plan"):
             console.set_log_file(plan_orchestrate.paths_for(plan_path, workdir).rundir / console.RUN_LOG)
+            _report_env(args)
             if plan_path.is_file():
                 # A missing plan_file is a graceful ABORT inside
                 # `plan_orchestrate.run()` itself (`plan_path_check.
@@ -967,6 +970,7 @@ def _cmd_ship_plan(args: argparse.Namespace) -> int:
             # In ship-plan's own stage directory, beside its ledger, so a
             # run-plan of the same plan never writes the same `run.log`.
             console.set_log_file(ledger.unit_dir(workdir, plan_name, ship_plan.STAGE_NAME) / console.RUN_LOG)
+            _report_env(args)
             result = ship_plan.run_ship_plan(
                 plan_file=plan_file, workdir=workdir, base=opts["base"],
                 merge=not opts["no_merge"], gh_review_max_wait_seconds=args.gh_review_max_wait,
@@ -1072,7 +1076,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to .reasona/acceptance-<stage>.json, written by compile-plan",
     )
     p_accept.add_argument("--workdir", default=None, help="Directory to run criteria in, resolved to an absolute path (default: cwd)")
-    p_accept.set_defaults(func=_cmd_acceptance)
+    p_accept.set_defaults(func=_cmd_acceptance, applies_env=True)
 
     p_prompts = sub.add_parser(
         "prompts",
@@ -1182,7 +1186,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_ci_flags(p_run)
     _add_profile_map_flag(p_run)
     _add_limit_flags(p_run, RUN_PLAN)
-    p_run.set_defaults(func=_cmd_run_plan, announce_build=True)
+    p_run.set_defaults(func=_cmd_run_plan, announce_build=True, applies_env=True)
 
     p_stop = sub.add_parser(
         "stop",
@@ -1262,7 +1266,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-record", action="store_true",
         help="Do not append to cycles.jsonl (dry run / re-evaluation)",
     )
-    p_ship.set_defaults(func=_cmd_ship_gate)
+    p_ship.set_defaults(func=_cmd_ship_gate, applies_env=True)
 
     p_report = sub.add_parser(
         "cycles-report",
@@ -1320,7 +1324,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_dashboard_flags(p_refine_plan)
     _add_option_flags(p_refine_plan, REFINE_PLAN)
     _add_limit_flags(p_refine_plan, REFINE_PLAN)
-    p_refine_plan.set_defaults(func=_cmd_refine_plan, announce_build=True)
+    p_refine_plan.set_defaults(func=_cmd_refine_plan, announce_build=True, applies_env=True)
 
     p_make_prd = sub.add_parser(
         "make-prd",
@@ -1335,7 +1339,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Highest priority -- overrides REASONA_PLAN_DEV_MODEL and config file.",
     )
     _add_plan_profile_flag(p_make_prd)
-    p_make_prd.set_defaults(func=_cmd_make_prd, announce_build=True)
+    p_make_prd.set_defaults(func=_cmd_make_prd, announce_build=True, applies_env=True)
 
     p_ship_plan = sub.add_parser(
         "ship-plan",
@@ -1367,9 +1371,51 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_option_flags(p_ship_plan, SHIP_PLAN)
     _add_limit_flags(p_ship_plan, SHIP_PLAN)
-    p_ship_plan.set_defaults(func=_cmd_ship_plan, announce_build=True)
+    p_ship_plan.set_defaults(func=_cmd_ship_plan, announce_build=True, applies_env=True)
 
     return parser
+
+
+def _apply_env(args: argparse.Namespace) -> str:
+    """Set `env:` in this process's environment, before the command reads
+    any of it, so every agent, gate, hook and `git`/`gh` call inherits it.
+    Returns the `run.log` line naming what changed, or `""`.
+
+    Names only: a value may be a secret, and the log is kept.
+
+    Only for a command that starts processes (`applies_env`): one that
+    starts none needs no variable, and `stop` must work while `env:` is
+    being edited."""
+    from reasona import config_file
+
+    if not getattr(args, "applies_env", False):
+        return ""
+    workdir = _workdir(args)
+    env = config_file.resolve_env(config_file.load_project(workdir), config_file.load_global())
+
+    for name, value in env.items():
+        if value is None:
+            os.environ.pop(name, None)
+            continue
+        os.environ[name] = value
+
+    parts = []
+    set_names = [name for name, value in env.items() if value is not None]
+    unset_names = [name for name, value in env.items() if value is None]
+    if set_names:
+        parts.append("set " + ", ".join(set_names))
+    if unset_names:
+        parts.append("unset " + ", ".join(unset_names))
+    return f"env: {'; '.join(parts)}" if parts else ""
+
+
+def _report_env(args: argparse.Namespace) -> None:
+    """`_apply_env()`'s line, as the first line of the run's own log."""
+    from reasona import console
+
+    line = getattr(args, "env_line", "")
+    if line:
+        console.report("reasona", line)
 
 
 class _VersionAction(argparse.Action):
@@ -1388,11 +1434,16 @@ class _VersionAction(argparse.Action):
 def main(argv: list[str] | None = None) -> int:
     import threading
 
-    from reasona import build_info, console
+    from reasona import build_info, config_file, console
     from reasona.agent import runner
 
     parser = build_parser()
     args = parser.parse_args(argv)
+    try:
+        args.env_line = _apply_env(args)
+    except config_file.ConfigError as exc:
+        print(f"reasona: {exc}", file=sys.stderr)
+        return 1
 
     # Agents run in sessions of their own, beyond any signal to this one.
     if threading.current_thread() is threading.main_thread():

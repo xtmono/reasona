@@ -271,6 +271,32 @@ skipped for the rest of the process, and the dispatch runs again at once on the 
 reach a non-interactive shell (`~/.zshenv`, not `~/.zprofile`): a run started in a detached tmux session
 gets only that. See docs/ARCHITECTURE.md §3.366.
 
+### Variables the pipeline commands run with (`env:`)
+
+`env:` in `reasona.yml` sets variables in reasona's own environment when a command starts, so every agent,
+CI gate and `git`/`gh` call inherits them. A value of `null` removes the variable. It applies to the
+commands that start processes: `run-plan`, `refine-plan`, `ship-plan`, `make-prd`, `acceptance` and
+`ship-gate`.
+
+```yaml
+# <repo>/.reasona/reasona.yml
+env:
+  UV_CACHE_DIR: /cache/uv
+  ANTHROPIC_API_KEY: null
+```
+
+- The global and project files merge by name; the project's value wins, and its `null` removes a global one.
+- A value is used as written: `${HOME}` is not expanded. A number becomes its text.
+- The run's `run.log` starts with the names it changed, never the values:
+  `env: set UV_CACHE_DIR; unset ANTHROPIC_API_KEY`.
+- A name or value reasona cannot set stops one of those commands before it starts. `stop` and the other
+  commands do not read `env:`, so a running plan can be stopped while the section is being fixed.
+- `ANTHROPIC_API_KEY: null` does not keep a dispatch off the API keys above: reasona passes
+  `ANTHROPIC_API_KEY1` as `ANTHROPIC_API_KEY` all the same. To run on the subscription login only, set
+  `ANTHROPIC_API_KEY1: null` and `ANTHROPIC_API_KEY2: null` too.
+
+See docs/ARCHITECTURE.md §3.367.
+
 ## CLI
 
 ```bash

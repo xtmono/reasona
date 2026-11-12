@@ -81,6 +81,7 @@ ignored -- `check_retired_sections()`.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -341,6 +342,45 @@ def resolve_pre_pr_ci(project_cfg: dict, global_cfg: dict) -> tuple[str | None, 
         if command := resolve_ci_command(kind, project_cfg, global_cfg):
             return command, kind
     return None, "full"
+
+
+#: A name `env:` may set: what a shell accepts in `export NAME=...`.
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _env_section(cfg: dict, source: str) -> dict[str, str | None]:
+    """`env:` out of one layer: name -> text, or `None` to unset."""
+    section = cfg.get("env")
+    if section is None:
+        return {}
+    if not isinstance(section, dict):
+        raise ConfigError(f"{source}: env must map a variable name to a value")
+
+    found: dict[str, str | None] = {}
+    for name, value in section.items():
+        if not isinstance(name, str) or not _ENV_NAME.fullmatch(name):
+            raise ConfigError(f"{source}: env name {name!r} is not a variable name")
+        # `bool` first: `isinstance(True, int)`, and `true` read as "True"
+        # is a value nobody wrote.
+        if isinstance(value, bool) or not isinstance(value, (str, int, float, type(None))):
+            raise ConfigError(f"{source}: env {name} must be text, a number or null")
+        found[name] = None if value is None else str(value)
+    return found
+
+
+def resolve_env(project_cfg: dict, global_cfg: dict) -> dict[str, str | None]:
+    """The variables `env:` sets in reasona's own environment, by name.
+    A project name replaces the same global name; `None` unsets it.
+
+        env:
+          UV_CACHE_DIR: /cache/uv
+          ANTHROPIC_API_KEY: null
+
+    Values are taken as written: `${HOME}` stays `${HOME}`."""
+    return {
+        **_env_section(global_cfg, "global reasona.yml"),
+        **_env_section(project_cfg, "project .reasona/reasona.yml"),
+    }
 
 
 # --- caps and timeouts, per command -------------------------------------------

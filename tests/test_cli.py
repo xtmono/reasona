@@ -1662,3 +1662,120 @@ def test_prompts_show_reports_a_fragments_file_it_cannot_use(tmp_path, monkeypat
     assert rc == 1
     assert captured.out == ""
     assert "language_defects" in captured.err
+
+
+# --- env: applied to reasona's own environment -----------------------------------
+
+_ENV_NAMES = ("REASONA_TEST_SET", "REASONA_TEST_NUMBER", "REASONA_TEST_UNSET")
+
+
+@pytest.fixture
+def env_names(monkeypatch):
+    """Every name these tests touch, registered with `monkeypatch` so what
+    `main()` writes into `os.environ` is undone after the test."""
+    for name in _ENV_NAMES:
+        monkeypatch.setenv(name, "before")
+    return _ENV_NAMES
+
+
+def _write_project_cfg(workdir, text):
+    (workdir / ".reasona").mkdir(exist_ok=True)
+    (workdir / ".reasona" / "reasona.yml").write_text(text)
+
+
+def test_env_section_reaches_the_run_and_its_log_names_only(tmp_path, monkeypatch, env_names):
+    import os
+
+    from reasona import console, ledger, orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    _write_project_cfg(
+        workdir,
+        "env:\n  REASONA_TEST_SET: /data/secret-value\n  REASONA_TEST_NUMBER: 3\n  REASONA_TEST_UNSET: null\n",
+    )
+    seen = {}
+
+    def _fake_run_plan(**kw):
+        seen.update({name: os.environ.get(name) for name in env_names})
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+
+    assert main(["run-plan", str(plan), "--workdir", str(workdir), "--quiet"]) == 0
+
+    assert seen == {"REASONA_TEST_SET": "/data/secret-value", "REASONA_TEST_NUMBER": "3", "REASONA_TEST_UNSET": None}
+    log = (ledger.run_dir(workdir, "plan") / console.RUN_LOG).read_text(encoding="utf-8")
+    assert log.splitlines()[0].endswith(
+        " [reasona] env: set REASONA_TEST_SET, REASONA_TEST_NUMBER; unset REASONA_TEST_UNSET"
+    )
+    assert "secret-value" not in log
+    console.set_enabled(True)
+
+
+def test_no_env_section_leaves_the_environment_and_log_alone(tmp_path, monkeypatch, env_names):
+    import os
+
+    from reasona import console, ledger, orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    seen = {}
+
+    def _fake_run_plan(**kw):
+        seen.update({name: os.environ.get(name) for name in env_names})
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+
+    assert main(["run-plan", str(plan), "--workdir", str(workdir), "--quiet"]) == 0
+
+    assert seen == {name: "before" for name in env_names}
+    log = (ledger.run_dir(workdir, "plan") / console.RUN_LOG).read_text(encoding="utf-8")
+    assert "env:" not in log
+    console.set_enabled(True)
+
+
+def test_env_section_applies_to_refine_plan_and_ship_plan_logs(tmp_path, monkeypatch, env_names):
+    from reasona import console, ledger, ship_plan
+    from reasona.plan import orchestrate as plan_orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    _write_project_cfg(workdir, "env:\n  REASONA_TEST_SET: /x\n")
+    monkeypatch.setattr(plan_orchestrate, "run", lambda *a, **kw: (_ for _ in ()).throw(SystemExit(7)))
+    monkeypatch.setattr(ship_plan, "run_ship_plan", lambda **kw: (_ for _ in ()).throw(SystemExit(7)))
+
+    for command in ("refine-plan", "ship-plan"):
+        with pytest.raises(SystemExit) as stopped:
+            main([command, str(plan), "--workdir", str(workdir)])
+        assert stopped.value.code == 7
+
+    refine_log = plan_orchestrate.paths_for(plan, workdir).rundir / console.RUN_LOG
+    ship_log = ledger.unit_dir(workdir, "plan", ship_plan.STAGE_NAME) / console.RUN_LOG
+    for log in (refine_log, ship_log):
+        assert log.read_text(encoding="utf-8").splitlines()[0].endswith(" [reasona] env: set REASONA_TEST_SET")
+    console.set_enabled(True)
+
+
+def test_bad_env_section_stops_before_the_command(tmp_path, monkeypatch, capsys, env_names):
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    _write_project_cfg(workdir, "env:\n  REASONA_TEST_SET: [a, b]\n")
+    ran = []
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: ran.append(1))
+
+    assert main(["run-plan", str(plan), "--workdir", str(workdir)]) == 1
+
+    assert ran == []
+    assert "env" in capsys.readouterr().err
+
+
+def test_a_bad_env_section_does_not_keep_a_run_from_being_stopped(tmp_path, env_names):
+    """`stop` starts no child process, and is how a running plan is ended."""
+    from reasona import ledger
+
+    plan, workdir = _plan(tmp_path)
+    _write_project_cfg(workdir, "env:\n  REASONA-TEST: x\n")
+
+    assert main(["stop", str(plan), "--workdir", str(workdir)]) == 0
+
+    assert ledger.stop_requested(workdir, "plan")

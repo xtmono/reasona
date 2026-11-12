@@ -105,6 +105,19 @@ ci:
   #   gh  -- no local gate; the PR's GitHub CI is the only check
   checks: all
 
+# ---------------------------------------------------------------------------
+# Variables the reasona commands that start processes run with -- set in
+# reasona's own environment at startup, so agents, gates and `git`/`gh`
+# inherit them. `stop` does not read them.
+# `null` removes one. Merged by name with ~/.reasona/reasona.yml, this file
+# winning. Taken as written: `${HOME}` is not expanded. run.log names the
+# variables, never the values.
+# ---------------------------------------------------------------------------
+
+env: {}
+#  UV_CACHE_DIR: /cache/uv
+#  ANTHROPIC_API_KEY: null
+
 run_plan:                        # models: `dev-models:` above, all 7 roles
   # --- how many cycles each stage may spend ------------------------------
   review_cycles: 10              # dev <-> review rounds per unit

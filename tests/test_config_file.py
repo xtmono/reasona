@@ -870,3 +870,46 @@ def test_ci_checks_pr_with_ci_full_does_not_warn(tmp_path, capsys):
     (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  full: make ci\n  checks: pr\n")
     cli._warn_ci_checks(tmp_path)
     assert capsys.readouterr().err == ""
+
+
+# --- env: -----------------------------------------------------------------------
+
+
+def test_resolve_env_merges_the_two_layers_by_name():
+    global_cfg = {"env": {"UV_CACHE_DIR": "/global/uv", "BASERATE": "/global/baserate"}}
+    project_cfg = {"env": {"BASERATE": "/project/baserate", "ANTHROPIC_API_KEY": None}}
+
+    assert config_file.resolve_env(project_cfg, global_cfg) == {
+        "UV_CACHE_DIR": "/global/uv",
+        "BASERATE": "/project/baserate",
+        "ANTHROPIC_API_KEY": None,
+    }
+
+
+def test_resolve_env_project_null_removes_a_global_value():
+    resolved = config_file.resolve_env({"env": {"BASERATE": None}}, {"env": {"BASERATE": "/global/baserate"}})
+
+    assert resolved == {"BASERATE": None}
+
+
+def test_resolve_env_is_empty_without_the_section():
+    assert config_file.resolve_env({}, {}) == {}
+
+
+def test_resolve_env_keeps_a_value_as_written():
+    """`${VAR}` is not expanded: the value reaches the environment as text."""
+    resolved = config_file.resolve_env({"env": {"project_DIR": "${HOME}/data", "RETRIES": 3}}, {})
+
+    assert resolved == {"project_DIR": "${HOME}/data", "RETRIES": "3"}
+
+
+@pytest.mark.parametrize("section", [
+    ["BASERATE=/x"],
+    {"BASERATE": ["/x"]},
+    {"BASERATE": True},
+    {"": "/x"},
+    {"BASE RATE": "/x"},
+])
+def test_resolve_env_refuses_a_value_it_cannot_set(section):
+    with pytest.raises(config_file.ConfigError, match="env"):
+        config_file.resolve_env({"env": section}, {})

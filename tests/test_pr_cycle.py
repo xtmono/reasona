@@ -1686,6 +1686,23 @@ def test_is_docs_only_false_with_any_source_file():
     assert not _is_docs_only(["docs/a.md", "src/a.rs"])
 
 
+@pytest.mark.parametrize("files", [
+    ["config/x.yml"],           # the same format as `.yaml`
+    ["docs/notes.markdown"],    # the same format as `.md`
+    ["docs/a.md", "Cargo.lock"],
+])
+def test_is_docs_only_true_for_every_markdown_and_config_file(files):
+    assert _is_docs_only(files)
+
+
+@pytest.mark.parametrize("files", [
+    ["data/pii/tlds.txt"],      # a data file a test may read
+    ["Makefile"],
+])
+def test_is_docs_only_false_for_a_file_no_list_knows(files):
+    assert not _is_docs_only(files)
+
+
 # --- worktree guard: step scope, untrust-the-whole-step, retry+abort -------
 
 

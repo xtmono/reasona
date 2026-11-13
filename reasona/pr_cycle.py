@@ -49,7 +49,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from reasona import (
-    _shell, ci_fix, ci_gate, config_file, console, cycles_log, fix_account, ledger, memory,
+    _shell, ci_fix, ci_gate, config_file, console, cycles_log, file_kind, fix_account, ledger, memory,
     plan_compile, recurrence_judge, role_preamble, run_artifacts,
 )
 from reasona.plan import doc_move_check
@@ -67,6 +67,7 @@ from reasona.cycle_gate import (
     recheck_route,
     name_paths,
 )
+from reasona.file_kind import FileKind
 from reasona.finding_adapter import (
     MISSING_BLOCK_CAUSE,
     Disposition,
@@ -2405,15 +2406,14 @@ def _finding_files(findings) -> set[str]:
     return {f.path for f in findings if f.path}
 
 
-# worker.md's Bug + compliance scan: "no source path in pr_files
-# (docs/config-only: .md/.toml/.yaml/.json)" -- the exact set it names,
-# not a broader "anything non-source" guess.
-_DOCS_ONLY_EXTENSIONS = frozenset({".md", ".toml", ".yaml", ".json"})
+_DOCS_OR_CONFIG = (FileKind.MARKDOWN, FileKind.CONFIG)
 
 
 def _is_docs_only(files: list[str] | None) -> bool:
-    """True only when EVERY one of the unit's own declared `files:` has a
-    docs/config extension. No declared files at all is NOT docs-only --
+    """True only when EVERY one of the unit's own declared `files:` is
+    markdown or config (`file_kind`): worker.md's Bug + compliance scan
+    skips bugbot when no source path is in pr_files. A file no list knows
+    (`data/pii/tlds.txt`) is not docs-only: a scan reads it. No declared files at all is NOT docs-only --
     that just means the plan omitted the metadata, not that the unit is
     known to touch nothing but docs, so bugbot still runs (the safe
     default: dispatching an unnecessary scan costs a cycle, skipping a
@@ -2421,7 +2421,7 @@ def _is_docs_only(files: list[str] | None) -> bool:
     """
     if not files:
         return False
-    return all(Path(f).suffix.lower() in _DOCS_ONLY_EXTENSIONS for f in files)
+    return all(file_kind.kind(f) in _DOCS_OR_CONFIG for f in files)
 
 
 

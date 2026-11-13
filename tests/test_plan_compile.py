@@ -264,6 +264,7 @@ def test_an_entry_that_may_hold_source_is_source(entry, tree):
     "docs/a.md", "config/x.yaml", "docs/*.md",
     "Makefile",    # an extensionless file the tree holds
     ".gitignore",  # so is a dotfile
+    "data/pii/tlds.txt", "migrations/001_init.sql", "scripts/run.sh",  # files no language owns
 ])
 def test_a_doc_or_config_entry_is_not_source(entry, tree):
     assert not is_source(entry, tree)

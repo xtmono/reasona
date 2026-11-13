@@ -36,8 +36,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from reasona import final_phase, ledger, plan_compile, worktree
+from reasona.file_kind import FileKind, kind
 from reasona.plan import doc_move_check
-from reasona.plan_compile import _SOURCE_EXT
 
 # Backtick-quoted spans are how a plan document names a concrete artifact.
 # Bounded length so a backticked prose sentence is not mistaken for an
@@ -79,7 +79,7 @@ _BEHAVIOR_DIRS = (".github/workflows/",)
 
 def _scoped(path: str) -> bool:
     """Whether the scope report counts `path` at all."""
-    return Path(path).suffix.lower() in _SOURCE_EXT or path.startswith(_BEHAVIOR_DIRS)
+    return kind(path) is FileKind.SOURCE or path.startswith(_BEHAVIOR_DIRS)
 
 # The plan documents themselves are not evidence that a plan was
 # implemented -- a name appearing only in the plan that promised it is

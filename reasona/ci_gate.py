@@ -28,7 +28,7 @@ whose fast/full commands are unknown or absent.
 build or test; running `ci.fast`/`ci.full` against it would try to
 compile/test a diff that touches no source at all. `classify_change()`
 mirrors dev-ralf/gh-pr's own three-way split (SKILL.md §4): **source**
-(any file outside `_NON_SOURCE_EXTENSIONS`) runs `ci.fast`/`ci.full` as
+(any file `file_kind` calls source or does not know) runs `ci.fast`/`ci.full` as
 before; **doc** (markdown present, no source) runs `ci.doc` in its place
 -- never as a fallback between the two, and never falling back to
 `ci.fast`/`ci.full` when `ci.doc` itself is unconfigured (that would run a
@@ -65,22 +65,14 @@ from pathlib import Path
 from reasona import config_file, console
 from reasona.agent import runner
 from reasona.config_file import RUN_PLAN_DEFAULTS
+from reasona.file_kind import FileKind, kind
 
-# worker.md's markdown-only CI substitution: "*.md only -> ci.doc, not
-# ci.fast/ci.full". `.markdown` included alongside `.md` -- both are the
-# same format, just a less common extension for it.
-_MARKDOWN_EXTENSIONS = frozenset({".md", ".markdown"})
 
-# dev-ralf/gh-pr SKILL.md §4 is an LLM-followed instruction, so its
-# "source code ... when a non-markdown file's build impact is genuinely
-# unclear, treat it as source" is a judgment call a human/model makes per
-# diff. This module is plain code, not an LLM-interpreted skill, so that
-# judgment becomes a fixed extension allowlist instead: anything with an
-# extension NOT in this set counts as source. The non-markdown members
-# mirror `pr_cycle._DOCS_ONLY_EXTENSIONS`'s own reasoning (config/manifest
-# files that do not themselves get built or tested), plus `.lock` (a
-# generated artifact, not source either).
-_NON_SOURCE_EXTENSIONS = _MARKDOWN_EXTENSIONS | frozenset({".toml", ".yaml", ".yml", ".json", ".lock"})
+# What CI builds: source, and any file `file_kind` does not know -- a test
+# may read `data/pii/tlds.txt`, and a `Makefile` changes every target.
+# dev-ralf/gh-pr SKILL.md §4 says the same to its LLM: "when a non-markdown
+# file's build impact is genuinely unclear, treat it as source".
+_BUILT = (FileKind.SOURCE, FileKind.OTHER)
 
 
 def _git_lines(args: list[str], workdir: Path) -> list[str]:
@@ -147,9 +139,9 @@ def classify_change(workdir: Path, base_branch: str | None) -> str:
     changed = changed_files(workdir, base_branch)
     if not changed:
         return "neither"
-    if any(Path(f).suffix.lower() not in _NON_SOURCE_EXTENSIONS for f in changed):
+    if any(kind(f) in _BUILT for f in changed):
         return "source"
-    if any(Path(f).suffix.lower() in _MARKDOWN_EXTENSIONS for f in changed):
+    if any(kind(f) is FileKind.MARKDOWN for f in changed):
         return "doc"
     return "neither"
 
@@ -164,7 +156,7 @@ def merged_into_own_source(workdir: Path, pre_merge: str, base_branch: str) -> b
     nothing, or a `git` failure, reads as no."""
     incoming = set(_git_lines(["diff", "--name-only", pre_merge, "HEAD"], workdir))
     own = set(_git_lines(["diff", "--name-only", f"{base_branch}...HEAD"], workdir))
-    return any(Path(f).suffix.lower() not in _NON_SOURCE_EXTENSIONS for f in incoming & own)
+    return any(kind(f) in _BUILT for f in incoming & own)
 
 class CiScope(Enum):
     """Where a local gate sits relative to the PR, which is what `ci.checks`

@@ -302,6 +302,15 @@ def test_a_file_under_a_declared_directory_or_glob_is_not_reported():
     assert r.clean
 
 
+def test_scope_divergence_leaves_out_a_file_no_language_owns():
+    """A data file (`tlds.txt`) is out of the scope report; a CI workflow
+    is in it, as it changes what every PR runs."""
+    r = plan_report.scope_divergence([
+        _outcome("pr-1", ["src/a.py"], ["src/a.py", "data/tlds.txt", ".github/workflows/ci.yml"]),
+    ])
+    assert r.undeclared == {"pr-1": [".github/workflows/ci.yml"]}
+
+
 # --- cross-unit conflicts --------------------------------------------------
 
 def test_two_units_sharing_an_undeclared_path_is_a_conflict():

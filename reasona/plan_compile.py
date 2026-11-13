@@ -30,6 +30,7 @@ import yaml
 
 from reasona import ledger
 from reasona.acceptance import AcceptanceCriterion, parse_criteria
+from reasona.file_kind import FileKind, kind
 from reasona.model_config import ResolvedModel
 
 _PR_HEADING_RE = re.compile(r"^## PR (?P<index>[\w.]+):\s*(?P<title>.+)$", re.MULTILINE)
@@ -102,14 +103,6 @@ def covers(path: str, declared: list[str]) -> bool:
     return False
 
 
-#: Extensions that make a changed path source -- a docs or config file is
-#: not (dev-ralf `scope_report.py`'s SOURCE_EXT).
-_SOURCE_EXT = (
-    ".rs", ".py", ".go", ".ts", ".tsx", ".js", ".java", ".kt", ".rb",
-    ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".swift", ".scala",
-)
-
-
 def is_source(entry: str, root: Path | None) -> bool:
     """Whether a `files:` entry may hold source. A directory or a glob
     naming no extension counts: the files under it are unknown here
@@ -117,9 +110,10 @@ def is_source(entry: str, root: Path | None) -> bool:
     repository `root` holds as a file does not (`Makefile`, `.gitignore`);
     one it does not hold yet may be a directory a unit creates, and so
     may any entry when there is no `root` to consult."""
-    suffix = Path(entry.rstrip("/")).suffix.lower()
-    if suffix:
-        return suffix in _SOURCE_EXT
+    # A file `file_kind` does not know (`data/pii/tlds.txt`) is not source
+    # here: units may share it, and the merge build checks the result.
+    if Path(entry.rstrip("/")).suffix:
+        return kind(entry) is FileKind.SOURCE
 
     if root is None or entry.endswith("/") or any(c in entry for c in _GLOB_CHARS):
         return True

@@ -327,6 +327,19 @@ def test_classify_change_is_neither_for_config_only_changes(tmp_path):
     assert ci_gate.classify_change(repo, "base") == "neither"
 
 
+@pytest.mark.parametrize(("path", "kind"), [
+    ("data/pii/tlds.txt", "source"),     # a data file a test may read
+    ("migrations/001_init.sql", "source"),
+    ("Makefile", "source"),              # no extension
+    ("Cargo.lock", "neither"),           # a lockfile is config
+    ("docs/notes.markdown", "doc"),
+])
+def test_classify_change_runs_ci_for_a_file_it_does_not_know(tmp_path, path, kind):
+    repo = _base_repo(tmp_path)
+    _commit_file(repo, path, "x\n")
+    assert ci_gate.classify_change(repo, "base") == kind
+
+
 def test_classify_change_is_neither_when_nothing_changed(tmp_path):
     repo = _base_repo(tmp_path)
     assert ci_gate.classify_change(repo, "base") == "neither"

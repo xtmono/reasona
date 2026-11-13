@@ -1007,3 +1007,34 @@ def test_read_only_paths_refuses_the_main_checkout(tmp_path, entry):
 def test_read_only_paths_refusal_names_the_layer(tmp_path):
     with pytest.raises(config_file.ConfigError, match="global reasona.yml"):
         config_file.resolve_read_only_paths({}, {"read_only_paths": ["relative"]}, tmp_path)
+
+
+# --- run_plan.shared_source_exempt: --------------------------------------------
+
+
+def _exempt(value) -> dict:
+    return {"run_plan": {"shared_source_exempt": value}}
+
+
+def test_shared_source_exempt_project_list_replaces_the_global_one():
+    resolved = config_file.shared_source_exempt(_exempt(["*/tests/it/main.rs"]), _exempt(["src/lib.rs"]))
+
+    assert resolved == ("*/tests/it/main.rs",)
+
+
+def test_shared_source_exempt_global_list_applies_when_the_project_has_none():
+    assert config_file.shared_source_exempt({"run_plan": {}}, _exempt(["src/lib.rs"])) == ("src/lib.rs",)
+
+
+def test_shared_source_exempt_empty_project_list_turns_the_global_one_off():
+    assert config_file.shared_source_exempt(_exempt([]), _exempt(["src/lib.rs"])) == ()
+
+
+def test_shared_source_exempt_is_empty_without_the_key():
+    assert config_file.shared_source_exempt({}, {}) == ()
+
+
+@pytest.mark.parametrize("value", ["*/tests/it/main.rs", None, [""], [3]])
+def test_shared_source_exempt_rejects_anything_but_a_list_of_paths(value):
+    with pytest.raises(config_file.ConfigError, match="shared_source_exempt"):
+        config_file.shared_source_exempt(_exempt(value), {})

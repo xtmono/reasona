@@ -298,7 +298,7 @@ def _longest_chain(graph: dict[str, list[str]]) -> list[str]:
 
 def _shared_source(
     graph: dict[str, list[str]], files_of: dict[str, list[str]], root: Path | None,
-    reach: dict[str, set[str]], indices: set[str],
+    reach: dict[str, set[str]], indices: set[str], exempt: tuple[str, ...],
 ) -> list[str]:
     """One advisory for every source file PRs share: reasona runs at most
     `run_plan.shared_source_job` of them at a time. A line per file names its PRs, the pairs no depends_on
@@ -316,7 +316,7 @@ def _shared_source(
     unordered: dict[str, list[tuple[str, str]]] = {}
     for a, b in itertools.combinations(files_of, 2):
         ordered = b in reach.get(a, set()) or a in reach.get(b, set())
-        for p in overlap(files_of[a], files_of[b]):
+        for p in overlap(files_of[a], files_of[b], exempt=exempt):
             if not is_source(p, root):
                 continue
             sharers.setdefault(p, set()).update((a, b))
@@ -432,11 +432,12 @@ def stale_plan_citations(path: str) -> list[str]:
     return out
 
 
-def check(path: str, root: Path | None = None) -> dict:
+def check(path: str, root: Path | None = None, *, exempt: tuple[str, ...] = ()) -> dict:
     """The structure report for the plan at `path`. `root` is the target
     repository its `files:` entries are judged against for the shared-file
     advisories (`is_source()`); with none, an extensionless entry counts
-    as source."""
+    as source. An entry `exempt` covers (`run_plan.shared_source_exempt`)
+    is in none of them: PRs may share it freely."""
     v: list[str] = []
     d = parse(path)
 
@@ -545,7 +546,7 @@ def check(path: str, root: Path | None = None) -> dict:
     for a, b in itertools.combinations(sorted(idx_set), 2):
         if b in reach.get(a, set()) or a in reach.get(b, set()):
             continue
-        shared = overlap(files_of.get(a, []), files_of.get(b, []))
+        shared = overlap(files_of.get(a, []), files_of.get(b, []), exempt=exempt)
         if shared and not any(is_source(p, root) for p in shared):
             adv.append(
                 f"PR {a} and PR {b} share non-source {sorted(shared)} -- they run "
@@ -558,7 +559,7 @@ def check(path: str, root: Path | None = None) -> dict:
     # a parallel wave unless the later PR needs what the earlier one adds.
     for b in sorted(graph):
         for a in sorted(set(graph[b])):
-            shared = overlap(files_of.get(a, []), files_of.get(b, []))
+            shared = overlap(files_of.get(a, []), files_of.get(b, []), exempt=exempt)
             if shared and not any(is_source(p, root) for p in shared):
                 adv.append(
                     f"PR {b} depends_on {a} shares only non-source {sorted(shared)} -- "
@@ -577,7 +578,7 @@ def check(path: str, root: Path | None = None) -> dict:
             )
 
     # Last: one block that would otherwise bury the advisories above.
-    adv += _shared_source(graph, files_of, root, reach, idx_set)
+    adv += _shared_source(graph, files_of, root, reach, idx_set, exempt)
 
     waves = [] if _has_cycle(graph) else _waves(graph)
     dag = {

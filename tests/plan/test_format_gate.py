@@ -1,6 +1,8 @@
 import os
 import subprocess
 
+import pytest
+
 from reasona.agent import runner
 from reasona.plan import format_gate
 from reasona.plan.format_gate import advisories, gate
@@ -157,3 +159,28 @@ def test_a_lint_that_runs_past_its_timeout_is_skipped_with_what_it_started(tmp_p
     assert r["verdict"] == "PASS"
     assert r["lint"] == {"tool": "markdownlint-cli2", "ok": True, "output": "lint: skipped (timed out after 1s)"}
     assert gone_within(int(pidfile.read_text()), 3)
+
+
+#: Two units adding a `mod` line to one test binary, with no edge between them.
+SHARED_TEST_MAIN = DOC_EDGE.replace("docs/a.md", "crates/x/tests/it/main.rs").replace("    depends_on: [1]\n", "")
+
+
+def _repo_exempting_test_main(tmp_path, exempt: str):
+    repo = tmp_path / "repo"
+    (repo / ".reasona").mkdir(parents=True)
+    (repo / ".reasona" / "reasona.yml").write_text(f"run_plan:\n  shared_source_exempt: {exempt}\n")
+    p = repo / "plan.md"
+    p.write_text(SHARED_TEST_MAIN, encoding="utf-8")
+    return p, repo
+
+
+@pytest.mark.parametrize(("exempt", "reported"), [
+    ('["*/tests/it/main.rs"]', False),
+    ("[]", True),
+])
+def test_advisories_leave_out_a_file_the_repository_exempts(tmp_path, monkeypatch, exempt, reported):
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    p, repo = _repo_exempting_test_main(tmp_path, exempt)
+
+    assert any("share source" in a for a in advisories(p, repo)) is reported
+    assert any("share source" in a for a in gate(p, repo)["advisories"]) is reported

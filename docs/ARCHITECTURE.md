@@ -16625,3 +16625,39 @@ nothing; a refused commit leaves nothing staged and says why), `tests/test_final
 commits the staged edit that blocked the merge and merges; without one its reason is unchanged;
 `run_sync_cycle()` commits before taking the pre-merge head and does not report base changing the unit's
 files).
+
+## 3.371 `run_plan.shared_source_exempt` names source files units share freely
+
+project-a merges each crate's integration tests into one binary: `<crate>/tests/it/main.rs` registers every
+test file as `mod <name>;`, and a unit that adds a test adds one line there. The file is `.rs`, so
+`is_source()` reads it as source. Every unit adding a test to one crate then shares a source file, and at
+most `shared_source_job` (§3.325) of them ran at once: under `--job 12`, about 3. The lines are independent.
+Git merges two of them at different places, and the sync's dev keeps both when they land at one place. Raising
+`shared_source_job` was rejected because it lifts the limit for every source file.
+
+- `run_plan.shared_source_exempt` lists `files:` paths or globs (`["*/tests/it/main.rs"]`), read from the
+  project file, else the global one (`config_file.shared_source_exempt()`). The project list replaces the
+  global one; `[]` turns it off. Anything but a list of non-empty text is an error.
+- `plan_compile.overlap()` leaves out a shared entry the list covers. Its two users that judge parallelism
+  take the list: `orchestrate._at_source_cap()` (the run-plan limit, read once at start with
+  `shared_source_job`) and `check_plan.check()` (the shared-source advisory and both shared non-source
+  advisories, through `format_gate.gate()` and `format_gate.advisories()`). A directory holding an exempt
+  file is still shared: it holds other files too.
+- The exempt file is still not a document. It stays a unit's declared file and source everywhere else:
+  `is_source()` and its extension list are unchanged, so the fix-scope check, the fix prompt's rules and
+  the CI kind are as before.
+- A clean merge into the exempt file still runs `ci.fast` before the unit ships
+  (`ci_gate.merged_into_own_source()` reads source from the change, not from this list).
+- The `share non-source` pair advisory leaves the file out too. Read as non-source, it would print one line
+  for every two units adding a test: 66 lines for 12 units, about a file that needs no order.
+- `plan-format.md` is unchanged. A plan author does not see the list, and its SHARED HELPER rule may still
+  propose one foundation PR for such a file. The repository's own guide states its exception.
+
+Tests: `tests/test_config_file.py` (project replaces global; global applies alone; `[]` turns it off; no key
+is empty; a bare string, null, an empty entry and a number refused), `tests/test_plan_compile.py` (an exempt
+entry is not shared, and is shared without the list; a directory over the exempt file shares nothing, and a
+directory shared as a whole still does), `tests/test_orchestrate.py` (only the exempt file shared does not
+reach the cap and one source file beside it does; with a cap of 1 two units sharing only an exempt file run
+at once), `tests/plan/test_check_plan.py` (no advisory with the list, with and without an edge; the
+shared-source advisory without it), `tests/plan/test_format_gate.py` (`advisories()` and `gate()` read the
+list from the repository's file; `[]` reports the file).

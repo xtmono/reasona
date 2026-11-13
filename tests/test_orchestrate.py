@@ -5246,3 +5246,36 @@ def test_each_unit_s_cycle_gets_only_its_own_shared_sections(tmp_path):
     shared = {c["stage_name"]: c["pr_shared"] for c in cycle_fn.calls}
     assert list(shared["pr-2"]) == ["docs-move"]
     assert shared["pr-1"] == {} and shared["pr-3"] == {}
+
+
+@pytest.mark.parametrize(("b", "shares"), [
+    (["crates/x/tests/it/main.rs"], False),                         # only the exempt file
+    (["crates/x/tests/it/main.rs", "crates/x/src/lib.rs"], True),   # and a source file beside it
+])
+def test_an_exempt_file_does_not_count_toward_the_source_cap(tmp_path, b, shares):
+    a = ["crates/x/tests/it/main.rs", "crates/x/src/lib.rs"]
+    unit = lambda files: SimpleNamespace(unit=SimpleNamespace(files=files))
+
+    assert orchestrate._at_source_cap(unit(a), [unit(b)], 1, tmp_path, ("*/tests/it/main.rs",)) is shares
+
+
+def test_units_sharing_only_an_exempt_file_run_at_once(tmp_path):
+    """`run_plan.shared_source_exempt` names the shared file: with a cap
+    of 1, pr-2 and pr-3 must both reach the barrier."""
+    import threading
+
+    repo = _repo_with_shared_source_job(tmp_path, 1)
+    with (repo / ".reasona" / "reasona.yml").open("a") as f:
+        f.write('  shared_source_exempt: ["crates/*/src/shared.rs"]\n')
+    barrier = threading.Barrier(2, timeout=5)
+
+    def cycle_fn(**kw):
+        if kw["stage_name"] in ("pr-2", "pr-3"):
+            barrier.wait()
+        return _pass_cycle()
+
+    def ship_fn(workdir, stage_name, **kw):
+        return _pass_ship()
+
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=SHARED_FILE_PLAN, job=2, workdir_override=repo)
+    assert result.passed

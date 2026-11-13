@@ -417,7 +417,9 @@ def order_units(units: list[UnitPlan]) -> list[UnitPlan]:
     return ordered
 
 
-def _at_source_cap(up: UnitPlan, running: list[UnitPlan], cap: int, root: Path) -> bool:
+def _at_source_cap(
+    up: UnitPlan, running: list[UnitPlan], cap: int, root: Path, exempt: tuple[str, ...] = (),
+) -> bool:
     """dev-ralf's implicit DAG edge (execution-plan.md), widened: whether
     some `files:` entry of `up` that holds source (not docs/config) is
     already declared by `cap` running units with no explicit `depends_on`
@@ -429,14 +431,18 @@ def _at_source_cap(up: UnitPlan, running: list[UnitPlan], cap: int, root: Path) 
     no extension counts as source unless `root` holds it as a file
     (`is_source()`) -- the same judgment `check_plan.py`'s advisories
     make, so the plan review and this scheduling guard never disagree on
-    what two units share.
+    what two units share. An entry `exempt` covers is never shared
+    (`run_plan.shared_source_exempt`).
 
     Units sharing a file may conflict when the later one syncs; the sync
     resolves that, and a clean merge into a unit's own source is built
     before it ships (`ci_gate.merged_into_own_source()`).
     """
     for entry in up.unit.files:
-        sharing = sum(1 for r in running if any(is_source(p, root) for p in overlap([entry], r.unit.files)))
+        sharing = sum(
+            1 for r in running
+            if any(is_source(p, root) for p in overlap([entry], r.unit.files, exempt=exempt))
+        )
         if sharing >= cap:
             return True
     return False
@@ -2139,10 +2145,11 @@ def _run_units_concurrently(
     # keeps the value it was called with for the whole scheduler run.
     live_job = job is None
     # Read once: how many units may edit one source file at once.
+    project_cfg, global_cfg = config_file.load_project(workdir), config_file.load_global()
     shared_source_job = max(1, config_file.resolve_option(
-        config_file.RUN_PLAN, "shared_source_job",
-        project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
+        config_file.RUN_PLAN, "shared_source_job", project_cfg=project_cfg, global_cfg=global_cfg,
     ))
+    shared_source_exempt = config_file.shared_source_exempt(project_cfg, global_cfg)
 
     def _settle(up: UnitPlan, outcome: UnitOutcome) -> None:
         with lock:
@@ -2309,6 +2316,7 @@ def _run_units_concurrently(
                 # a unit sharing the file finishes and frees its slot.
                 source_conflict = _at_source_cap(
                     up, [units_by_index[idx] for idx in in_flight], shared_source_job, workdir,
+                    shared_source_exempt,
                 )
                 # `max(1, job)`: a cap below 1 is floored to 1, never a
                 # round that dispatches nothing -- without the floor an

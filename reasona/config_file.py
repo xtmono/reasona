@@ -362,6 +362,28 @@ def lifecycle_command(name: str, project_cfg: dict, global_cfg: dict) -> str | N
     return None
 
 
+def shared_source_exempt(project_cfg: dict, global_cfg: dict) -> tuple[str, ...]:
+    """`run_plan.shared_source_exempt`: the `files:` paths and globs units
+    may share without counting toward `shared_source_job` or the plan's
+    shared-file advisories. The project list replaces the global one; an
+    empty one turns it off.
+
+        run_plan:
+          shared_source_exempt: ["*/tests/it/main.rs"]
+
+    Read from the files only, like `ci:`: which file every unit appends
+    to is the repository's shape, not one run's."""
+    for cfg, source in ((project_cfg, "project .reasona/reasona.yml"), (global_cfg, "global reasona.yml")):
+        section = cfg.get(RUN_PLAN.section)
+        if not isinstance(section, dict) or "shared_source_exempt" not in section:
+            continue
+        entries = section["shared_source_exempt"]
+        if not isinstance(entries, list) or not all(isinstance(e, str) and e.strip() for e in entries):
+            raise ConfigError(f"{source}: run_plan.shared_source_exempt must be a list of paths or globs")
+        return tuple(e.strip() for e in entries)
+    return ()
+
+
 #: A name `env:` may set: what a shell accepts in `export NAME=...`.
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 

@@ -406,7 +406,7 @@ def test_consolidation_is_given_the_format_gate_advisories(tmp_path, monkeypatch
     _no_lint(monkeypatch)
     monkeypatch.setattr(
         orchestrate.check_plan, "check",
-        lambda path, root=None: {"verdict": "PASS", "violations": [], "advisories": ["an advisory for consolidation"]},
+        lambda path, root=None, exempt=(): {"verdict": "PASS", "violations": [], "advisories": ["an advisory for consolidation"]},
     )
     prompts = []
 
@@ -3367,7 +3367,7 @@ def test_plan_reviewers_are_given_the_format_gate_advisories(tmp_path, monkeypat
     orchestrate.setup(paths)
     monkeypatch.setattr(
         orchestrate.check_plan, "check",
-        lambda path, root=None: {"verdict": "PASS", "violations": [], "advisories": ["an advisory for the reviewer"]},
+        lambda path, root=None, exempt=(): {"verdict": "PASS", "violations": [], "advisories": ["an advisory for the reviewer"]},
     )
     prompts = []
 

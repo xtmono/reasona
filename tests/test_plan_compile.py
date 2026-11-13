@@ -403,3 +403,23 @@ def test_two_sections_under_one_shared_key_are_a_plan_error():
     _, errors = plan_compile.parse_manifest_units(_SHARED_PLAN.replace("[shared: docs-move]", "[shared: cross]"))
 
     assert "shared key `cross` heads more than one section" in errors
+
+
+#: A crate's single test binary: every unit adding a test adds one `mod` line.
+TEST_MAIN = "crates/x/tests/it/main.rs"
+TEST_MAIN_EXEMPT = ("*/tests/it/main.rs",)
+
+
+def test_an_exempt_entry_is_not_shared():
+    files = [TEST_MAIN, "crates/x/src/lib.rs"]
+
+    assert overlap(files, files, exempt=TEST_MAIN_EXEMPT) == {"crates/x/src/lib.rs"}
+    assert overlap(files, files) == set(files)
+
+
+@pytest.mark.parametrize(("a", "b", "shared"), [
+    (["crates/x/tests/"], [TEST_MAIN], set()),                        # the narrower entry is exempt
+    (["crates/x/tests/"], ["crates/x/tests/"], {"crates/x/tests/"}),  # the directory holds other files
+])
+def test_an_exempt_file_leaves_the_directory_holding_it_shared(a, b, shared):
+    assert overlap(a, b, exempt=TEST_MAIN_EXEMPT) == shared

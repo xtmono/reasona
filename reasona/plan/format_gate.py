@@ -20,7 +20,7 @@ import shlex
 import shutil
 from pathlib import Path
 
-from reasona import worktree
+from reasona import config_file, worktree
 from reasona.agent import runner
 from reasona.plan import check_plan, doc_move_check
 from reasona.plan.check_plan import check
@@ -88,6 +88,12 @@ def _lint_with(plan_file: Path, repo_root: Path) -> dict:
     return {"tool": None, "ok": True, "output": "lint: skipped (no markdownlint-cli2, no make lint-md)"}
 
 
+def _exempt(root: Path) -> tuple[str, ...]:
+    """The paths `root`'s run-plan lets units share (`run_plan.shared_source_exempt`):
+    the plan check judges sharing as the scheduler will."""
+    return config_file.shared_source_exempt(config_file.load_project(root), config_file.load_global())
+
+
 def gate(plan_file: str | Path, repo_root: str | Path | None = None) -> dict:
     """Run the full format gate; return the `check_plan` report plus a `lint` key.
 
@@ -101,7 +107,7 @@ def gate(plan_file: str | Path, repo_root: str | Path | None = None) -> dict:
     else:
         repo_root = Path(repo_root)
 
-    report = check(str(plan_file), repo_root)
+    report = check(str(plan_file), repo_root, exempt=_exempt(repo_root))
     lint = _lint(plan_file, repo_root)
     report["lint"] = lint
     if not lint["ok"]:
@@ -115,6 +121,8 @@ def advisories(plan_file: str | Path, workdir: str | Path) -> list[str]:
     advisories plus `doc_move_check`'s. The one list consolidate, the plan
     reviewers, `make-prd` and `compile-plan` all show."""
     plan_file = str(plan_file)
-    return check_plan.check(plan_file, Path(workdir)).get("advisories", []) + doc_move_check.check(plan_file, workdir)
+    root = Path(workdir)
+    shared = check_plan.check(plan_file, root, exempt=_exempt(root)).get("advisories", [])
+    return shared + doc_move_check.check(plan_file, workdir)
 
 

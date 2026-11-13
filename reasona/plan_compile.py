@@ -126,10 +126,15 @@ def is_source(entry: str, root: Path | None) -> bool:
     return not (root / entry).is_file()
 
 
-def overlap(a: list[str], b: list[str]) -> set[str]:
+def overlap(a: list[str], b: list[str], *, exempt: tuple[str, ...] = ()) -> set[str]:
     """The entries two `files:` lists share: the same entry, or the
     narrower of two where one covers the other (`crates/x/src/` and
-    `crates/x/src/lib.rs` share `crates/x/src/lib.rs`)."""
+    `crates/x/src/lib.rs` share `crates/x/src/lib.rs`).
+
+    An entry `exempt` covers (`run_plan.shared_source_exempt`) is never
+    shared: `crates/x/tests/it/main.rs` under `*/tests/it/main.rs`, where
+    every unit adding a test appends its own `mod` line. A directory
+    holding it still is -- it holds other files too."""
     shared = set()
     for x in a:
         for y in b:
@@ -137,7 +142,7 @@ def overlap(a: list[str], b: list[str]) -> set[str]:
                 shared.add(x)
             elif covers(y, [x]):
                 shared.add(y)
-    return shared
+    return {p for p in shared if not covers(p, list(exempt))}
 
 
 class PlanError(ValueError):

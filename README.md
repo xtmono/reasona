@@ -353,7 +353,12 @@ agent name, ordered second in the list, not a special marker. `run-plan
 --job K` (default 12) runs up to `K` independent PR units concurrently;
 `--job 1` runs them one at a time, in dependency order. Of those, at most
 `run_plan: shared_source_job` (default 3) edit one declared source file at
-once; 1 runs units sharing a source file one at a time.
+once; 1 runs units sharing a source file one at a time. A path or glob listed
+in `run_plan: shared_source_exempt` is shared freely: it counts toward that
+limit nowhere, and the plan check reports no PRs for sharing it. It suits a
+source file every unit appends one independent line to, such as a test
+binary's `mod` list (`shared_source_exempt: ["*/tests/it/main.rs"]`). The
+project list replaces the global one; `[]` turns it off.
 
 ## Prompt profiles
 
@@ -778,6 +783,7 @@ run_plan:
   base: origin/main
   job: 12               # max PR units at once
   shared_source_job: 3  # of those, units editing one source file
+  shared_source_exempt: []  # source paths/globs units share freely
   quiet: false
   dashboard_port: 8765
 ship_plan:

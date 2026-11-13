@@ -176,6 +176,7 @@ run_plan:                        # models: `dev-models:` above, all 7 roles
   head: HEAD                     # ref this run starts from
   job: 12                        # PR units in flight at once
   shared_source_job: 3           # of those, units editing one source file; 1 = one at a time
+  shared_source_exempt: []       # source paths/globs units share freely, e.g. ["*/tests/it/main.rs"]
   rundir: ""                     # where logs go; empty = derive from the workdir
 
   # --- how far the run goes ------------------------------------------------

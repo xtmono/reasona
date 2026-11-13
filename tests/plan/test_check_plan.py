@@ -738,3 +738,21 @@ def test_decided_keeps_matching_wherever_it_appears(tmp_path):
     r = check(str(p))
     assert r["open_decisions"]["decided"] == 2
     assert r["open_decisions"]["undecided"] == []
+
+
+@pytest.mark.parametrize("deps", [[], [1]])
+def test_prs_sharing_only_an_exempt_file_get_no_shared_file_advisory(tmp_path, deps):
+    """Every unit adding a test adds a `mod` line to its crate's
+    `tests/it/main.rs`: a line per pair would bury the plan's other
+    advisories, and the pair runs at once anyway."""
+    units = _pr(1, "T", files=["crates/x/tests/it/main.rs"]) + _pr(
+        2, "T", deps=deps, files=["crates/x/tests/it/main.rs"],
+    )
+    p = tmp_path / "plan.md"
+    p.write_text(_plan(units, _section(1, "T") + _section(2, "T")), encoding="utf-8")
+
+    exempt = check(str(p), tmp_path, exempt=("*/tests/it/main.rs",))["advisories"]
+    plain = check(str(p), tmp_path)["advisories"]
+
+    assert not any("crates/x/tests/it/main.rs" in a for a in exempt)
+    assert any("crates/x/tests/it/main.rs" in a for a in plain) is not bool(deps)

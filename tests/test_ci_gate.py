@@ -256,26 +256,6 @@ def test_a_passing_run_has_no_headline():
     assert ci_gate.CiRun(ci_gate.CiOutcome.PASS, "error: printed by a passing test\n").headline == ""
 
 
-def test_is_markdown_only_true_when_every_file_is_md():
-    assert ci_gate.is_markdown_only(["README.md", "docs/plan.md"]) is True
-
-
-def test_is_markdown_only_true_for_the_markdown_extension_too():
-    assert ci_gate.is_markdown_only(["notes.markdown"]) is True
-
-
-def test_is_markdown_only_false_when_any_file_is_not_markdown():
-    assert ci_gate.is_markdown_only(["README.md", "src/main.rs"]) is False
-
-
-def test_is_markdown_only_false_when_files_list_is_empty_or_none():
-    # No declared files is not known-markdown-only -- the safe default is
-    # the normal ci.fast/ci.full gate, matching _is_docs_only()'s own
-    # reasoning in pr_cycle.py.
-    assert ci_gate.is_markdown_only([]) is False
-    assert ci_gate.is_markdown_only(None) is False
-
-
 # --- changed_files / classify_change: live-diff, three-way ------------------
 
 def _base_repo(tmp_path):
@@ -353,8 +333,7 @@ def test_classify_change_is_neither_when_nothing_changed(tmp_path):
 
 
 def test_classify_change_is_source_when_base_branch_is_none():
-    # No base branch to diff against -- the safe default, matching
-    # is_markdown_only()'s own "no info -> run the normal gate" rule.
+    # No base branch to diff against -- the safe default runs the normal gate.
     assert ci_gate.classify_change(Path("/nonexistent"), None) == "source"
 
 

@@ -24,7 +24,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from reasona import role_preamble
 from reasona.finding_adapter import DispositionBasis
 from reasona.plan_compile import is_source
 from reasona.squash import CC_TYPES
@@ -102,11 +101,8 @@ def dev_task(
     shared: Mapping[str, str] | None = None,
 ) -> str:
     """The cycle-0 (initial implementation) task body, WITHOUT the invariant
-    preamble -- for a caller that already applies `role_preamble.prefix()`
-    itself (`pr_cycle._build_role_description` wraps every role uniformly
-    in one place; calling `build_dev_prompt()` there would duplicate the
-    preamble verbatim). `build_dev_prompt()` below is this plus that wrap,
-    for a caller with no wrapping step of its own.
+    preamble: `pr_cycle._build_role_description` wraps every role in
+    `role_preamble.prefix()` in one place.
 
     Ported from dev-ralf `reference/dispatch.md` -> *`$DEV_PROMPT` skeleton*
     -> *Cycle 0*; the structural constraints that skeleton repeats inline
@@ -134,12 +130,6 @@ def dev_task(
         ]
     )
     return _with_addendum(task, addendum)
-
-
-def build_dev_prompt(**kwargs) -> str:
-    """`dev_task()` plus the invariant preamble, for a caller with no
-    wrapping step of its own."""
-    return role_preamble.prefix(dev_task(**kwargs), "dev")
 
 
 def _prior_cycle_lines(entry: dict) -> list[str]:
@@ -605,8 +595,3 @@ def fix_task(
     ]
     return _with_addendum("\n".join(lines).rstrip("\n"), addendum)
 
-
-def build_fix_prompt(**kwargs) -> str:
-    """`fix_task()` plus the invariant preamble, for a caller with no
-    wrapping step of its own."""
-    return role_preamble.prefix(fix_task(**kwargs), "dev")

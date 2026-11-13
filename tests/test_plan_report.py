@@ -309,7 +309,7 @@ def test_two_units_sharing_an_undeclared_path_is_a_conflict():
         _outcome("pr-1", ["src/a.py"], ["src/a.py", "src/shared.py"]),
         _outcome("pr-2", ["src/c.py"], ["src/c.py", "src/shared.py"]),
     ]
-    conflicts = plan_report.cross_unit_conflicts(outcomes)
+    conflicts = plan_report.scope_divergence(outcomes).conflicts
     assert conflicts == {"src/shared.py": ["pr-1", "pr-2"]}
 
 
@@ -320,7 +320,7 @@ def test_two_units_sharing_a_path_ONE_of_which_declared_it_is_still_a_conflict()
         _outcome("pr-1", ["src/shared.py"], ["src/a.py", "src/shared.py"]),
         _outcome("pr-2", ["src/c.py"], ["src/c.py", "src/shared.py"]),
     ]
-    conflicts = plan_report.cross_unit_conflicts(outcomes)
+    conflicts = plan_report.scope_divergence(outcomes).conflicts
     assert conflicts == {"src/shared.py": ["pr-1", "pr-2"]}
 
 
@@ -332,14 +332,14 @@ def test_two_units_sharing_a_path_BOTH_declared_is_not_a_conflict():
         _outcome("pr-1", ["src/shared.py"], ["src/a.py", "src/shared.py"]),
         _outcome("pr-2", ["src/shared.py"], ["src/c.py", "src/shared.py"]),
     ]
-    assert plan_report.cross_unit_conflicts(outcomes) == {}
+    assert plan_report.scope_divergence(outcomes).conflicts == {}
 
 
 def test_a_single_toucher_is_not_a_conflict_even_if_undeclared():
     """Needs two touchers, not one -- a lone undeclared file is
     `scope_divergence()`'s per-unit signal, not this cross-unit one."""
     outcomes = [_outcome("pr-1", ["src/a.py"], ["src/a.py", "src/only.py"])]
-    assert plan_report.cross_unit_conflicts(outcomes) == {}
+    assert plan_report.scope_divergence(outcomes).conflicts == {}
 
 
 def test_a_unit_with_no_changed_files_is_excluded_from_both_sides():
@@ -351,14 +351,14 @@ def test_a_unit_with_no_changed_files_is_excluded_from_both_sides():
         unit=_unit(index="pr-1", files=["src/shared.py"]),
     )
     merged = _outcome("pr-2", ["src/c.py"], ["src/c.py", "src/shared.py"])
-    assert plan_report.cross_unit_conflicts([never_merged, merged]) == {}
+    assert plan_report.scope_divergence([never_merged, merged]).conflicts == {}
 
 
-def test_cross_unit_conflicts_ignores_a_blocked_units_worktree_diff(tmp_path, monkeypatch):
+def test_conflicts_ignore_a_blocked_units_worktree_diff(tmp_path, monkeypatch):
     """`scope_divergence()`'s per-unit `undeclared` check reads a
     blocked/failed unit's own worktree (the fix for the real incident:
     01-4-review-ship-hardening / project-e 51-identity-attribute-model-plan,
-    2026-08-27), but `cross_unit_conflicts()` must not count that same
+    2026-08-27), but its `conflicts` must not count that same
     unsettled diff toward a CROSS-unit collision -- an unshipped unit's
     diff can still change on its next retry, so treating a coincidental
     overlap with it as a real conflict is noise (`target-dev-plugins`' own
@@ -379,15 +379,10 @@ def test_cross_unit_conflicts_ignores_a_blocked_units_worktree_diff(tmp_path, mo
         lambda path, **kw: ["src/shared.py"] if Path(path) == wt_path else [],
     )
 
-    conflicts = plan_report.cross_unit_conflicts(
-        [blocked, shipped], workdir=tmp_path / "repo", plan_name="myplan",
-    )
-    assert conflicts == {}  # only pr-2 (shipped) touched src/shared.py -- one toucher, no conflict
-
     r = plan_report.scope_divergence(
         [blocked, shipped], workdir=tmp_path / "repo", plan_name="myplan",
     )
-    assert r.undeclared["pr-1"] == ["src/shared.py"]  # but the per-unit check still sees it
+    assert r.undeclared["pr-1"] == ["src/shared.py"]  # the per-unit check sees it
     assert r.conflicts == {}  # and scope_divergence()'s own conflicts stays gated the same way
 
 
@@ -396,12 +391,12 @@ def test_a_non_source_extension_never_enters_touched_by():
         _outcome("pr-1", [], ["README.md"]),
         _outcome("pr-2", [], ["README.md"]),
     ]
-    assert plan_report.cross_unit_conflicts(outcomes) == {}
+    assert plan_report.scope_divergence(outcomes).conflicts == {}
 
 
 def test_scope_divergence_populates_conflicts_from_a_one_shot_iterator():
     """`scope_divergence()` must fold conflicts into its own single walk,
-    not call `cross_unit_conflicts(outcomes)` again afterwards -- a plain
+    not walk `outcomes` a second time afterwards -- a plain
     `for outcome in outcomes` loop already exhausts a one-shot iterator, so
     a second pass over the same `outcomes` argument would silently see
     nothing and always report zero conflicts."""

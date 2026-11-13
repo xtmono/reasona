@@ -1570,11 +1570,9 @@ def _build_fix_prompt(
 ) -> str:
     """Delegates to `reasona.agent.role_prompt.fix_task` (PR 3) -- every
     `contract`/`scenario`/`fix` field still reaches dev unedited; only the
-    rendering and the CI-gate line moved. Deliberately the UNWRAPPED task
-    variant, not `role_prompt.build_fix_prompt`: `run_role()`'s own
-    `_build_role_description` already wraps every dispatch's prompt in the
-    invariant preamble exactly once, and this prompt is no exception --
-    calling the wrapped variant here would duplicate it.
+    rendering and the CI-gate line moved. The task body only: `run_role()`'s
+    own `_build_role_description` wraps every dispatch's prompt in the
+    invariant preamble exactly once.
 
     `advisory`, when given, folds this cycle's non-blocking findings into
     the same dispatch as an optional ask -- see `role_prompt.fix_task()`'s

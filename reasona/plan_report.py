@@ -438,7 +438,7 @@ def _fold_touched_and_declared(
 
     That split exists because a per-unit undeclared-file check
     (`scope_divergence()`'s own `undeclared`) and a cross-unit conflict
-    check (`cross_unit_conflicts()`) have different tolerance for an
+    check (its `conflicts`) have different tolerance for an
     unsettled diff. A blocked/failed unit's OWN scope creep is real and
     stable regardless of whether it ever ships -- the incident that
     motivated reading its worktree at all (01-4-review-ship-hardening /
@@ -456,11 +456,9 @@ def _fold_touched_and_declared(
     fallback included); only the cross-unit conflict dicts gate on
     `shipped`.
 
-    Shared by `cross_unit_conflicts()` (which owns its own walk over
-    `outcomes`) and `scope_divergence()` (which folds this into its own
-    existing per-unit walk instead of calling `cross_unit_conflicts()`
-    with the same `outcomes` a second time -- an iterator that is not a
-    list would already be exhausted by the first pass). Returns the
+    `scope_divergence()` folds this into its own per-unit walk: a second
+    walk over the same `outcomes` would find an iterator that is not a
+    list already exhausted by the first pass. Returns the
     outcome's own `changed_files` list so callers that already need it
     (the per-unit `undeclared` check) do not re-derive it.
 
@@ -497,32 +495,6 @@ def _filter_conflicts(touched_by, declared_by) -> dict[str, list[str]]:
     }
 
 
-def cross_unit_conflicts(outcomes, *, workdir=None, plan_name=None) -> dict[str, list[str]]:
-    """Source files two or more PRs touched while fewer than two declared.
-
-    A path with 2+ touchers is exactly the case `check_plan.py`'s implicit
-    DAG edge (shared `files:` membership) has nothing to infer an edge
-    from unless at least two units' own `files:` name it -- see the
-    module's cross-PR design notes. Only `shipped` units contribute --
-    `_fold_touched_and_declared()`'s own docstring on why an unsettled
-    (still failing/retrying) unit's diff is treated as noise here even
-    though `scope_divergence()`'s per-unit check reads that same diff.
-    `workdir`/`plan_name`, when given, still let a shipped-but-tail-less
-    outcome (defensive; `final_phase` always sets `changed_files` before a
-    real squash-merge) read `_worktree_changed_files()`'s fallback.
-    """
-    touched_by: dict[str, set[str]] = {}
-    declared_by: dict[str, set[str]] = {}
-    conflict_touched_by: dict[str, set[str]] = {}
-    conflict_declared_by: dict[str, set[str]] = {}
-    for outcome in outcomes:
-        _fold_touched_and_declared(
-            outcome, touched_by, declared_by, conflict_touched_by, conflict_declared_by,
-            workdir=workdir, plan_name=plan_name,
-        )
-    return _filter_conflicts(conflict_touched_by, conflict_declared_by)
-
-
 def scope_divergence(outcomes, *, workdir=None, plan_name=None) -> ScopeReport:
     """Source files each unit changed but never declared in its `files:`.
 
@@ -537,10 +509,12 @@ def scope_divergence(outcomes, *, workdir=None, plan_name=None) -> ScopeReport:
     counted out, never silently reported clean.
 
     `conflicts` is folded into this SAME walk (via `_fold_touched_and_
-    declared()`) rather than produced by a separate call to
-    `cross_unit_conflicts(outcomes)` after the loop -- `outcomes` may be a
-    one-shot iterator, and a second pass over an already-exhausted one
-    would silently report zero conflicts. Unlike `undeclared`/
+    declared()`) rather than produced by a second walk after the loop --
+    `outcomes` may be a one-shot iterator, and a second pass over an
+    already-exhausted one would silently report zero conflicts.
+    `conflicts` holds the source files two or more PRs touched while fewer
+    than two declared: the case `check_plan.py`'s implicit DAG edge
+    (shared `files:` membership) has nothing to infer an edge from. Unlike `undeclared`/
     `measured_units` (every unit with `changed_files`), `conflicts` itself
     only counts `shipped` units -- see `_fold_touched_and_declared()`'s
     own docstring on why an unsettled unit's diff is noise for a

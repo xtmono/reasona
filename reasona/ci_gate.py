@@ -83,25 +83,6 @@ _MARKDOWN_EXTENSIONS = frozenset({".md", ".markdown"})
 _NON_SOURCE_EXTENSIONS = _MARKDOWN_EXTENSIONS | frozenset({".toml", ".yaml", ".yml", ".json", ".lock"})
 
 
-def is_markdown_only(files: list[str] | None) -> bool:
-    """True only when EVERY one of `files` is markdown. No files at all is
-    NOT markdown-only -- that just means the caller has no file list to
-    judge by, not that the change is known to be markdown, so the normal
-    `ci.fast`/`ci.full` gate still runs (the safe default: running an
-    unnecessary build costs time, skipping a needed one risks a broken
-    commit surviving).
-
-    A DECLARED-file-list check, not a diff -- kept for callers with only a
-    plan unit's static `files:` metadata and no worktree to diff (e.g. a
-    quick classification before a worktree exists). The actual CI-gate
-    call sites use `classify_change()` instead, which reads the unit's
-    live `git` state and can see files a fix cycle added after the plan
-    was written -- see `classify_change()`'s own docstring."""
-    if not files:
-        return False
-    return all(Path(f).suffix.lower() in _MARKDOWN_EXTENSIONS for f in files)
-
-
 def _git_lines(args: list[str], workdir: Path) -> list[str]:
     try:
         proc = subprocess.run(
@@ -157,9 +138,8 @@ def classify_change(workdir: Path, base_branch: str | None) -> str:
 
     `base_branch=None`, or a `base_branch` that does not resolve to a real
     ref in a real git repo at `workdir` (`_base_ref_resolvable()`), falls
-    back to `"source"` -- the same safe default `is_markdown_only()` uses
-    for an empty file list: an unnecessary `ci.fast`/`ci.full` run costs
-    time, a skipped one risks a broken commit surviving. Only a resolvable
+    back to `"source"`, the safe default: an unnecessary `ci.fast`/`ci.full`
+    run costs time, a skipped one risks a broken commit surviving. Only a resolvable
     `base_branch` with a genuinely empty diff reads as `"neither"`.
     """
     if not base_branch or not _base_ref_resolvable(workdir, base_branch):

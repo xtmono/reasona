@@ -1,4 +1,3 @@
-from reasona import role_preamble
 from reasona.agent import role_prompt
 from reasona.finding_adapter import Disposition, DispositionBasis, Finding, Severity
 
@@ -23,7 +22,7 @@ def _finding(**overrides):
 
 
 def test_dev_prompt_carries_worktree_plan_title_and_checklist():
-    prompt = role_prompt.build_dev_prompt(
+    prompt = role_prompt.dev_task(
         pr_index="3",
         pr_title="native provider conversion",
         plan_file="/repo/docs/plans/01-native-agent-provider.md",
@@ -39,16 +38,9 @@ def test_dev_prompt_carries_worktree_plan_title_and_checklist():
     assert "do another thing" in prompt
 
 
-def test_dev_prompt_opens_with_the_dev_preamble_verbatim():
-    prompt = role_prompt.build_dev_prompt(
-        pr_index="1", pr_title="t", plan_file="p", plan_path_relative="p",
-        worktree_path="/w", checklist="- [ ] x",
-    )
-    assert prompt.startswith(role_preamble.preamble("dev"))
-
 
 def test_dev_prompt_never_claims_commit_bodies_are_the_squash_message():
-    prompt = role_prompt.build_dev_prompt(
+    prompt = role_prompt.dev_task(
         pr_index="1", pr_title="t", plan_file="p", plan_path_relative="p",
         worktree_path="/w", checklist="- [ ] x",
     )
@@ -57,7 +49,7 @@ def test_dev_prompt_never_claims_commit_bodies_are_the_squash_message():
 
 
 def test_dev_prompt_ci_command_is_filled_from_config():
-    prompt = role_prompt.build_dev_prompt(
+    prompt = role_prompt.dev_task(
         pr_index="1", pr_title="t", plan_file="p", plan_path_relative="p",
         worktree_path="/w", checklist="- [ ] x", ci_command="cargo check --workspace",
     )
@@ -65,7 +57,7 @@ def test_dev_prompt_ci_command_is_filled_from_config():
 
 
 def test_dev_prompt_unconfigured_ci_never_leaks_the_word_none():
-    prompt = role_prompt.build_dev_prompt(
+    prompt = role_prompt.dev_task(
         pr_index="1", pr_title="t", plan_file="p", plan_path_relative="p",
         worktree_path="/w", checklist="- [ ] x", ci_command=None,
     )
@@ -74,7 +66,7 @@ def test_dev_prompt_unconfigured_ci_never_leaks_the_word_none():
 
 
 def test_dev_prompt_carries_no_task_server_or_owned_files_language():
-    prompt = role_prompt.build_dev_prompt(
+    prompt = role_prompt.dev_task(
         pr_index="1", pr_title="t", plan_file="p", plan_path_relative="p",
         worktree_path="/w", checklist="- [ ] x",
     )
@@ -85,11 +77,11 @@ def test_dev_prompt_carries_no_task_server_or_owned_files_language():
 
 
 def test_dev_prompt_addendum_appends_when_given_and_is_absent_otherwise():
-    without = role_prompt.build_dev_prompt(
+    without = role_prompt.dev_task(
         pr_index="1", pr_title="t", plan_file="p", plan_path_relative="p",
         worktree_path="/w", checklist="- [ ] x",
     )
-    with_addendum = role_prompt.build_dev_prompt(
+    with_addendum = role_prompt.dev_task(
         pr_index="1", pr_title="t", plan_file="p", plan_path_relative="p",
         worktree_path="/w", checklist="- [ ] x", addendum="Profile note: use tabs.",
     )
@@ -103,24 +95,20 @@ def test_dev_prompt_addendum_appends_when_given_and_is_absent_otherwise():
 
 def test_fix_prompt_carries_contract_scenario_and_fix_verbatim():
     findings = [_finding(contract="C1: verbatim text", scenario="S1: verbatim", fix="F1: verbatim")]
-    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=findings)
+    prompt = role_prompt.fix_task(pr_title="t", findings=findings)
     assert "C1: verbatim text" in prompt
     assert "S1: verbatim" in prompt
     assert "F1: verbatim" in prompt
 
 
-def test_fix_prompt_opens_with_the_dev_preamble_verbatim():
-    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()])
-    assert prompt.startswith(role_preamble.preamble("dev"))
-
 
 def test_fix_prompt_with_no_findings_builds_no_stray_bullet():
-    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[])
+    prompt = role_prompt.fix_task(pr_title="t", findings=[])
     assert "- [" not in prompt
 
 
 def test_fix_prompt_ci_command_is_filled_from_config():
-    prompt = role_prompt.build_fix_prompt(
+    prompt = role_prompt.fix_task(
         pr_title="t", findings=[_finding()], ci_command="make ci",
     )
     assert "make ci" in prompt
@@ -133,7 +121,7 @@ def test_fix_prompt_demands_every_finding_be_addressed_or_accounted_for():
     # consecutive cycles, one of them already escalated. Nothing in this
     # loop parses a RESULT block, so the only lever against silent partial
     # work is the assignment itself demanding an explicit account.
-    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding(), _finding()])
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding(), _finding()])
     assert "ALL" in prompt
     assert "fixed:" in prompt and "not fixed:" in prompt
 
@@ -146,7 +134,7 @@ def test_fix_prompt_tells_dev_widening_files_is_a_sanctioned_scope_remedy():
     REPORTED, never BLOCKING). The only instruction dev's fix prompt gave
     it was to decline anything out of declared scope -- nothing told it
     widening was an option at all."""
-    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()])
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding()])
     assert "files:" in prompt
     assert "not an edit to a frozen contract" in prompt
 
@@ -159,12 +147,12 @@ def test_fix_prompt_scopes_the_widening_to_the_files_entry_only():
     sanctioned manifest line and the prose together, since nothing told it
     to keep them apart. The prompt must say the sanction covers the
     manifest line only."""
-    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()])
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding()])
     assert "not its surrounding prose" in prompt
 
 
 def test_fix_prompt_with_no_advisory_carries_no_advisory_section():
-    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()])
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding()])
     assert "ADVISORY" not in prompt
 
 
@@ -174,7 +162,7 @@ def test_fix_prompt_folds_advisory_findings_in_as_an_optional_ask():
         path="src/util.rs", line=88, symbol="parse_ttl",
         contract=None, scenario=None, fix=None, note="boundary handling is missing",
     )]
-    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()], advisory=advisory)
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding()], advisory=advisory)
     assert "ADVISORY" in prompt
     assert "src/util.rs" in prompt
     assert "boundary handling is missing" in prompt
@@ -189,26 +177,26 @@ def test_fix_prompt_advisory_section_comes_after_the_must_fix_accounting_demand(
     notice may also name ADVISORY (it says the block exists further down),
     so this checks the ADVISORY BLOCK itself, not the word's first mention."""
     advisory = [_finding(disposition=Disposition.ADVISORY, severity=Severity.MEDIUM, note="n")]
-    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()], advisory=advisory)
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding()], advisory=advisory)
     assert prompt.index("per finding above") < prompt.index("reviewers also raised these ADVISORY")
 
 
 def test_fix_prompt_with_only_advisory_and_no_must_fix_still_renders_it():
     advisory = [_finding(disposition=Disposition.ADVISORY, severity=Severity.LOW, note="n")]
-    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[], advisory=advisory)
+    prompt = role_prompt.fix_task(pr_title="t", findings=[], advisory=advisory)
     assert "ADVISORY" in prompt
 
 
 def test_fix_prompt_flags_a_severity_mapped_must_fix_with_a_scrutiny_note():
     findings = [_finding(disposition_basis=DispositionBasis.SEVERITY_MAPPED)]
-    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=findings)
+    prompt = role_prompt.fix_task(pr_title="t", findings=findings)
     assert "automated severity scan" in prompt
     assert "not fixed:" in prompt  # already true of the accounting block, kept here as a sanity anchor
 
 
 def test_fix_prompt_a_judged_finding_carries_no_scrutiny_note():
     findings = [_finding(disposition_basis=DispositionBasis.JUDGED)]
-    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=findings)
+    prompt = role_prompt.fix_task(pr_title="t", findings=findings)
     assert "automated severity scan" not in prompt
 
 
@@ -217,7 +205,7 @@ def test_fix_prompt_demands_a_fixed_not_fixed_line_per_advisory_item_too():
     whole block going silently unread is still visible in
     `fix_account.reconcile()`'s own `by_disposition.advisory.unaccounted`."""
     advisory = [_finding(disposition=Disposition.ADVISORY, severity=Severity.LOW, note="n")]
-    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()], advisory=advisory)
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding()], advisory=advisory)
     assert "Write ONE line per ADVISORY item" in prompt
     assert "no reason needed" in prompt
 
@@ -227,7 +215,7 @@ def test_fix_prompt_never_names_the_internal_tool_in_the_scrutiny_note():
     the note has to be self-contained without leaking `ocr` or any other
     provider name it would have no way to interpret."""
     findings = [_finding(disposition_basis=DispositionBasis.SEVERITY_MAPPED)]
-    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=findings)
+    prompt = role_prompt.fix_task(pr_title="t", findings=findings)
     assert "ocr" not in prompt.lower()
 
 
@@ -470,8 +458,8 @@ def test_fix_prompt_is_unchanged_without_prior_context():
 
 
 def test_fix_prompt_addendum_appends_when_given():
-    without = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()])
-    with_addendum = role_prompt.build_fix_prompt(
+    without = role_prompt.fix_task(pr_title="t", findings=[_finding()])
+    with_addendum = role_prompt.fix_task(
         pr_title="t", findings=[_finding()], addendum="Extra rule.",
     )
     assert "Extra rule." not in without

@@ -1202,8 +1202,7 @@ def dispatch_unit_cycle0(
     plan_path_relative = _repo_relative(plan_path, workdir) or plan_file_display
 
     # The UNWRAPPED task body -- `run_role()`'s own `_build_role_description()`
-    # applies the invariant preamble once, on every dispatch it makes;
-    # calling `role_prompt.build_dev_prompt()` here would apply it twice.
+    # applies the invariant preamble once, on every dispatch it makes.
     prompt = role_prompt.dev_task(
         pr_index=only_index,
         pr_title=unit.title,

@@ -907,6 +907,123 @@ def test_only_reasonas_own_state_left_folds_nothing(tmp_path, no_global_gitignor
     assert ci_gate.fold_uncommitted(repo, pre) is False
     assert _head(repo) == head
 
+def _refuse_commits(repo):
+    """A pre-commit hook that refuses every commit, saying why on stderr."""
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\necho 'hook says no' >&2\nexit 1\n")
+    hook.chmod(0o755)
+
+
+def _staged(repo):
+    return subprocess.run(
+        ["git", "diff", "--cached", "--name-only"], cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.split()
+
+
+def test_a_refused_amend_leaves_nothing_staged_and_says_why(tmp_path, capsys, no_global_gitignore):
+    """A fold that staged its files and then could not amend left them
+    staged, and the next base merge refused to run over them."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "the fix\n")
+    head = _head(repo)
+    _refuse_commits(repo)
+    (repo / "left.txt").write_text("left behind\n")
+
+    assert ci_gate.fold_uncommitted(repo, pre) is False
+
+    assert _head(repo) == head
+    assert _staged(repo) == []
+    assert (repo / "left.txt").read_text() == "left behind\n"
+    err = capsys.readouterr().err
+    assert "commit --amend" in err and "hook says no" in err
+
+
+# --- commit_left_behind(): what a step left uncommitted, before a base merge --
+
+
+def _subject(repo, rev="HEAD"):
+    return subprocess.run(
+        ["git", "log", "-1", "--format=%s", rev], cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+
+def test_left_behind_changes_become_one_new_commit(tmp_path, no_global_gitignore):
+    """Staged, unstaged and new files alike; HEAD's own commit is not amended."""
+    repo = _repo(tmp_path)
+    _commit(repo, "the fix\n")
+    head = _head(repo)
+    (repo / "a.txt").write_text("formatted\n")
+    subprocess.run(["git", "add", "a.txt"], cwd=repo, check=True)
+    (repo / "b.txt").write_text("new\n")
+    _reasona_state(repo)
+
+    assert ci_gate.commit_left_behind(repo) == ("a.txt", "b.txt")
+
+    assert _rev(repo, "HEAD^") == head
+    assert _subject(repo) == ci_gate.LEFT_BEHIND_SUBJECT
+    assert _status(repo) == [".reasona/"]
+
+
+def test_a_clean_tree_commits_nothing(tmp_path, no_global_gitignore):
+    repo = _repo(tmp_path)
+    head = _head(repo)
+
+    assert ci_gate.commit_left_behind(repo) == ()
+    assert _head(repo) == head
+
+
+def test_only_reasonas_own_state_left_commits_nothing(tmp_path, no_global_gitignore):
+    repo = _repo(tmp_path)
+    head = _head(repo)
+    _reasona_state(repo)
+
+    assert ci_gate.commit_left_behind(repo) == ()
+    assert _head(repo) == head
+
+
+def test_a_merge_in_progress_is_not_committed(tmp_path, no_global_gitignore):
+    """A conflicted merge is dev's to conclude: a commit here would conclude
+    it with the conflict markers in."""
+    repo = _repo(tmp_path)
+    subprocess.run(["git", "checkout", "-q", "-b", "side"], cwd=repo, check=True)
+    _commit(repo, "side\n")
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=repo, check=True)
+    _commit(repo, "main\n")
+    subprocess.run(["git", "merge", "-q", "side"], cwd=repo, capture_output=True)
+    head = _head(repo)
+
+    assert ci_gate.commit_left_behind(repo) == ()
+    assert _head(repo) == head
+
+
+def test_a_refused_left_behind_commit_leaves_nothing_staged_and_says_why(tmp_path, capsys, no_global_gitignore):
+    repo = _repo(tmp_path)
+    head = _head(repo)
+    _refuse_commits(repo)
+    (repo / "a.txt").write_text("formatted\n")
+    subprocess.run(["git", "add", "a.txt"], cwd=repo, check=True)
+
+    assert ci_gate.commit_left_behind(repo) == ()
+
+    assert _head(repo) == head
+    assert _staged(repo) == []
+    assert "hook says no" in capsys.readouterr().err
+
+
+def _rev(repo, rev):
+    return subprocess.run(
+        ["git", "rev-parse", rev], cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+
+def _status(repo):
+    out = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout
+    return [line[3:] for line in out.splitlines()]
+
+
 
 # --- ci.checks: which local gates run ----------------------------------------
 

@@ -4906,14 +4906,15 @@ def _repo_with_conflicting_origin(tmp_path):
 UNIT_BRANCH = "reasona/demo-plan/pr-3"
 
 
-def _unit_branch_behind_origin(tmp_path, *, edited: str):
+def _unit_branch_behind_origin(tmp_path, *, edited: str, seed_text: str = "base\n", origin_text: str = "from origin\n"):
     """A work repo on a unit branch named the way `worktree.py` names one,
-    with `origin/main` moved on `a.txt` after the branch diverged. The unit
-    commits to `edited`: `"a.txt"` conflicts with origin, `"b.txt"` does not."""
+    with `origin/main` moved on `a.txt` (`seed_text` -> `origin_text`) after
+    the branch diverged. The unit commits to `edited`: `"a.txt"` conflicts
+    with origin, `"b.txt"` does not."""
     seed, origin, work, other = (tmp_path / n for n in ("seed", "origin.git", "work", "other"))
     seed.mkdir()
     _git(["init", "-q", "-b", "main"], seed)
-    (seed / "a.txt").write_text("base\n")
+    (seed / "a.txt").write_text(seed_text)
     _git(["add", "-A"], seed)
     _git(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], seed)
     _git(["clone", "-q", "--bare", str(seed), str(origin)], tmp_path)
@@ -4929,15 +4930,15 @@ def _unit_branch_behind_origin(tmp_path, *, edited: str):
     _git(["clone", "-q", str(origin), str(other)], tmp_path)
     _git(["-C", str(other), "config", "user.email", "t@t"], tmp_path)
     _git(["-C", str(other), "config", "user.name", "t"], tmp_path)
-    (other / "a.txt").write_text("from origin\n")
+    (other / "a.txt").write_text(origin_text)
     _git(["-C", str(other), "commit", "-qam", "origin change"], tmp_path)
     _git(["-C", str(other), "push", "-q", "origin", "main"], tmp_path)
     return work
 
 
-def _head_message(cwd) -> str:
+def _head_message(cwd, rev: str = "HEAD") -> str:
     return subprocess.run(
-        ["git", "log", "-1", "--format=%B"], cwd=cwd, check=True, capture_output=True, text=True,
+        ["git", "log", "-1", "--format=%B", rev], cwd=cwd, check=True, capture_output=True, text=True,
     ).stdout.strip()
 
 
@@ -4980,6 +4981,69 @@ def test_sync_main_makes_no_merge_commit_when_already_up_to_date(tmp_path):
 
     assert ok is True, reason
     assert _rev_parse(work, "HEAD") == head
+
+
+def _unit_on_five_lines(tmp_path):
+    """A unit branch behind `origin/main`, which changed the first of five
+    lines of `a.txt`."""
+    return _unit_branch_behind_origin(
+        tmp_path, edited="b.txt", seed_text="1\n2\n3\n4\n5\n", origin_text="one\n2\n3\n4\n5\n",
+    )
+
+
+def _leave_a_change_behind(work):
+    """A staged edit to the last line of `a.txt` that no commit carries, the
+    way a formatter's fold left one."""
+    (work / "a.txt").write_text((work / "a.txt").read_text().replace("5\n", "five\n"))
+    _git(["add", "a.txt"], work)
+
+
+def test_sync_main_commits_a_change_left_behind_before_merging(tmp_path):
+    """project-c: a staged edit no commit carried blocked the pre-ship
+    merge -- "Your local changes to the following files would be
+    overwritten by merge" -- until an operator committed it by hand."""
+    work = _unit_on_five_lines(tmp_path)
+    head = _rev_parse(work, "HEAD")
+    _leave_a_change_behind(work)
+
+    ok, reason = sync_main(work, base="origin/main")
+
+    assert ok is True, reason
+    assert "left uncommitted" in reason and "a.txt" in reason
+    assert _head_message(work) == "Merge origin/main"
+    assert _rev_parse(work, "HEAD^1^") == head
+    assert _head_message(work, "HEAD^1") == ci_gate.LEFT_BEHIND_SUBJECT
+
+
+def test_sync_main_without_a_change_left_behind_says_nothing_of_one(tmp_path):
+    work = _unit_branch_behind_origin(tmp_path, edited="b.txt")
+
+    ok, reason = sync_main(work, base="origin/main")
+
+    assert ok is True, reason
+    assert "left uncommitted" not in reason
+    assert _rev_parse(work, "HEAD^1") != _rev_parse(work, "HEAD^2")
+    assert _head_message(work, "HEAD^1") == "unit change"
+
+
+def test_sync_cycle_commits_a_change_left_behind_before_reading_the_merge(tmp_path, capsys):
+    """Committed before the pre-merge head is taken: otherwise the commit
+    reads as base bringing a change into the unit's own files."""
+    work = _unit_on_five_lines(tmp_path)
+    _git(["fetch", "-q", "origin"], work)
+    _git(["merge", "-q", "-m", "earlier sync", "origin/main"], work)
+    _leave_a_change_behind(work)
+
+    status, reason, dispatches, changed, substantive = final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), run_role_fn=lambda **kw: pytest.fail("must not dispatch dev"),
+    )
+
+    assert status == "ok", reason
+    assert _head_message(work, "HEAD") == ci_gate.LEFT_BEHIND_SUBJECT
+    err = capsys.readouterr().err
+    assert "sync: committed 1 file(s) left uncommitted in the worktree: a.txt" in err
+    assert "base changed this unit's source files" not in err
 
 
 def test_sync_cycle_ok_without_dispatch_when_already_in_sync(tmp_path, monkeypatch):

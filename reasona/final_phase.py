@@ -265,15 +265,24 @@ def sync_main(workdir: Path, *, base: str = "origin/main") -> tuple[bool, str]:
     if code != 0:
         return False, f"git fetch {remote} failed: {_shell.brief(err, 200)}"
 
+    left = ci_gate.commit_left_behind(workdir)
+    note = f"{left_behind_line(left)}; " if left else ""
+
     code, out, err = _run(["git", "merge", "--no-edit", "-m", merge_title(base), base], workdir)
     if code == 0:
-        return True, "up to date with base"
+        return True, f"{note}up to date with base"
 
     paths = _conflicted_files(workdir)
     if paths:
-        return False, f"merge conflict with {base} in: {', '.join(paths[:5])}"
+        return False, f"{note}merge conflict with {base} in: {', '.join(paths[:5])}"
     _run(["git", "merge", "--abort"], workdir)
-    return False, f"merge with {base} failed: {(err or out).strip()[:200]}"
+    return False, f"{note}merge with {base} failed: {(err or out).strip()[:200]}"
+
+
+def left_behind_line(files: tuple[str, ...]) -> str:
+    """What `ci_gate.commit_left_behind()` committed, for `run.log`."""
+    shown = ", ".join(files[:5]) + (", ..." if len(files) > 5 else "")
+    return f"committed {len(files)} file(s) left uncommitted in the worktree: {shown}"
 
 
 _CONFLICT_KIND_RE = re.compile(r"^CONFLICT_KIND:\s*(mechanical|substantive)\s*$", re.IGNORECASE | re.MULTILINE)
@@ -532,6 +541,11 @@ def run_sync_cycle(
         # conclude the merge with a commit. A no-op when nothing is
         # in progress.
         _run(["git", "merge", "--abort"], workdir)
+        # Before the pre-merge head is taken: `sync_main()` would commit them
+        # too, and the commit would then read as base changing this unit's
+        # own files (`ci_gate.merged_into_own_source()`).
+        if left := ci_gate.commit_left_behind(workdir):
+            console.report(pr_title, f"{label}: {left_behind_line(left)}")
         pre_sync_head = _head_sha(workdir)
         ok, reason = sync_main(workdir, base=base)
         if ok and (pre_sync_head is None or not ci_gate.merged_into_own_source(workdir, pre_sync_head, base)):

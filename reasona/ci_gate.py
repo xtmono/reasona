@@ -62,7 +62,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 
-from reasona import config_file
+from reasona import config_file, console
 from reasona.agent import runner
 from reasona.config_file import RUN_PLAN_DEFAULTS
 
@@ -447,6 +447,25 @@ def _git(workdir: Path, *args: str, env: dict[str, str] | None = None) -> str | 
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
+def _git_failure(workdir: Path, *args: str) -> str | None:
+    """Run git: `None` on success, else what it said, on one line."""
+    proc = subprocess.run(["git", "-C", str(workdir), *args], capture_output=True, text=True, check=False)
+    if proc.returncode == 0:
+        return None
+    said = " | ".join(line.strip() for line in (proc.stderr or proc.stdout).splitlines() if line.strip())
+    return said[:300] or f"exit {proc.returncode}"
+
+
+def _unstage(workdir: Path, step: str, failure: str) -> None:
+    """Undo the `git add` a commit that failed made, and say why it failed.
+
+    Left staged, the files block the next base merge ("Your local changes
+    ... would be overwritten by merge") with nothing saying where they came
+    from. Unstaged, the worktree still holds them."""
+    _git(workdir, "reset", "-q")
+    console.report("reasona", f"git {step} failed -- {failure}; its files are left unstaged")
+
+
 def _snapshot_worktree(workdir: Path) -> str | None:
     """Everything uncommitted in `workdir` -- tracked edits and new
     untracked files, ignored files excluded -- as one commit object whose
@@ -555,7 +574,44 @@ def fold_uncommitted(workdir: Path, pre_fix_head: str | None) -> bool:
         return False
     if _git(workdir, "add", "-A", "--", ".", _OWN_STATE_EXCLUDE) is None:
         return False
-    return _git(workdir, *_REASONA_IDENTITY, "commit", "--amend", "--no-edit") is not None
+    failure = _git_failure(workdir, *_REASONA_IDENTITY, "commit", "--amend", "--no-edit")
+    if failure is not None:
+        _unstage(workdir, "commit --amend", failure)
+        return False
+    return True
+
+
+#: The subject of the commit `commit_left_behind()` makes.
+LEFT_BEHIND_SUBJECT = "chore: changes left uncommitted in the worktree"
+
+
+def commit_left_behind(workdir: Path) -> tuple[str, ...]:
+    """Commit what the steps before left uncommitted, staged or not, as one
+    new commit, so a base merge can run over it. Returns the files
+    committed; `()` for none, and when the commit fails.
+
+    project-c, twice: a formatter's fold staged its files and then
+    could not amend, and a run stopped between the two. Each time the next
+    merge of base refused to run over the files and the unit blocked until
+    an operator committed them. They are the unit's own work; final_audit
+    and the full check read them after the merge.
+
+    A new commit, not an amend: HEAD may already be pushed. Never during a
+    merge in progress, which dev concludes: a commit here would conclude it
+    with its conflict markers in. reasona's own `.reasona/` stays out."""
+    if _git(workdir, "rev-parse", "-q", "--verify", "MERGE_HEAD") is not None:
+        return ()
+    if not _git(workdir, "status", "--porcelain", "--", ".", _OWN_STATE_EXCLUDE):
+        return ()
+    if _git(workdir, "add", "-A", "--", ".", _OWN_STATE_EXCLUDE) is None:
+        return ()
+
+    files = tuple(_git_lines(["diff", "--cached", "--name-only"], workdir))
+    failure = _git_failure(workdir, *_REASONA_IDENTITY, "commit", "-q", "-m", LEFT_BEHIND_SUBJECT)
+    if failure is not None:
+        _unstage(workdir, "commit", failure)
+        return ()
+    return files
 
 
 #: Where `restore_history()` keeps the head a fix rewrote history into.

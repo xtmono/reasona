@@ -234,6 +234,39 @@ def test_a_pr_body_must_fix_never_blocks_review_no_pr_exists_yet(tmp_path, rust_
     assert not any(r.role == "backend" for r in result.role_results)  # no dev fix dispatched
 
 
+def test_a_scan_finding_on_an_open_prs_body_section_never_blocks_the_scan(tmp_path, rust_dev_prompts):
+    """project-c plan 017 PR 7: a re-run unit whose PR #794 is already
+    open. compliance filed `<url> Test` -- a section of the body -- dev could
+    not edit the body mid-cycle, so the fix made no commit and the scan
+    blocked. Demoted before the gate: no dev fix dispatch at all."""
+    pr_url = "https://example.invalid/org/scanners/pull/794"
+    script = [
+        parse_text_contract(PASS_TEXT),  # review c1
+        parse_text_contract(PASS_TEXT),  # bugbot
+        parse_text_contract(PR_BODY_MUST_FIX_TEXT.replace("PR body", f"{pr_url} Test")),  # compliance
+    ]
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 7", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_stub_role_fn(script=script), open_pr_url=pr_url,
+    )
+    assert result.verdict == "PASS"
+    assert not any(r.role == "backend" for r in result.role_results)
+
+
+def test_without_an_open_pr_a_url_filed_scan_finding_still_blocks(tmp_path, rust_dev_prompts):
+    pr_url = "https://example.invalid/org/scanners/pull/794"
+    script = [
+        parse_text_contract(PASS_TEXT),  # review c1
+        parse_text_contract(PASS_TEXT),  # bugbot
+        parse_text_contract(PR_BODY_MUST_FIX_TEXT.replace("PR body", f"{pr_url} Test")),  # compliance
+    ]
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 7", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_stub_role_fn(script=script),
+    )
+    assert any(r.role == "backend" for r in result.role_results)
+
+
 def _git(repo, *args):
     subprocess.run(
         ["git", "-c", "user.email=t@t.example", "-c", "user.name=t", *args],

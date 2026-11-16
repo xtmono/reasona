@@ -4806,6 +4806,26 @@ def _dispatch_recorder():
     return cycle_fn, tail_fn, cycle_calls, tail_calls
 
 
+def test_a_re_reviewed_unit_hands_its_open_pr_url_to_the_cycle(tmp_path):
+    """A resync changed the open PR's diff, so the unit is reviewed again
+    while its PR stays open: review/scan get that PR's URL, so a finding
+    filed under it is judged as one about the PR, not the tree."""
+    workdir = _repo(tmp_path)
+    url = "https://github.com/x/y/pull/1"
+    _ledger_mod.mark_pr_created(workdir, "testplan", "pr-1", url)
+    _ledger_mod.mark_pr_needs_review(workdir, "testplan", "pr-1")
+    cycle_fn, tail_fn, cycle_calls, _tails = _dispatch_recorder()
+
+    _run(
+        tmp_path, cycle_fn, lambda *a, **kw: _pass_ship(), workdir_override=workdir, ship=True,
+        final_stage_fn=tail_fn,
+    )
+
+    calls = {c["stage_name"]: c for c in cycle_calls}
+    assert calls["pr-1"]["open_pr_url"] == url
+    assert calls["pr-3"]["open_pr_url"] is None
+
+
 INDEPENDENT_PLAN = MIXED_PLAN.replace(
     '  - index: 3\n    title: "python consumer"\n    depends_on: [1]\n',
     '  - index: 3\n    title: "python consumer"\n',

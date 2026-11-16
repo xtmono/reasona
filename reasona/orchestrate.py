@@ -1396,6 +1396,9 @@ def _process_unit(
     # dispatches dev/review/scan at all -- never pays for warming sessions
     # none of its (skipped) dispatches will ever use.
     known_pr_url = ledger.known_pr_url(workdir, plan_name, up.stage_name) if ship else None
+    # Stays set when a branch below clears `known_pr_url` to review again:
+    # the PR itself is still open and reused.
+    open_pr_url = known_pr_url
 
     # ONE ceiling bounds this unit, whatever stage spends it -- the resume
     # sync below, cycle-0's CI fixes, then review/scan (which prefer the
@@ -1738,6 +1741,7 @@ def _process_unit(
             carried_budget=carried_budget,
             base_branch=base,
             resolve_models_fn=resolve_models_fn,
+            open_pr_url=open_pr_url,
         )
 
     # `known_pr_url` was already resolved above, before the session warmup --

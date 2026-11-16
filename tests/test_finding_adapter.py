@@ -249,6 +249,67 @@ def test_demoting_leaves_an_unrelated_must_fix_in_the_same_batch_blocking():
     assert demoted_result.must_fix[0].path == "src/session.rs"
 
 
+# A re-run unit whose PR is already open: a scan reviewer files a finding
+# about one of the body's sections under the PR's own URL (project-c
+# plan 017 PR 7, `<url> Test`). Dev cannot edit the body mid-cycle, so the
+# fix made no commit and the scan blocked twice.
+
+_OPEN_PR_URL = "https://example.invalid/org/scanners/pull/794"
+
+
+def _pr_section_must_fix(location: str) -> str:
+    return (
+        "MUST_FIX:\n"
+        f"- [HIGH] {location}\n"
+        "  || contract: the body must carry the final tree's verdict run id\n"
+        "  || scenario: the body cites the run of an earlier tree\n"
+        "  || fix: update the verified tree and the run id in the body\n"
+        "\n"
+        "VERDICT: FAIL\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        f"{_OPEN_PR_URL} Test",
+        f"{_OPEN_PR_URL.upper()}/ Changes",
+        f"{_OPEN_PR_URL}",
+        "pr Changes",
+        "PR checks",
+        "PR",
+    ],
+)
+def test_any_must_fix_filed_under_the_pr_itself_is_demoted(location):
+    result = parse_text_contract(_pr_section_must_fix(location))
+
+    demoted_result, demoted = demote_pr_meta_findings(result, pr_url=_OPEN_PR_URL)
+
+    assert len(demoted) == 1
+    assert demoted_result.must_fix == []
+    assert demoted_result.gate() != "FIX_REQUIRED"
+
+
+@pytest.mark.parametrize(
+    "location, pr_url",
+    [
+        (f"{_OPEN_PR_URL} Test", ""),
+        ("https://example.invalid/org/scanners/pull/795 Test", _OPEN_PR_URL),
+        ("https://example.invalid/other/scanners/pull/794 Test", _OPEN_PR_URL),
+        (f"{_OPEN_PR_URL}/checks Test", _OPEN_PR_URL),
+        ("tests/Test.rs", _OPEN_PR_URL),
+        ("prompt.md Test", _OPEN_PR_URL),
+    ],
+)
+def test_a_must_fix_filed_anywhere_but_this_pr_stays_blocking(location, pr_url):
+    result = parse_text_contract(_pr_section_must_fix(location))
+
+    demoted_result, demoted = demote_pr_meta_findings(result, pr_url=pr_url)
+
+    assert demoted == []
+    assert demoted_result.gate() == "FIX_REQUIRED"
+
+
 # --- demote_forbidden_ci_findings ---------------------------------------------
 #
 # 61-dev's plan 61/60 report: `final_phase.py`'s final-audit review repeatedly

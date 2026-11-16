@@ -3107,6 +3107,10 @@ def run_pr_cycle(
     # fresh process launch. `None` (every pre-existing caller) keeps every
     # dispatch on the `resolved` snapshot, unchanged.
     resolve_models_fn=None,
+    # The unit's PR when one is already open (a re-reviewed unit), else
+    # `None`: a MUST_FIX filed under its URL is about the PR, which dev
+    # cannot edit mid-cycle (`finding_adapter.demote_pr_meta_findings()`).
+    open_pr_url: str | None = None,
 ) -> CycleResult:
     """develop -> review -> bug+compliance scan, worker.md-faithful.
 
@@ -3380,20 +3384,19 @@ def run_pr_cycle(
             })
 
     def _demote_pr_meta(stage: str, cycle: int, result: ReviewResult) -> ReviewResult:
-        """`result`, with a MUST_FIX about the not-yet-existing PR's own
-        title/body/description reclassified ADVISORY -- review and scan
-        both dispatch here before `ship_plan.py` ever creates this unit's
-        PR, so a reviewer that read the target repo's own PR-body
-        convention and judged content that is not written yet gets no
-        block for it; that content IS checked once written, by
-        `final_phase.py`'s own final-audit gate. Reported the same way an
-        escalation is, on this stage's own console line."""
-        demoted_result, demoted = demote_pr_meta_findings(result, pr_url="")
+        """`result`, with a MUST_FIX filed under this unit's PR reclassified
+        ADVISORY -- dev cannot edit the PR here, whether it is not yet
+        created or already open; `final_phase.py`'s own final-audit gate
+        checks and edits it. Reported on this stage's own console line."""
+        demoted_result, demoted = demote_pr_meta_findings(result, pr_url=open_pr_url or "")
         if demoted:
+            why = (
+                f"{open_pr_url} is edited only in the final stage" if open_pr_url
+                else "no PR exists yet to check it against"
+            )
             console.report(
                 stage_name or pr_title,
-                f"{stage} cycle {cycle}: demoted {len(demoted)} PR-metadata MUST_FIX to ADVISORY "
-                "-- no PR exists yet to check it against",
+                f"{stage} cycle {cycle}: demoted {len(demoted)} PR-metadata MUST_FIX to ADVISORY -- {why}",
             )
         return demoted_result
 

@@ -759,8 +759,8 @@ def merge(*results: ReviewResult) -> ReviewResult:
 #: repository file for such a finding to name, so it is filed under this
 #: word instead (or under the PR's own URL, once one exists -- see
 #: `same_pr_url()`). Shared by `final_phase.py`'s final-audit gate (a PR
-#: already exists there) and `pr_cycle.py`'s pre-PR review/scan (it never
-#: does): one classification, both callers.
+#: already exists there) and `pr_cycle.py`'s review/scan (before the PR
+#: exists, or while a re-reviewed unit's PR stays open).
 PR_META_PATH = "pr"
 PR_META_SUBJECTS = frozenset({"title", "body", "description"})
 
@@ -791,6 +791,13 @@ def pr_meta_subject(f: Finding) -> str:
     return words[1] if len(words) > 1 else ""
 
 
+def _filed_under_pr(f: Finding, pr_url: str) -> bool:
+    """Whether `f`'s location is the PR itself -- `PR_META_PATH` or this
+    PR's own URL -- whatever subject follows it."""
+    path = f.path.strip()
+    return path.casefold() == PR_META_PATH or same_pr_url(path, pr_url)
+
+
 def pr_meta_fix_authorized(findings: list[Finding], *, pr_url: str) -> bool:
     """Whether `findings` contains one filed under the PR-metadata location
     `PR_META_PATH` -- or this PR's own URL, `pr_url`, compared by
@@ -804,8 +811,7 @@ def pr_meta_fix_authorized(findings: list[Finding], *, pr_url: str) -> bool:
     subject then reads as the word right after the location
     (`pr_meta_subject()`'s fallback)."""
     for f in findings:
-        path = f.path.strip()
-        if path.casefold() != PR_META_PATH and not same_pr_url(path, pr_url):
+        if not _filed_under_pr(f, pr_url):
             continue
         if pr_meta_subject(f).casefold() in PR_META_SUBJECTS:
             return True
@@ -813,25 +819,27 @@ def pr_meta_fix_authorized(findings: list[Finding], *, pr_url: str) -> bool:
 
 
 def demote_pr_meta_findings(result: ReviewResult, *, pr_url: str) -> tuple[ReviewResult, list[Finding]]:
-    """`result`, with every MUST_FIX `pr_meta_fix_authorized()` recognizes
-    as PR metadata reclassified ADVISORY, and the list of findings this
-    demoted.
+    """`result`, with every MUST_FIX filed under the PR itself (`pr`, or
+    `pr_url`) reclassified ADVISORY, and the list of findings this demoted.
 
-    `pr_cycle.run_pr_cycle()`'s review and scan stages dispatch before the
-    PR this unit becomes even exists -- `ship_plan.py` creates it
-    afterward -- so a reviewer that read the target repo's own PR-body
-    convention and judges a body no PR yet carries is judging content
-    that is not there yet. That content IS written and checked once the
-    PR exists, by `gh_pr.build_pr_body()` and `final_phase.py`'s own
-    final-audit gate (`pr_meta_fix_authorized()` there, on the real PR),
-    so demoting here drops no real check -- it defers the one check that
-    already runs later, rather than blocking a unit's whole cycle on a
-    finding about text nobody has written.
+    `pr_cycle.run_pr_cycle()`'s review and scan stages dispatch dev with no
+    way to edit a PR: before the PR exists (`ship_plan.py` creates it
+    afterward) there is no text to fix, and once it is open -- a unit
+    re-reviewed after its diff or contract changed -- the body is still out
+    of dev's reach mid-cycle. A finding there made the fix a no-op, and the
+    unit blocked on it (project-c plan 017 PR 7: `<url> Test`, a section
+    of the open PR's body). The body IS written and checked by
+    `gh_pr.build_pr_body()` and `final_phase.py`'s own final-audit gate,
+    which can edit it, so demoting here drops no real check.
 
-    Every review/scan caller passes `pr_url=""`: there is no PR to
-    compare a finding's location against, so `same_pr_url()` never
-    matches and only `PR_META_PATH` does."""
-    demoted = [f for f in result.findings if f.disposition is Disposition.MUST_FIX and pr_meta_fix_authorized([f], pr_url=pr_url)]
+    The location alone decides, not the subject after it: a repository
+    file has no `pr` or PR-URL path, while reviewers name the body's own
+    sections (`Test`, `Changes`) as the subject. `pr_meta_fix_authorized()`
+    stays strict on purpose -- it licenses a write to the PR."""
+    demoted = [
+        f for f in result.findings
+        if f.disposition is Disposition.MUST_FIX and _filed_under_pr(f, pr_url)
+    ]
     if not demoted:
         return result, []
     demoted_keys = {f.key() for f in demoted}

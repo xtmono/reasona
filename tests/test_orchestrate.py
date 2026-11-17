@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from reasona import config_file, orchestrate, plan_history
+from reasona import config_file, cycles_log, orchestrate, plan_history
 from reasona.lifecycle import Hook
 from reasona.model_config import ResolvedModel, resolve
 from reasona.finding_adapter import ReviewResult, RoleStatus
@@ -4262,7 +4262,7 @@ def _cycle0_gate_calls(tmp_path, monkeypatch, ci_yaml):
     def _never_discard(*a, **kw):
         raise AssertionError("cycle-0 IS a unit's first commit -- a revert would destroy the skeleton")
 
-    monkeypatch.setattr(orchestrate, "_head_sha", lambda workdir: "base00")
+    monkeypatch.setattr(cycles_log, "head_sha", lambda workdir: "base00")
     monkeypatch.setattr(orchestrate.ci_gate, "run_fast", _fake_run_fast)
     monkeypatch.setattr(orchestrate.ci_gate, "discard", _never_discard)
     cycle_fn, ship_fn = _recorder()

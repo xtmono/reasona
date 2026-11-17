@@ -2333,17 +2333,6 @@ def _bounded_scope_suffix(fix_files: set[str]) -> str:
     )
 
 
-def _head_sha(workdir: Path) -> str | None:
-    try:
-        out = subprocess.run(
-            ["git", "-C", str(workdir), "rev-parse", "HEAD"],
-            capture_output=True, text=True, check=True,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
-        return None
-    return out.stdout.strip() or None
-
-
 def _changed_files(workdir: Path, pre_fix_head: str) -> set[str]:
     try:
         out = subprocess.run(
@@ -2646,7 +2635,7 @@ def _run_dev_fix(
     `gh_pr.validate_pr_meta()` and applying it with `gh_pr.repair_pr()` is
     the CALLER's job, done once this dispatch returns, not this function's
     -- `gh_pr` already imports from this module (`ModelUnavailableAbort`,
-    `_head_sha`, `_uncommitted_paths`), so importing it back here would
+    `_uncommitted_paths`), so importing it back here would
     cycle. Omitted by the review/scan loops on purpose: they run before any
     PR exists, so there is no description for a finding to be about and
     nothing for the instruction to point at.
@@ -2801,7 +2790,7 @@ def _gate_fix(
     # What the fix left uncommitted joins its commit before anything reads
     # the tree -- here and not only inside the gate, because a unit with no
     # CI gate configured still pushes only commits (`ci_gate.fold_uncommitted()`).
-    if pre_fix_head is not None and _head_sha(workdir) != pre_fix_head:
+    if pre_fix_head is not None and cycles_log.head_sha(workdir) != pre_fix_head:
         leftover = _uncommitted_paths(workdir)
         if leftover and ci_gate.fold_uncommitted(workdir, pre_fix_head):
             console.report(
@@ -2850,7 +2839,7 @@ def _gate_fix(
 
             def _ci_round(round_num: int, prompt: str, fail_log: str | None) -> None:
                 nonlocal round_head
-                round_head = _head_sha(workdir)
+                round_head = cycles_log.head_sha(workdir)
                 ci_fix_result = run_role_fn(
                     workdir=workdir, role="backend", label=f"{label}-ci",
                     title=f"{pr_title} -- fix c{cycle} CI failure {round_num}",
@@ -2927,7 +2916,7 @@ def _gate_fix(
     # uncommitted edit away (`ci_gate.discard()`'s `reset --hard`), and naming a
     # file whose edit is gone would send the retry after work that no
     # longer exists.
-    if pre_fix_head is not None and _head_sha(workdir) == pre_fix_head:
+    if pre_fix_head is not None and cycles_log.head_sha(workdir) == pre_fix_head:
         result.uncommitted_paths = _uncommitted_paths(workdir)
 
 
@@ -4225,7 +4214,7 @@ def run_pr_cycle(
             prior_must_fix = pending_confirm
             pending_confirm = list(result.review_result.must_fix)
             finding_files = _finding_files(pending_confirm)
-            pre_fix_head = _head_sha(workdir)
+            pre_fix_head = cycles_log.head_sha(workdir)
             console.report(
                 stage_name or pr_title,
                 f"review cycle {cycle}: {len(pending_confirm)} MUST_FIX found, dispatching fix",
@@ -4251,7 +4240,7 @@ def run_pr_cycle(
             # An unreadable HEAD is "cannot tell", never "unchanged": the
             # exits above end a unit, and ending one on a failed `git
             # rev-parse` would be a verdict about the environment.
-            post_fix_head = _head_sha(workdir)
+            post_fix_head = cycles_log.head_sha(workdir)
             review_fix_landed = post_fix_head is None or post_fix_head != pre_fix_head
             review_uncommitted = fix_result.uncommitted_paths
             review_settled_account = fix_account.account_lines(
@@ -4566,7 +4555,7 @@ def run_pr_cycle(
             scan_inconclusive = 0  # conclusive result -- the streak is over
             # spawn_fix / spawn_fix_escalated
             finding_files = _finding_files(merged.must_fix)
-            pre_fix_head = _head_sha(workdir)
+            pre_fix_head = cycles_log.head_sha(workdir)
             console.report(
                 stage_name or pr_title,
                 f"scan cycle {cycle}: {len(merged.must_fix)} MUST_FIX found, dispatching fix",
@@ -4607,7 +4596,7 @@ def run_pr_cycle(
             scan_prior_must_fix = list(merged.must_fix)
             last_scan_fix = fix_result
             scan_discarded = fix_result.ci_discarded
-            post_fix_head = _head_sha(workdir)
+            post_fix_head = cycles_log.head_sha(workdir)
             scan_fix_landed = post_fix_head is None or post_fix_head != pre_fix_head
             scan_uncommitted = fix_result.uncommitted_paths
             scan_settled_account = fix_account.account_lines(

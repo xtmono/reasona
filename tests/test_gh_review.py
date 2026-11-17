@@ -1099,7 +1099,7 @@ def test_run_gh_review_a_push_that_moved_no_head_restarts_the_settle_clock(tmp_p
     it, the vacuous green the settle window exists to close.
 
     Every real caller passes `initial_head_sha` as GitHub's full 40-char
-    oid (`final_phase.remote_head()`, `_head_sha()`) while
+    oid (`final_phase.remote_head()`, `cycles_log.head_sha()`) while
     `_dispatch_fix_and_push()` reports `git rev-parse --short`, so a
     no-op push re-pins `last_pushed_sha` and takes that reset on a head
     that never moved -- this is the ordinary shape, not a corner.

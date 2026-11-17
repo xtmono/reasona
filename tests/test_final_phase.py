@@ -33,7 +33,7 @@ from reasona.final_phase import (
     sync_head_to_remote,
     sync_main,
 )
-from reasona import ledger, orchestrate, plan_contract
+from reasona import cycles_log, ledger, orchestrate, plan_contract
 from reasona.model_config import ResolvedModel
 from reasona.plan_compile import PlanError, PRUnit
 from reasona.plan_contract import (
@@ -1248,7 +1248,7 @@ def _audit_losing_the_pair_after_a_description_finding(tmp_path, monkeypatch, *,
         return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=_dev_raw(tmp_path, "- fixed: PR description\n"))
 
-    real_head_sha = final_phase._head_sha
+    real_head_sha = cycles_log.head_sha
 
     def _head_sha(workdir):
         # After the post-fix metadata read, so the next cycle's pre-dispatch
@@ -1257,7 +1257,7 @@ def _audit_losing_the_pair_after_a_description_finding(tmp_path, monkeypatch, *,
             state["url"], state["meta"] = state.pop("pending")
         return real_head_sha(workdir)
 
-    monkeypatch.setattr(final_phase, "_head_sha", _head_sha)
+    monkeypatch.setattr(cycles_log, "head_sha", _head_sha)
 
     passed, reason, dispatches = final_phase.run_final_audit(
         workdir=tmp_path, stage_name="pr-1", pr_title="t",
@@ -3140,7 +3140,7 @@ def _stub(monkeypatch, *, gh=None, sync=(True, "ok"), up=(True, "ok"),
     # -- the gate's own behaviour has its own tests below.
     monkeypatch.setattr(
         final_phase, "remote_head",
-        lambda w: (final_phase._head_sha(w) or "stub-head", "issue/1-x"),
+        lambda w: (cycles_log.head_sha(w) or "stub-head", "issue/1-x"),
     )
     monkeypatch.setattr(
         gh_pr, "run_gh_pr",
@@ -4113,7 +4113,7 @@ def test_gh_review_receives_the_units_pushed_head_sha(tmp_path, monkeypatch):
     that sha is this unit's own head."""
     _stub(monkeypatch)
     # What the fixture declares `origin` holds for this branch. Asserted
-    # against directly rather than against `_head_sha()`: this fixture's
+    # against directly rather than against `cycles_log.head_sha()`: this fixture's
     # worktree has no commit of its own, so both sides used to read `None`
     # and the comparison passed without ever pinning anything.
     in_sync_sha = final_phase.remote_head(tmp_path)[0]
@@ -4149,7 +4149,7 @@ def test_gh_review_is_seeded_from_origin_not_a_local_only_head(tmp_path, monkeyp
     monkeypatch.setattr(gh_review, "run_gh_review", _capture_head)
     _tail(tmp_path)
     assert captured["initial_head_sha"] == "0ffbeef0" * 5
-    assert captured["initial_head_sha"] != final_phase._head_sha(tmp_path)
+    assert captured["initial_head_sha"] != cycles_log.head_sha(tmp_path)
 
 
 def test_gh_review_is_given_the_units_declared_files(tmp_path, monkeypatch):
@@ -4183,7 +4183,7 @@ def _last_round_with_a_pushed_head(monkeypatch, *, watch_fixes: bool) -> list:
         lambda scope, key, **kw: 1 if key in ("final_phase_rounds", "final_audit_passes") else real_limit(scope, key, **kw),
     )
     head = {"sha": "local-1"}
-    monkeypatch.setattr(final_phase, "_head_sha", lambda w: head["sha"])
+    monkeypatch.setattr(cycles_log, "head_sha", lambda w: head["sha"])
     monkeypatch.setattr(final_phase, "remote_head", lambda w: ("origin-0", "issue/1-x"))
     real_run = final_phase._run
     monkeypatch.setattr(
@@ -4229,7 +4229,7 @@ def _ordered_watch_and_audit(monkeypatch, *, final_phase_commits: bool) -> list[
     _stub(monkeypatch)
     events: list[str] = []
     head = {"local": "pushed-0", "origin": "pushed-0"}
-    monkeypatch.setattr(final_phase, "_head_sha", lambda w: head["local"])
+    monkeypatch.setattr(cycles_log, "head_sha", lambda w: head["local"])
     monkeypatch.setattr(final_phase, "remote_head", lambda w: (head["origin"], "issue/1-x"))
 
     def _audit(**kw):
@@ -7531,7 +7531,7 @@ def test_plan_contract_comment_carries_a_head_sha_marker(tmp_path, monkeypatch):
 
     assert len(posted) == 1
     call = posted[0]
-    head_sha = final_phase._head_sha(tmp_path)
+    head_sha = cycles_log.head_sha(tmp_path)
     assert call["marker"] == f"<!-- reasona:plan-contract:{head_sha} -->"
     assert call["marker"] in call["body"]
     assert call["owner_repo"] == ("o", "r")
@@ -7638,7 +7638,7 @@ def test_plan_contract_accept_resolution_merges_on_identity_match(tmp_path, monk
 
     assert r.status == MERGED
     assert "accepted this change via --accept-plan-change 1" in r.reason
-    head_sha = final_phase._head_sha(tmp_path)
+    head_sha = cycles_log.head_sha(tmp_path)
     assert len(posted) == 1  # the acceptance comment, not a hold comment
     assert posted[0]["marker"] == f"<!-- reasona:plan-contract-accepted:{head_sha} -->"
     assert "accepted this change via --accept-plan-change 1" in posted[0]["body"]
@@ -7881,14 +7881,14 @@ def test_accept_holds_when_the_same_head_value_is_reached_from_a_different_base(
     accepted = _ACCEPT_PLAN.replace(*_CHANGED_ITEM)
     other_base = _ACCEPT_PLAN.replace("Add subtract().", "Add subtract(), v0.")
     _plan_repo(tmp_path, base_text=other_base, head_text=accepted)
-    head_sha = final_phase._head_sha(tmp_path)
+    head_sha = cycles_log.head_sha(tmp_path)
     # The original hold's comment for this same head is already on the PR.
     existing = [f"<!-- reasona:plan-contract:{head_sha} -->\n\noriginal hold"]
     r, posted, merged = _accept_run(
         tmp_path, monkeypatch, base_text=None, head_text=None,
         record_base=_ACCEPT_PLAN, record_head=accepted, real_blobs=True, existing=existing,
     )
-    assert final_phase._head_sha(tmp_path) == head_sha
+    assert cycles_log.head_sha(tmp_path) == head_sha
     _assert_held_again(tmp_path, r, posted, merged, fresh_base=other_base, fresh_head=accepted)
     assert "plan-contract-stale-acceptance" in posted[0]["marker"]
 
@@ -7940,7 +7940,7 @@ def test_accept_hold_with_no_verified_head_posts_no_comment(tmp_path, monkeypatc
     ))
     _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
     monkeypatch.setattr(final_phase, "remote_head", lambda w: ("stub-origin", "issue/1-x"))
-    monkeypatch.setattr(final_phase, "_head_sha", lambda w: None)
+    monkeypatch.setattr(cycles_log, "head_sha", lambda w: None)
     monkeypatch.setattr(final_phase, "_run", _no_push_run())
     posted = []
     monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: posted.append(kw))
@@ -7987,7 +7987,7 @@ def _lagging_origin(tmp_path: Path, monkeypatch, events: list):
         if cmd[:3] == ["git", "push", "origin"]:
             events.append(("push", None))
         if cmd[:2] == ["git", "merge-base"]:
-            events.append(("compare", final_phase._head_sha(workdir)))
+            events.append(("compare", cycles_log.head_sha(workdir)))
         return real_run(cmd, workdir, **kw)
 
     monkeypatch.setattr(final_phase, "_run", _run)
@@ -8025,7 +8025,7 @@ def test_plan_contract_reads_a_final_audit_plan_edit_only_after_it_is_pushed(tmp
     assert kinds == ["push", "compare", "comment"]
     marker, remote_sha = events[2][1]
     assert marker == f"<!-- reasona:plan-contract:{remote_sha} -->"
-    assert remote_sha == final_phase._head_sha(tmp_path)
+    assert remote_sha == cycles_log.head_sha(tmp_path)
 
 
 def test_plan_contract_never_reads_a_head_the_post_push_watch_replaced(tmp_path, monkeypatch):
@@ -8057,7 +8057,7 @@ def test_plan_contract_never_reads_a_head_the_post_push_watch_replaced(tmp_path,
     assert r.status == BLOCKED
     assert phases["n"] == 2  # the watch's fix re-entered the round
     compares = [sha for kind, sha in events if kind == "compare"]
-    assert compares == [final_phase._head_sha(tmp_path)]
+    assert compares == [cycles_log.head_sha(tmp_path)]
     assert [k for k, _ in events] == ["push", "push", "compare", "comment"]
 
 
@@ -8123,7 +8123,7 @@ def test_plan_contract_without_a_verified_head_holds_and_posts_nothing(tmp_path,
     head = _BASE_PLAN.replace("Add subtract().", "Add subtract(), differently.")
     _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=head)
     _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
-    monkeypatch.setattr(final_phase, "_head_sha", lambda w: None)
+    monkeypatch.setattr(cycles_log, "head_sha", lambda w: None)
     monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: pytest.fail("must not post"))
     monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
 
@@ -8140,7 +8140,7 @@ def test_plan_contract_reported_only_without_a_verified_head_still_merges(tmp_pa
     head = _BASE_PLAN.replace("- [ ] Add subtract().\n", "- [ ] Add subtract().\n- [ ] Add a docstring.\n")
     _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=head)
     _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
-    monkeypatch.setattr(final_phase, "_head_sha", lambda w: None)
+    monkeypatch.setattr(cycles_log, "head_sha", lambda w: None)
     monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: pytest.fail("must not post"))
 
     r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref")
@@ -8217,7 +8217,7 @@ def test_a_many_entry_hold_posts_a_bounded_comment_and_records_every_entry(tmp_p
 
     listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
     assert listing["body"] == "hold"
-    assert listing["head_sha"] == final_phase._head_sha(tmp_path)
+    assert listing["head_sha"] == cycles_log.head_sha(tmp_path)
     assert listing["blocking"] == [_listed(c) for c in blocking]
     assert listing["reported"] == [_listed(c) for c in reported]
     assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") is not None  # the hold itself is unchanged
@@ -8239,7 +8239,7 @@ def test_a_small_hold_lists_every_entry_and_names_no_listing_in_its_comment(tmp_
 def test_a_hold_without_a_verified_head_bounds_its_reason(tmp_path, monkeypatch):
     blocking = _delta(2500, "blocking")
     posted = _bounded_plan_repo(tmp_path, monkeypatch, blocking, [])
-    monkeypatch.setattr(final_phase, "_head_sha", lambda w: None)
+    monkeypatch.setattr(cycles_log, "head_sha", lambda w: None)
     monkeypatch.setattr(final_phase, "_run", _no_push_run())
 
     r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
@@ -8343,7 +8343,7 @@ def test_a_still_held_rerun_bounds_its_recorded_list(tmp_path, monkeypatch):
     """A stale acceptance whose fresh delta is reported-only leaves a hold
     whose entries a plain re-run reads back from the ledger."""
     _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=_BASE_PLAN.replace("Add subtract().", "Add it."))
-    head_sha = final_phase._head_sha(tmp_path)
+    head_sha = cycles_log.head_sha(tmp_path)
     reported = _delta(2500, "reported")
     ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
         base_sha="b", base_blob="x", head_sha=head_sha, head_blob="y", blocking=[], reported=reported,
@@ -8396,7 +8396,7 @@ def test_a_merged_reason_with_no_verified_head_stays_within_the_limit(tmp_path, 
     body."""
     reported = _delta(12000, "reported", width=0)  # one-line entries leave the composer under 14 bytes of slack
     posted = _bounded_plan_repo(tmp_path, monkeypatch, [], reported)
-    monkeypatch.setattr(final_phase, "_head_sha", lambda w: None)
+    monkeypatch.setattr(cycles_log, "head_sha", lambda w: None)
     monkeypatch.setattr(final_phase, "_run", _no_push_run())
 
     r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
@@ -8487,7 +8487,7 @@ def test_the_no_merge_reason_is_bounded_and_records_the_listing(tmp_path, monkey
     assert r.reason.splitlines()[-1].startswith("entries not listed: ")
     listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
     assert listing["body"] == "no_merge"
-    assert listing["head_sha"] == final_phase._head_sha(tmp_path)
+    assert listing["head_sha"] == cycles_log.head_sha(tmp_path)
     assert listing["blocking"] == [_listed(c) for c in blocking]
     assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") is None
 
@@ -8521,8 +8521,8 @@ def test_the_no_merge_listing_names_the_head_the_check_read(tmp_path, monkeypatc
     blocking = _delta(2, "blocking")
     _bounded_plan_repo(tmp_path, monkeypatch, blocking, [])
     monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: pytest.fail("must not post"))
-    read_sha = final_phase._head_sha(tmp_path)
-    real_head_sha, real_read_blob = final_phase._head_sha, final_phase._read_plan_blob
+    read_sha = cycles_log.head_sha(tmp_path)
+    real_head_sha, real_read_blob = cycles_log.head_sha, final_phase._read_plan_blob
     state = {"read": False}
 
     def _read_blob(workdir, rev, path):
@@ -8530,7 +8530,7 @@ def test_the_no_merge_listing_names_the_head_the_check_read(tmp_path, monkeypatc
         return real_read_blob(workdir, rev, path)
 
     monkeypatch.setattr(final_phase, "_read_plan_blob", _read_blob)
-    monkeypatch.setattr(final_phase, "_head_sha", lambda w: "moved-sha" if state["read"] else real_head_sha(w))
+    monkeypatch.setattr(cycles_log, "head_sha", lambda w: "moved-sha" if state["read"] else real_head_sha(w))
 
     r = _tail(tmp_path, plan_path="plan.md", base="base-ref", plan_name="plan")  # merge=False
 
@@ -8548,7 +8548,7 @@ def test_an_unverified_head_is_read_once_and_the_listing_records_null(tmp_path, 
     _bounded_plan_repo(tmp_path, monkeypatch, [], reported)
     monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: pytest.fail("must not post"))
     monkeypatch.setattr(final_phase, "_run", _no_push_run())
-    real_head_sha, real_read_blob = final_phase._head_sha, final_phase._read_plan_blob
+    real_head_sha, real_read_blob = cycles_log.head_sha, final_phase._read_plan_blob
     retries = []
 
     def _head(w):
@@ -8563,7 +8563,7 @@ def test_an_unverified_head_is_read_once_and_the_listing_records_null(tmp_path, 
         head_revs.append(rev)
         return real_read_blob(workdir, rev, path)
 
-    monkeypatch.setattr(final_phase, "_head_sha", _head)
+    monkeypatch.setattr(cycles_log, "head_sha", _head)
     monkeypatch.setattr(final_phase, "_read_plan_blob", _read_blob)
 
     _tail(tmp_path, merge=merge, plan_path="plan.md", base="base-ref", plan_name="plan")
@@ -8692,7 +8692,7 @@ def test_the_acceptance_comment_carries_the_excerpt(tmp_path, monkeypatch):
 
 def test_a_still_held_rerun_renders_the_excerpt_from_the_ledger_record(tmp_path, monkeypatch):
     _plan_repo(tmp_path, base_text=_GRAMMAR_BASE, head_text=_GRAMMAR_HEAD)
-    head_sha = final_phase._head_sha(tmp_path)
+    head_sha = cycles_log.head_sha(tmp_path)
     blocking, reported = diff_contract(_GRAMMAR_BASE, _GRAMMAR_HEAD, "1")
     ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
         base_sha="b", base_blob="x", head_sha=head_sha, head_blob="y", blocking=blocking, reported=reported,
@@ -8711,7 +8711,7 @@ def test_a_still_held_rerun_renders_the_excerpt_from_the_ledger_record(tmp_path,
 
 def test_a_still_held_rerun_of_a_record_without_excerpts_renders_its_descriptions(tmp_path, monkeypatch):
     _plan_repo(tmp_path, base_text=_GRAMMAR_BASE, head_text=_GRAMMAR_HEAD)
-    head_sha = final_phase._head_sha(tmp_path)
+    head_sha = cycles_log.head_sha(tmp_path)
     blocking, reported = diff_contract(_GRAMMAR_BASE, _GRAMMAR_HEAD, "1")
     record = build_hold_record(
         base_sha="b", base_blob="x", head_sha=head_sha, head_blob="y", blocking=blocking, reported=reported,
@@ -9117,7 +9117,7 @@ def test_an_acceptance_recorded_without_provenance_still_matches_and_merges(tmp_
 
 def test_a_still_held_rerun_of_a_record_without_provenance_renders_its_descriptions(tmp_path, monkeypatch):
     _plan_repo(tmp_path, base_text=_GRAMMAR_BASE, head_text=_GRAMMAR_HEAD)
-    head_sha = final_phase._head_sha(tmp_path)
+    head_sha = cycles_log.head_sha(tmp_path)
     blocking, reported = diff_contract(_GRAMMAR_BASE, _GRAMMAR_HEAD, "1")
     ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
         base_sha="b", base_blob="x", head_sha=head_sha, head_blob="y", blocking=blocking, reported=reported,
@@ -9532,7 +9532,7 @@ def test_a_fix_whose_head_did_not_move_writes_no_record(tmp_path, tmp_path_facto
 
 
 def test_a_fix_whose_head_could_not_be_read_writes_no_record(tmp_path, tmp_path_factory, rust_dev_prompts, monkeypatch):
-    monkeypatch.setattr(final_phase, "_head_sha", lambda w: None)
+    monkeypatch.setattr(cycles_log, "head_sha", lambda w: None)
 
     _fix_loop(tmp_path, tmp_path_factory, commit=True, progress=_OTHER_PROGRESS)
 

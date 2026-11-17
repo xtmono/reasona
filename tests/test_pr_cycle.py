@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from reasona import pr_cycle, session_store
+from reasona import cycles_log, pr_cycle, session_store
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
@@ -4432,7 +4432,7 @@ def test_a_fix_that_fails_ci_is_repaired_on_top_instead_of_reverted(tmp_path):
     repairs a fix rather than answering a finding, so it spends none of the
     review allowance the next finding will need."""
     _git_repo(tmp_path)
-    pre = pr_cycle._head_sha(tmp_path)
+    pre = cycles_log.head_sha(tmp_path)
     spy = _CiRepairSpy(tmp_path, repairs=True)
     budget = FixBudget()
 
@@ -4456,7 +4456,7 @@ def test_the_failure_a_repair_round_answered_is_kept_beside_the_dispatch(tmp_pat
     spy = _CiRepairSpy(tmp_path, repairs=True)
 
     result = _fix(
-        spy, tmp_path, pre_fix_head=pr_cycle._head_sha(tmp_path), ci_fast_command=_BROKEN_GATE,
+        spy, tmp_path, pre_fix_head=cycles_log.head_sha(tmp_path), ci_fast_command=_BROKEN_GATE,
         budget=FixBudget(), limits={},
     )
 
@@ -4471,7 +4471,7 @@ def test_a_ci_failure_the_rounds_cannot_move_still_reverts_the_fix(tmp_path):
     the rounds, and the fix is then discarded exactly as before: pinned
     under the rescue ref, the tree back at the pre-fix head."""
     _git_repo(tmp_path)
-    pre = pr_cycle._head_sha(tmp_path)
+    pre = cycles_log.head_sha(tmp_path)
     spy = _CiRepairSpy(tmp_path, repairs=False)
 
     result = _fix(
@@ -4480,7 +4480,7 @@ def test_a_ci_failure_the_rounds_cannot_move_still_reverts_the_fix(tmp_path):
     )
 
     assert result.ci_discarded is not None
-    assert pr_cycle._head_sha(tmp_path) == pre
+    assert cycles_log.head_sha(tmp_path) == pre
     assert (tmp_path / "a.txt").read_text() == "v1\n"
     assert spy.labels == ["backend", "backend-ci"]
 
@@ -4488,7 +4488,7 @@ def test_a_ci_failure_the_rounds_cannot_move_still_reverts_the_fix(tmp_path):
 def test_a_fix_gate_with_no_budget_reverts_without_a_round(tmp_path):
     """No allowance to spend is no round -- the old immediate discard."""
     _git_repo(tmp_path)
-    pre = pr_cycle._head_sha(tmp_path)
+    pre = cycles_log.head_sha(tmp_path)
     spy = _CiRepairSpy(tmp_path, repairs=True)
 
     result = _fix(spy, tmp_path, pre_fix_head=pre, ci_fast_command=_BROKEN_GATE)
@@ -4500,7 +4500,7 @@ def test_a_fix_gate_with_no_budget_reverts_without_a_round(tmp_path):
 
 def test_a_fix_whose_ci_passes_spends_no_round(tmp_path):
     _git_repo(tmp_path)
-    pre = pr_cycle._head_sha(tmp_path)
+    pre = cycles_log.head_sha(tmp_path)
     spy = _CiRepairSpy(tmp_path, repairs=True, breaks=False)
     budget = FixBudget()
 
@@ -4539,7 +4539,7 @@ def test_repair_rounds_stop_at_ci_repair_rounds_for_one_fix(tmp_path):
     as the repeat check can tell, so without its own cap one fix could drain
     the whole unit's total on repairs."""
     _git_repo(tmp_path)
-    pre = pr_cycle._head_sha(tmp_path)
+    pre = cycles_log.head_sha(tmp_path)
     spy = _ChangingFailureSpy(tmp_path)
     budget = FixBudget()
 
@@ -4558,7 +4558,7 @@ def test_repair_rounds_stop_when_the_units_total_is_spent(tmp_path):
     never spends past `total_fix_cycles`, however many rounds this fix has
     left."""
     _git_repo(tmp_path)
-    pre = pr_cycle._head_sha(tmp_path)
+    pre = cycles_log.head_sha(tmp_path)
     spy = _ChangingFailureSpy(tmp_path)
     budget = FixBudget(total_used=19)
 
@@ -4659,7 +4659,7 @@ def test_a_fix_with_no_ci_gate_still_folds_what_it_left_uncommitted(tmp_path, mo
     reports: list[str] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
     _git_repo(tmp_path)
-    pre = pr_cycle._head_sha(tmp_path)
+    pre = cycles_log.head_sha(tmp_path)
 
     result = _fix(_PartialCommitSpy(tmp_path, leaves=True), tmp_path, pre_fix_head=pre)
 
@@ -4675,7 +4675,7 @@ def test_a_fix_the_formatter_amended_says_so(tmp_path, monkeypatch):
     reports: list[str] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
     _git_repo(tmp_path)
-    pre = pr_cycle._head_sha(tmp_path)
+    pre = cycles_log.head_sha(tmp_path)
 
     _fix(
         _PartialCommitSpy(tmp_path, leaves=False), tmp_path, pre_fix_head=pre,
@@ -4691,7 +4691,7 @@ def test_a_fix_that_committed_everything_reports_no_fold(tmp_path, monkeypatch):
     reports: list[str] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
     _git_repo(tmp_path)
-    pre = pr_cycle._head_sha(tmp_path)
+    pre = cycles_log.head_sha(tmp_path)
 
     _fix(_PartialCommitSpy(tmp_path, leaves=False), tmp_path, pre_fix_head=pre)
 
@@ -4779,7 +4779,7 @@ def test_a_review_fix_that_was_kept_adds_no_discard_notice(tmp_path, rust_dev_pr
 # --- a discarded cycle must not be charged as a survived fix (issue #33) -----
 
 def _repo_at(tmp_path):
-    """A real git repo, so `_head_sha()` reports a stable HEAD the fake dev
+    """A real git repo, so `cycles_log.head_sha()` reports a stable HEAD the fake dev
     fix below can leave untouched -- which is the whole condition under
     test."""
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)

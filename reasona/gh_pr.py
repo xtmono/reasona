@@ -75,7 +75,7 @@ from reasona import _shell, base_ci, ci_fix, ci_gate, config_file, console, cycl
 from reasona.model_config import ResolvedModel
 from reasona.cycle_gate import FixBudget, name_paths
 from reasona.plan_compile import PRUnit
-from reasona.pr_cycle import ModelUnavailableAbort, _head_sha, _uncommitted_paths, repo_bound, run_role
+from reasona.pr_cycle import ModelUnavailableAbort, _uncommitted_paths, repo_bound, run_role
 
 MAX_PR_REPAIR_ATTEMPTS = config_file.RUN_PLAN_DEFAULTS["pr_repair_attempts"]
 
@@ -2050,7 +2050,7 @@ def run_gh_pr(
     # changes -- `ci_fix.run_rounds()` stops on one that repeats unchanged.
     if budget is not None:
         def _preship_fix(round_num: int, prompt: str, fail_log: str | None) -> None:
-            pre_fix_head = _head_sha(workdir)
+            pre_fix_head = cycles_log.head_sha(workdir)
             dev_model = (resolved or {})["dev"]
             fix_result = run_role_fn(
                 workdir=workdir, role="backend", label="backend",

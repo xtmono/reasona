@@ -74,7 +74,6 @@ from reasona.pr_cycle import (
     ModelUnavailableAbort,
     RoleRunResult,
     _current_unit_manifest,
-    _head_sha,
     _manifest_changed,
     repo_bound,
     run_pr_cycle,
@@ -1561,7 +1560,7 @@ def _process_unit(
         # tells `ci_gate`'s formatter there is a commit of this dispatch's own
         # to fold formatting into. Never a revert target: nothing here calls
         # `ci_gate.discard()`.
-        cycle0_pre_dispatch = _head_sha(unit_workdir)
+        cycle0_pre_dispatch = cycles_log.head_sha(unit_workdir)
         ok, cycle0_said = dispatch_cycle0_fn(
             workdir=workdir, worktree_path=unit_workdir, plan_name=plan_name,
             stage_name=up.stage_name, plan_text=plan_text, only_index=up.index,
@@ -1660,7 +1659,7 @@ def _process_unit(
 
         def _cycle0_fix(round_num: int, prompt: str, fail_log: str | None) -> None:
             nonlocal cycle0_pre_fix
-            cycle0_pre_fix = _head_sha(unit_workdir)
+            cycle0_pre_fix = cycles_log.head_sha(unit_workdir)
             # Bound here, not for the whole unit: `run_pr_cycle()` needs the
             # bare `run_role` to recognise it and wrap its own.
             fix_result = repo_bound(run_role_fn, workdir)(

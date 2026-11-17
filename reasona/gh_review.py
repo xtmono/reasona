@@ -192,7 +192,7 @@ from pathlib import Path
 from reasona import _shell, base_ci, ci_gate, config_file, console, cycles_log, gh_review_watch as watch, ledger, plan_compile
 from reasona.cycle_gate import FixBudget, name_paths
 from reasona.model_config import ResolvedModel
-from reasona.pr_cycle import RoleRunResult, _head_sha, _restore_history, _uncommitted_paths, repo_bound, run_role
+from reasona.pr_cycle import RoleRunResult, _restore_history, _uncommitted_paths, repo_bound, run_role
 
 POLL_INTERVAL_SECONDS = 30
 #: A STALL budget (see `run_gh_review()`'s docstring), so this only needs to
@@ -1125,7 +1125,7 @@ def _dispatch_fix_and_push(
     _, pre_sha_out, _ = _shell.run(["git", "rev-parse", "--short", "HEAD"], workdir, timeout=30)
     pre_fix_head = pre_sha_out.strip()
     # Full SHA -- what `ci_gate.fold_uncommitted()` compares HEAD against.
-    fold_base = _head_sha(workdir)
+    fold_base = cycles_log.head_sha(workdir)
 
     if scope is not None and scope.live is not None:
         prompt += _WIDEN_NOTICE
@@ -1141,8 +1141,6 @@ def _dispatch_fix_and_push(
     # caller with no `cycles_log`-scoped identity to record under, e.g. a
     # test).
     if stage_name:
-        from reasona import cycles_log
-
         cycles_log.record_dispatch(
             workdir=workdir, log_workdir=log_workdir or workdir, plan_name=plan_name, stage_name=stage_name,
             stage="review", cycle=cycle,

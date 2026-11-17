@@ -113,7 +113,6 @@ from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import (
     RoleRunResult,
     _gate_fix,
-    _head_sha,
     _hold_missing_block,
     _missing_prompt_reason,
     _report_unmoved_head,
@@ -493,7 +492,7 @@ def run_sync_cycle(
         def _sync_ci_fix(round_num: int, prompt: str, fail_log: str | None) -> None:
             nonlocal cycle, pre_ci_fix_head
             cycle += 1
-            pre_ci_fix_head = _head_sha(workdir)
+            pre_ci_fix_head = cycles_log.head_sha(workdir)
             ci_fix_result = run_role_fn(
                 workdir=workdir, role="backend", label=f"{label}-ci",
                 title=f"{pr_title} -- fix sync CI failure c{cycle}",
@@ -548,7 +547,7 @@ def run_sync_cycle(
         # own files (`ci_gate.merged_into_own_source()`).
         if left := ci_gate.commit_left_behind(workdir):
             console.report(pr_title, f"{label}: {left_behind_line(left)}")
-        pre_sync_head = _head_sha(workdir)
+        pre_sync_head = cycles_log.head_sha(workdir)
         ok, reason = sync_main(workdir, base=base)
         if ok and (pre_sync_head is None or not ci_gate.merged_into_own_source(workdir, pre_sync_head, base)):
             return "ok", reason, dispatches, changed, substantive
@@ -558,11 +557,11 @@ def run_sync_cycle(
         # merged tree before it ships (`ci_gate.merged_into_own_source()`).
         if ok:
             console.report(pr_title, f"{label}: base changed this unit's source files, checking the merge")
-            merge_head = _head_sha(workdir)
+            merge_head = cycles_log.head_sha(workdir)
             blocked = _merge_ci(pre_sync_head, dev_limits, models)
             if blocked:
                 return "blocked", blocked, dispatches, changed, substantive
-            if _head_sha(workdir) != merge_head:
+            if cycles_log.head_sha(workdir) != merge_head:
                 changed = True
                 push_backup(workdir, plan_name=plan_name, stage_name=stage_name, label=f"{label} merge CI fix")
             return "ok", reason, dispatches, changed, substantive
@@ -598,7 +597,7 @@ def run_sync_cycle(
             f"sync: conflict in {len(conflicted)} file(s), dispatching fix cycle {cycle} "
             + budget.position("sync", dev_limits),
         )
-        pre_conflict_head = _head_sha(workdir)
+        pre_conflict_head = cycles_log.head_sha(workdir)
         fix_result = _run_conflict_fix(
             workdir=workdir, pr_title=pr_title, base=base, conflicted_files=conflicted,
             dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
@@ -645,7 +644,7 @@ def run_sync_cycle(
         # meantime. Only when HEAD actually moved -- a dispatch that never
         # concluded the merge with a commit (still mid-merge, or aborted)
         # has nothing to mirror.
-        post_conflict_head = _head_sha(workdir)
+        post_conflict_head = cycles_log.head_sha(workdir)
         if post_conflict_head is not None and post_conflict_head != pre_conflict_head:
             push_backup(
                 workdir, plan_name=plan_name, stage_name=stage_name,
@@ -922,7 +921,7 @@ def pr_meta(workdir: Path) -> tuple[str, str] | None:
 
     `None` on any failure -- an unreadable answer is "cannot verify", never
     "definitely unchanged", and the caller treats it the way it treats a
-    `_head_sha()` of `None`.
+    `cycles_log.head_sha()` of `None`.
 
     `retries=2` for the same reason every other read this pipeline decides
     on carries it (`gh_pr._view_meta()`, this module's own `gh auth status`
@@ -1657,7 +1656,7 @@ def _push_reused(workdir: Path, head: str | None) -> tuple[bool, str]:
     forced: a branch that moved off local HEAD's line (a `--restart` re-cut,
     another checkout's push) is a person's to reconcile, the same standing
     the pre-merge push gate takes."""
-    local = _head_sha(workdir)
+    local = cycles_log.head_sha(workdir)
     if head:
         code, out, _ = _run(["git", "ls-remote", "origin", head], workdir, timeout=60, retries=2)
         remote = out.split()[0] if code == 0 and out.strip() else None
@@ -2474,7 +2473,7 @@ def _save_final_audit_clean_sha(
     """Checkpoint `head_sha` as the last `head_sha` a `final_audit` round
     cleanly PASSed at, and `passes` (when given) as the whole-PR passes the
     unit has completed. A no-op when `plan_name` is absent (nothing to key
-    the checkpoint by) or `head_sha` is `None` (`_head_sha()`'s own failure
+    the checkpoint by) or `head_sha` is `None` (`cycles_log.head_sha()`'s own failure
     case -- never checkpoint a state that could not actually be read).
 
     Merges into whatever `progress` review/scan/the budget checkpoint
@@ -3083,7 +3082,7 @@ def run_final_audit(
         if skip := ci_gate.checks_skip(ci_gate.CiScope.FROM_PR, log_workdir):
             console.report(pr_title, f"final audit fix c{cycle}: CI skipped by {skip}")
             ci_fast_command = ci_doc_command = ci_format_command = None
-        pre_fix_head = _head_sha(workdir)
+        pre_fix_head = cycles_log.head_sha(workdir)
         # Both surfaces this audit re-reads, captured together: a finding
         # can be about the diff OR about the PR's own description, and a
         # fix that corrects the second leaves the first untouched. Reused
@@ -3242,7 +3241,7 @@ def run_final_audit(
         # a fix that already committed. The head before the first CI-fix
         # round stays local to `_run_dev_fix()`, so the record cannot tell a
         # fix commit from a CI-repair commit.
-        post_fix_head = _head_sha(workdir)
+        post_fix_head = cycles_log.head_sha(workdir)
         _save_final_audit_fix(
             log_workdir, plan_name, stage_name, round_num=round_num, cycle=cycle,
             pre_fix_head=pre_fix_head, post_fix_head=post_fix_head,
@@ -3331,7 +3330,7 @@ def run_final_audit(
         # counts as landed on that evidence alone -- judging it by HEAD would
         # fail the very fix the finding asked for. Checked first, and only
         # when the fingerprint was actually readable both times: `None` means
-        # "cannot verify", the same way `_head_sha()`'s `None` does.
+        # "cannot verify", the same way `cycles_log.head_sha()`'s `None` does.
         #
         # `desc_applied` ORs in independently: `repair_pr()` already
         # confirmed the edit landed via its OWN post-edit read, so a
@@ -3348,7 +3347,7 @@ def run_final_audit(
         )
 
         # `post_fix_head` (read right after the dispatch, above) is `None` when
-        # `_head_sha()` cannot even determine HEAD (own docstring) -- "cannot
+        # `cycles_log.head_sha()` cannot even determine HEAD (own docstring) -- "cannot
         # verify," never "definitely unchanged." `last_fix_landed` is left at
         # its previous value in that case, rather than asserting a negative
         # this call did not actually observe.
@@ -3499,7 +3498,7 @@ def run_ship_cycle(
             f"ship gate: {len(decision.failures)} criteria failing, dispatching fix cycle {cycle} "
             + budget.position("ship", dev_limits) + f" -- {decision.reason}",
         )
-        pre_fix_head = _head_sha(workdir)
+        pre_fix_head = cycles_log.head_sha(workdir)
         entry_before = entry_fingerprint.read() if entry_fingerprint else None
         ship_fix_result = _run_ship_fix(
             workdir=workdir, pr_title=pr_title, decision=decision,
@@ -3546,7 +3545,7 @@ def run_ship_cycle(
         # acceptance criteria locally, so it needs no push to see its own
         # fix; the PR branch gets one push right before the merge, where
         # `run_final_stage()` enforces it as a hard gate.
-        post_fix_head = _head_sha(workdir)
+        post_fix_head = cycles_log.head_sha(workdir)
         if post_fix_head is not None and post_fix_head != pre_fix_head:
             push_backup(
                 workdir, plan_name=plan_name, stage_name=stage_name,
@@ -3792,7 +3791,7 @@ def run_final_phase(
         # 1's audit from scratch, even when sync above found nothing new
         # and the last recorded audit had already passed clean -- pure
         # cost, no new information, on every single resume.
-        current_head = _head_sha(workdir)
+        current_head = cycles_log.head_sha(workdir)
         already_clean = (
             current_head is not None
             and current_head == _load_final_audit_clean_sha(log_workdir, plan_name, stage_name)
@@ -3836,7 +3835,7 @@ def run_final_phase(
                 return None, "blocked", dispatches, audit_reason
             audit_changed = len(audit_dispatches) > 1  # more than the clean first read means a fix ran
             passes += 1
-            _save_final_audit_clean_sha(log_workdir, plan_name, stage_name, _head_sha(workdir), passes=passes)
+            _save_final_audit_clean_sha(log_workdir, plan_name, stage_name, cycles_log.head_sha(workdir), passes=passes)
 
             # This round only reaches here having already PASSed on its own
             # (the branch above returns on `not passed`), so `round_convergence`
@@ -4531,7 +4530,7 @@ def run_final_stage(
             # that `no_merge` rests on; an operator inspecting before
             # merging by hand is exactly who both lists are for.
             # Read once: the listing names the same verified head the check read.
-            no_merge_sha = _head_sha(workdir)
+            no_merge_sha = cycles_log.head_sha(workdir)
             no_merge_blocking, no_merge_reported, _no_merge_base_rev, _no_merge_head_rev = (
                 _plan_contract_diff(no_merge_sha) or ([], [], None, None)
             )
@@ -4580,7 +4579,7 @@ def run_final_stage(
         # without mirroring still gets caught here, which is the point of
         # having one gate instead of N remembered obligations.
         origin_sha, branch_or_reason = remote_head(workdir)
-        local_sha = _head_sha(workdir)
+        local_sha = cycles_log.head_sha(workdir)
         if origin_sha is None:
             return _blocked(
                 f"pre-merge push gate: {branch_or_reason}", pr_url=url, squash_message=msg,
@@ -4625,7 +4624,7 @@ def run_final_stage(
             # What `origin` holds now: the watch pushes its own fixes, and
             # it ends only once it has read their checks.
             watched_head = remote_head(workdir)[0]
-            if _head_sha(workdir) != local_sha:
+            if cycles_log.head_sha(workdir) != local_sha:
                 # gh-review committed a fix final_audit/ship_gate have not seen.
                 if outer_round < outer_rounds_cap:
                     continue  # re-verify it, then merge
@@ -4962,7 +4961,7 @@ def run_final_stage(
                         pr_title=pr_title, resolved=resolved, rundir=rundir, budget=budget,
                         max_wait_seconds=gh_review_max_wait_seconds, base=base,
                         resolve_models_fn=resolve_models_fn, stage_name=stage_name, plan_name=plan_name,
-                        initial_head_sha=_head_sha(workdir), declared_files=list(unit.files), live_manifest=live_manifest,
+                        initial_head_sha=cycles_log.head_sha(workdir), declared_files=list(unit.files), live_manifest=live_manifest,
                     )
                     dispatches = dispatches + resync_review.dispatches
                     if not resync_review.passed:

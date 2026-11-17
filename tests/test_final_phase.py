@@ -4174,7 +4174,7 @@ def _last_round_with_a_pushed_head(monkeypatch, *, watch_fixes: bool) -> list:
 
     def _watch(**kw):
         watches["n"] += 1
-        if watches["n"] == 2 and watch_fixes:
+        if watches["n"] == 1 and watch_fixes:  # a merging unit's one watch runs after the push
             head["sha"] = "fixed-2"
         return gh_review.GhReviewResult(passed=True, reason="ok")
 
@@ -4200,6 +4200,73 @@ def test_the_last_round_still_merges_when_its_post_push_watch_fixed_nothing(tmp_
     r = _tail(tmp_path, merge=True)
     assert r.status == MERGED
     assert len(merges) == 1
+
+
+def _ordered_watch_and_audit(monkeypatch, *, final_phase_commits: bool) -> list[str]:
+    """One merging unit whose final phase does or does not leave a commit
+    `origin` lacks. Returns the order the final audit, the pre-merge push and
+    the GitHub CI watches ran in."""
+    _stub(monkeypatch)
+    events: list[str] = []
+    head = {"local": "pushed-0", "origin": "pushed-0"}
+    monkeypatch.setattr(final_phase, "_head_sha", lambda w: head["local"])
+    monkeypatch.setattr(final_phase, "remote_head", lambda w: (head["origin"], "issue/1-x"))
+
+    def _audit(**kw):
+        # The round runs its whole-PR audit more than once; one entry is enough.
+        if events[-1:] != ["final_audit"]:
+            events.append("final_audit")
+        if final_phase_commits:
+            head["local"] = "audit-fix-1"
+        return True, "clean", []
+
+    monkeypatch.setattr(final_phase, "run_final_audit", _audit)
+    real_run = final_phase._run
+
+    def _push(cmd, w, **kw):
+        if cmd[:2] != ["git", "push"]:
+            return real_run(cmd, w, **kw)
+        events.append("push")
+        head["origin"] = head["local"]
+        return 0, "", ""
+
+    monkeypatch.setattr(final_phase, "_run", _push)
+
+    def _watch(**kw):
+        events.append(f"watch:{kw['initial_head_sha']}")
+        return gh_review.GhReviewResult(passed=True, reason="ok")
+
+    monkeypatch.setattr(gh_review, "run_gh_review", _watch)
+    return events
+
+
+def test_a_merging_unit_waits_on_github_ci_once_for_its_final_head(tmp_path, monkeypatch):
+    """The PR's first push used to be watched before the final phase, and
+    the final phase's own commits then made GitHub CI run again. The watch
+    now waits for the final phase, so only the head that is merged is
+    watched."""
+    events = _ordered_watch_and_audit(monkeypatch, final_phase_commits=True)
+    r = _tail(tmp_path, merge=True)
+    assert r.status == MERGED
+    assert events == ["final_audit", "push", "watch:audit-fix-1"]
+
+
+def test_a_merging_unit_with_no_final_phase_commit_still_watches_its_pr(tmp_path, monkeypatch):
+    """Nothing to push still leaves the PR's first push unwatched; the watch
+    runs on it before the merge."""
+    events = _ordered_watch_and_audit(monkeypatch, final_phase_commits=False)
+    r = _tail(tmp_path, merge=True)
+    assert r.status == MERGED
+    assert events == ["final_audit", "watch:pushed-0"]
+
+
+def test_a_no_merge_unit_still_watches_before_its_final_phase(tmp_path, monkeypatch):
+    """`--no-merge` never pushes the final phase's commits, so its one watch
+    stays where it was: on the PR's first push, before the final phase."""
+    events = _ordered_watch_and_audit(monkeypatch, final_phase_commits=True)
+    r = _tail(tmp_path, merge=False)
+    assert r.status == PR_OPEN
+    assert events == ["watch:pushed-0", "final_audit"]
 
 
 # --- undeclared-files advisory ----------------------------------------------
@@ -7950,7 +8017,7 @@ def test_plan_contract_never_reads_a_head_the_post_push_watch_replaced(tmp_path,
 
     def _review(**kw):
         reviews["n"] += 1
-        if reviews["n"] == 2:  # the first post-push watch commits a fix and pushes it itself
+        if reviews["n"] == 1:  # the post-push watch, a merging unit's first, commits a fix and pushes it itself
             _commit_plan(tmp_path, _BASE_PLAN.replace("Add subtract().", "Add subtract(), reviewed."), "gh fix")
         return gh_review.GhReviewResult(passed=True, reason="ok")
 

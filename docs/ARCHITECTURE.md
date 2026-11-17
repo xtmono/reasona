@@ -16726,3 +16726,28 @@ PR's URL, a sub-page, a repository file, and a URL with no open PR stay blocking
 passes; without `open_pr_url` it still dispatches one),
 `tests/test_orchestrate.py` (a re-reviewed unit passes its PR URL to the cycle; a unit without a PR passes
 `None`).
+
+## 3.374 A merging unit waits on GitHub CI once
+
+`run_final_stage()` watched the PR's first push (`gh_review.run_gh_review()`), then ran the final phase.
+When the final phase committed (a final-audit fix, a sync merge), the pre-merge push re-ran GitHub CI and a
+second watch waited for it. In project-a plan 085, 8 of 13 units waited twice. All 8 second waits followed a
+final-audit code fix. GitHub CI failed 0 times, so the first wait fixed nothing. One wait took 12.6 minutes
+(median).
+
+- A merging unit no longer watches the first push. The final phase runs as soon as the PR is open, while that
+  push's CI runs.
+- After the pre-merge push gate, one watch reads the PR head no passing watch has read: the head just pushed,
+  or the first push when the final phase made no commit. `watched_head` holds what `origin` has after a
+  passing watch, so the watch runs again only when a later round pushes a new head.
+- Unchanged: the local gates on the final head (the sync's `ci-fast`, `ship_gate`, the pre-merge push gate).
+  A fix the watch commits still re-enters the round so `final_audit` and `ship_gate` see it, and the last
+  round still blocks on one. `--no-merge` still watches the first push before the final phase, since it never
+  pushes the final phase's commits.
+- Changed: a GitHub CI failure now surfaces after the final audit, not before it. Its fix earns one more audit
+  round. A repository whose CI workflow has no `cancel-in-progress` runs the superseded first CI to the end:
+  runner time, not wait time. The watch reads the PR head's checks only, so it never judges the superseded run.
+
+Tests: `tests/test_final_phase.py` (a merging unit audits, pushes, then watches once, on the pushed head; with
+no final-phase commit it still watches the PR's first push before the merge; `--no-merge` watches before the
+final phase; the post-push watch's fix tests now count it as the unit's first watch).

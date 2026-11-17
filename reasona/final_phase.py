@@ -1,7 +1,9 @@
 """The last third of worker.md: pre-ship sync -> `gh-pr` -> `gh-review` ->
 final phase (`sync -> final_audit -> ship_gate`, one self-verifying loop) ->
 squash-merge -- this module's own `run_final_stage()` composes them in that
-order, matching worker.md's *Ship via /gh-pr* / *Final phase* sections. (An
+order, matching worker.md's *Ship via /gh-pr* / *Final phase* sections. A
+merging unit defers its `gh-review` watch until the final phase has pushed,
+so GitHub CI is waited on once, for the head that is merged (§3.374). (An
 earlier revision of this module ran the WHOLE round loop BEFORE gh-pr/
 gh-review, ordering itself around a `run_final_phase()` design that
 predated gh-pr/gh-review's own port -- found and fixed once that inversion
@@ -4072,6 +4074,11 @@ def run_final_stage(
     """gh -> pre-ship sync -> gh-pr -> gh-review -> final phase (sync ->
     final_audit -> ship_gate) -> squash-merge.
 
+    With `merge`, the gh-review watch moves behind the final phase's
+    pre-merge push: the watch reads only the head that is merged, so GitHub
+    CI is waited on once (docs/ARCHITECTURE.md §3.374). `--no-merge` keeps
+    the watch before the final phase.
+
     Ordering matches worker.md's actual pipeline (`target-dev-plugins/
     plugins/dev/skills/dev-ralf/reference/worker.md` -> *Ship via
     /gh-pr* / *Final phase*), not the order this function used
@@ -4407,26 +4414,34 @@ def run_final_stage(
         return _blocked(gh_pr_result.reason, pr_url=gh_pr_result.pr_url, role_results=dispatches)
     url = gh_pr_result.pr_url
 
-    review_result = gh_review_mod.run_gh_review(
-        workdir=workdir, repo_workdir=log_workdir, pr_url=url, pr_num=gh_pr_result.pr_num, pr_title=pr_title,
-        resolved=resolved, rundir=rundir, budget=budget, max_wait_seconds=gh_review_max_wait_seconds,
-        base=base, resolve_models_fn=resolve_models_fn,
-        stage_name=stage_name, plan_name=plan_name, declared_files=list(unit.files), live_manifest=live_manifest,
-        # Seeded from what `origin` ACTUALLY holds, never from local HEAD --
-        # `initial_head_sha`'s own contract is "the sha the caller knows it
-        # just pushed". `create_pr()` pushes local HEAD on its reuse path
-        # too, so the two agree after `run_gh_pr()`; a seed read from local
-        # HEAD where they did not would pin the settle window to a commit
-        # GitHub can never report on, and the watch would spend its whole
-        # `max_wait_seconds` before blocking on a PR whose checks were green
-        # (target-repo `54-1-recovered-review-fixes-plan` pr-1/pr-2,
-        # 2026-09-07). `None` (ls-remote failed) restores the start-blind
-        # behavior rather than guessing.
-        initial_head_sha=remote_head(workdir)[0],
-        )
-    dispatches = dispatches + review_result.dispatches
-    if not review_result.passed:
-        return _watch_failed(review_result, dispatches, pr_url=url)
+    # The head a passing GitHub CI watch last read. A merging unit does not
+    # watch the PR's first push here: its final phase usually commits (an
+    # audit fix, a sync merge), and that push re-runs GitHub CI anyway. The
+    # watch runs once, after the pre-merge push gate below, on the head that
+    # is merged. `--no-merge` never pushes the final phase's commits, so it
+    # still watches the first push here.
+    watched_head: str | None = None
+    if not merge:
+        review_result = gh_review_mod.run_gh_review(
+            workdir=workdir, repo_workdir=log_workdir, pr_url=url, pr_num=gh_pr_result.pr_num, pr_title=pr_title,
+            resolved=resolved, rundir=rundir, budget=budget, max_wait_seconds=gh_review_max_wait_seconds,
+            base=base, resolve_models_fn=resolve_models_fn,
+            stage_name=stage_name, plan_name=plan_name, declared_files=list(unit.files), live_manifest=live_manifest,
+            # Seeded from what `origin` ACTUALLY holds, never from local HEAD --
+            # `initial_head_sha`'s own contract is "the sha the caller knows it
+            # just pushed". `create_pr()` pushes local HEAD on its reuse path
+            # too, so the two agree after `run_gh_pr()`; a seed read from local
+            # HEAD where they did not would pin the settle window to a commit
+            # GitHub can never report on, and the watch would spend its whole
+            # `max_wait_seconds` before blocking on a PR whose checks were green
+            # (target-repo `54-1-recovered-review-fixes-plan` pr-1/pr-2,
+            # 2026-09-07). `None` (ls-remote failed) restores the start-blind
+            # behavior rather than guessing.
+            initial_head_sha=remote_head(workdir)[0],
+            )
+        dispatches = dispatches + review_result.dispatches
+        if not review_result.passed:
+            return _watch_failed(review_result, dispatches, pr_url=url)
 
     # --- Final phase: sync (catches main moving DURING the gh-pr+gh-review
     # CI window) -> final_audit -> ship_gate, round-bounded --
@@ -4564,7 +4579,6 @@ def run_final_stage(
         # having one gate instead of N remembered obligations.
         origin_sha, branch_or_reason = remote_head(workdir)
         local_sha = _head_sha(workdir)
-        pushed_now = False
         if origin_sha is None:
             return _blocked(
                 f"pre-merge push gate: {branch_or_reason}", pr_url=url, squash_message=msg,
@@ -4578,34 +4592,37 @@ def run_final_stage(
                     pr_url=url, squash_message=msg, final_audit=audit,
                     role_results=dispatches, ship_decision=decision,
                 )
-            pushed_now = True
+            origin_sha = local_sha
             console.report(stage_name, "pre-merge push: final-phase commits sent to the PR branch")
 
-        # That push is a `pull_request` synchronize event, so it wakes the
-        # review bots (`bugbot`/`compliance`) on a state no one has read
-        # yet -- `run_gh_review()` ran before this phase started. Reading
-        # their verdict is the whole reason the push is worth its cost, so
-        # run one more bounded watch over it. dev-ralf pairs its own
-        # equivalent push with exactly this ("Push the fix… Re-run
-        # /gh-review"); the port dropped the re-run, which is how a pushed
-        # state could reach the merge with its bot findings unread.
+        # The PR head no passing watch has read yet: the PR's first push
+        # (a merging unit skipped that watch above), or the push just made,
+        # which is a `pull_request` synchronize event that re-runs GitHub CI
+        # and wakes the review bots (`bugbot`/`compliance`). One bounded
+        # watch reads it. dev-ralf pairs its own equivalent push with
+        # exactly this ("Push the fix… Re-run /gh-review"); the port dropped
+        # the re-run, which is how a pushed state could reach the merge with
+        # its bot findings unread.
         #
         # A fix that watch makes is pushed by `run_gh_review()` itself and
         # is code `final_audit`/`ship_gate` have never seen, so the round
         # re-enters rather than merging it unverified -- bounded by
         # `outer_rounds_cap` like every other re-entry here.
-        if pushed_now:
+        if origin_sha != watched_head:
             post_push_review = gh_review_mod.run_gh_review(
                 workdir=workdir, repo_workdir=log_workdir, pr_url=url, pr_num=gh_pr_result.pr_num,
                 pr_title=pr_title, resolved=resolved, rundir=rundir, budget=budget,
                 max_wait_seconds=gh_review_max_wait_seconds, base=base,
                 resolve_models_fn=resolve_models_fn, stage_name=stage_name, plan_name=plan_name,
-                initial_head_sha=_head_sha(workdir), declared_files=list(unit.files), live_manifest=live_manifest,
+                initial_head_sha=origin_sha, declared_files=list(unit.files), live_manifest=live_manifest,
             )
             dispatches = dispatches + post_push_review.dispatches
             if not post_push_review.passed:
                 return _watch_failed(post_push_review, dispatches, pr_url=url, squash_message=msg,
                                 final_audit=audit, ship_decision=decision)
+            # What `origin` holds now: the watch pushes its own fixes, and
+            # it ends only once it has read their checks.
+            watched_head = remote_head(workdir)[0]
             if _head_sha(workdir) != local_sha:
                 # gh-review committed a fix final_audit/ship_gate have not seen.
                 if outer_round < outer_rounds_cap:
@@ -4872,7 +4889,7 @@ def run_final_stage(
             )
 
         # Ask GitHub whether it will actually merge, immediately before
-        # `gh pr merge` is called -- on EVERY path, not only `pushed_now`:
+        # `gh pr merge` is called -- on EVERY path, not only after a push:
         # a required check can be pending on a head this run did not push
         # (an earlier round's push, a fix `run_gh_review()` itself just
         # committed above). See `await_merge_readiness()`'s own docstring

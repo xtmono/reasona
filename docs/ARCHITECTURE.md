@@ -16798,5 +16798,10 @@ head; only `ship_plan`, which read it through its own copy, gave up after 30 s.
 
 - `cycles_log.head_sha` gives up after `_HEAD_READ_TIMEOUT_S` (30 s) and returns `None`. Each caller then takes
   the path a failed read already took, so no new outcome exists, only the stall ends.
+- With the timeout in the shared read, `ship_plan` reads the head through `cycles_log.head_sha` too, and its own
+  copy is deleted. Its callers read `None` where they read `""`. The pre-merge check that compares `origin` with
+  the local head re-enters the round when the local head is unreadable, as it did when `""` never equalled an
+  unreadable `origin`.
 
-Tests: `tests/test_cycles_log.py` (the head is read; a git call past the timeout reads as `None`).
+Tests: `tests/test_cycles_log.py` (the head is read; a git call past the timeout reads as `None`),
+`tests/test_ship_plan.py` (an unreadable local and `origin` head is not merged).

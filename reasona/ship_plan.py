@@ -84,7 +84,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from reasona import (
-    _shell, config_file, console, gh_review, ledger, open_decisions, plan_doc, plan_doc_body, plan_history,
+    _shell, config_file, console, cycles_log, gh_review, ledger, open_decisions, plan_doc, plan_doc_body, plan_history,
     role_preamble, run_artifacts, worktree,
 )
 from reasona import final_phase as final_phase_mod
@@ -652,11 +652,6 @@ def _committed_file_names(workdir: Path) -> list[str]:
     exactly the ship-set."""
     _, out, _ = _shell.run(["git", "show", "--name-only", "--pretty=format:", "HEAD"], workdir, timeout=30)
     return [plan_doc._unquote_porcelain(line.strip()) for line in out.splitlines() if line.strip()]
-
-
-def _head_sha(workdir: Path) -> str:
-    _, out, _ = _shell.run(["git", "rev-parse", "HEAD"], workdir, timeout=30)
-    return out.strip()
 
 
 def _pr_head_branch(workdir: Path, pr_url: str) -> tuple[str | None, str]:
@@ -2131,7 +2126,7 @@ def run_ship_plan(
     budget = FixBudget()
     watch_pass = 0
 
-    def _watch(head_sha: str) -> str | None:
+    def _watch(head_sha: str | None) -> str | None:
         """One gh-review watch over the PR, `head_sha` being what the push
         before it landed -- see `run_gh_review()`'s own `initial_head_sha`
         docstring for why its settle window needs it rather than starting
@@ -2172,7 +2167,7 @@ def run_ship_plan(
         return None
 
     # The PR-creating push above landed this sha.
-    if (watch_reason := _watch(_head_sha(worktree_dir))) is not None:
+    if (watch_reason := _watch(cycles_log.head_sha(worktree_dir))) is not None:
         return _fail(
             watch_reason, state=doc_state, branch=branch, branch_created=branch_created,
             ship_branch=branch, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
@@ -2211,12 +2206,12 @@ def run_ship_plan(
             fresh, gate_reason = final_phase_mod.is_up_to_date(worktree_dir, base=base)
             if fresh:
                 return None
-            head_before = _head_sha(worktree_dir)
+            head_before = cycles_log.head_sha(worktree_dir)
             sync_ok, sync_reason = final_phase_mod.sync_main(worktree_dir, base=base)
             if not sync_ok:
                 return f"could not merge {base} in: {sync_reason}"
-            head_after = _head_sha(worktree_dir)
-            # A failed read on either side (`_head_sha()` returns "" on error)
+            head_after = cycles_log.head_sha(worktree_dir)
+            # A failed read on either side (`head_sha()` returns `None` on error)
             # must not be read as "nothing changed" -- see the identical
             # fail-open risk on `pre_merge_head` in the merge round below.
             if head_before and head_after and head_after == head_before:
@@ -2235,7 +2230,7 @@ def run_ship_plan(
             if not push_ok:
                 return push_reason
             # The sync-merge push just above landed this sha.
-            if (watch_reason := _watch(_head_sha(worktree_dir))) is not None:
+            if (watch_reason := _watch(cycles_log.head_sha(worktree_dir))) is not None:
                 return watch_reason
         # Carries the gate's OWN last reason, not the round count alone --
         # `final_phase.run_final_stage()`'s equivalent exhaustion path reports
@@ -2308,7 +2303,7 @@ def run_ship_plan(
         # ships the remote's stale head and silently drops that fix. A push here
         # is an "Everything up-to-date" no-op whenever the earlier ones already
         # landed, and the only thing that closes the gap when they did not.
-        pre_merge_head = _head_sha(worktree_dir)
+        pre_merge_head = cycles_log.head_sha(worktree_dir)
         # Read BEFORE the push: afterwards the remote necessarily equals the
         # local head, so a comparison made then could never tell an
         # "Everything up-to-date" no-op from a push that actually moved
@@ -2331,7 +2326,7 @@ def run_ship_plan(
         # Skipped when the push was an "Everything up-to-date" no-op: no event
         # was raised, so there is no new verdict to read and a watch would only
         # re-confirm what the previous one already passed. A failed local-head
-        # read (`_head_sha()` returns "" on error) is not that no-op case --
+        # read (`head_sha()` returns `None` on error) is not that no-op case --
         # it means whether the push moved `origin` is unknown, so it watches
         # rather than silently skipping (fail-closed, matching `_status_porcelain()`
         # and `_diff_against_base()` elsewhere in this module).
@@ -2348,8 +2343,11 @@ def run_ship_plan(
             # the fix under a watch. Keyed on `origin` rather than on the head
             # moving: a fix gh-review pushed itself was read by that same
             # watch, and there is no audit here to re-run on it. An unreadable
-            # `origin` (`None`) re-enters too.
-            if _remote_branch_head(worktree_dir, branch) != _head_sha(worktree_dir):
+            # `origin` or local head (`None`) re-enters too: two `None`s are
+            # equal without saying the fix is on `origin`.
+            remote_head = _remote_branch_head(worktree_dir, branch)
+            local_head = cycles_log.head_sha(worktree_dir)
+            if local_head is None or remote_head != local_head:
                 if merge_round < rounds_cap:
                     continue
                 base_outcome.passed = False

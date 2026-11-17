@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from reasona import final_phase, gh_pr, gh_review, ledger, plan_doc, plan_history, run_artifacts, ship_plan
+from reasona import cycles_log, final_phase, gh_pr, gh_review, ledger, plan_doc, plan_history, run_artifacts, ship_plan
 from reasona.gh_review import GhReviewResult
 from reasona.model_config import ResolvedModel
 from reasona.squash import SquashMessage
@@ -1283,6 +1283,28 @@ def test_a_fix_left_unpushed_every_round_ends_the_run_unmerged(repo, monkeypatch
     assert "final_phase_rounds" in result.reason
 
 
+def test_an_unreadable_local_and_origin_head_is_not_merged(repo, monkeypatch):
+    """After the post-push watch, `origin` equal to the local head is what
+    lets the merge go ahead. With neither head readable that equality says
+    nothing, so the round re-enters instead of merging."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    cfg_dir = Path(repo) / ".reasona"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "reasona.yml").write_text("ship_plan:\n  final_phase_rounds: 2\n", encoding="utf-8")
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+    monkeypatch.setattr(gh_review, "run_gh_review", lambda **k: GhReviewResult(passed=True, reason="ci green"))
+    monkeypatch.setattr(cycles_log, "head_sha", lambda w: None)
+    monkeypatch.setattr(ship_plan, "_remote_branch_head", lambda w, b: None)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.merged is False
+    assert "squash_merge" not in calls
+    assert "still not on origin" in result.reason
+
+
 def test_a_pre_merge_push_that_fails_stops_before_the_merge(repo, monkeypatch):
     """The other half: an unpushable head is the exact state the pre-merge push
     exists to catch, so it fails the run rather than merging a remote head this
@@ -1600,13 +1622,13 @@ def test_fix_role_adapter_halts_when_the_dispatch_wrote_outside_the_ship_set(rep
         plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, repo_root=repo, dispatch_fn=_dispatch_fn,
     )
 
-    head_before = ship_plan._head_sha(repo)
+    head_before = cycles_log.head_sha(repo)
     with pytest.raises(ship_plan.FixHalted, match="outside the ship-set"):
         adapter(
             workdir=repo, role="backend", title="t", prompt="fix it", model=_MODEL,
             rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
         )
-    assert ship_plan._head_sha(repo) == head_before  # halted before the adapter's own commit
+    assert cycles_log.head_sha(repo) == head_before  # halted before the adapter's own commit
 
 
 def test_fix_role_adapter_halts_when_the_dispatch_wrote_outside_the_ship_set_deletion(repo, monkeypatch):
@@ -1633,13 +1655,13 @@ def test_fix_role_adapter_halts_when_the_dispatch_wrote_outside_the_ship_set_del
         plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, repo_root=repo, dispatch_fn=_dispatch_fn,
     )
 
-    head_before = ship_plan._head_sha(repo)
+    head_before = cycles_log.head_sha(repo)
     with pytest.raises(ship_plan.FixHalted, match="outside the ship-set"):
         adapter(
             workdir=repo, role="backend", title="t", prompt="fix it", model=_MODEL,
             rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
         )
-    assert ship_plan._head_sha(repo) == head_before  # halted before the adapter's own commit
+    assert cycles_log.head_sha(repo) == head_before  # halted before the adapter's own commit
 
 
 def test_fix_role_adapter_dispatches_a_full_cycle_with_untouched_sibling_drafts(repo, monkeypatch):

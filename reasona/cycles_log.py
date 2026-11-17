@@ -371,6 +371,8 @@ def record_acceptance(
                     "passed": r.get("passed"),
                     "exit_code": r.get("exit_code"),
                     "error": r.get("error"),
+                    # A pass the gate kept from an earlier run at this head.
+                    **({"reused": True} if r.get("reused") else {}),
                 }
                 for r in results
             ],

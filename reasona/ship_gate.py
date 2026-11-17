@@ -50,11 +50,30 @@ would need per-unit, plan-recorded waivers and an understanding of
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 
-from reasona import acceptance, config_file, cycles_log
+from reasona import acceptance, config_file, console, cycles_log, ledger
 from reasona.plan_compile import acceptance_path
+
+
+class AcceptanceReuse(Enum):
+    """Whether a criterion that already passed at this head runs again."""
+
+    #: Skip it: the same command already passed against the same commit. A
+    #: run's final phase re-verifies every round, and a round that changed
+    #: nothing would otherwise repeat a gate that can take an hour.
+    PASSED_AT_HEAD = "passed_at_head"
+    #: Run every criterion (`reasona ship-gate`).
+    NONE = "none"
+
+
+#: The unit `progress` key holding `{head_sha, criteria}`: the criteria (by
+#: `_criterion_key()`) that passed at that head.
+_ACCEPTANCE_PASSED_KEY = "acceptance_passed"
 
 
 @dataclass
@@ -112,6 +131,7 @@ def _review_outcome(cycle_verdict: str | None) -> GateOutcome:
 
 def _acceptance_outcome(
     workdir: Path, stage_name: str, record: bool, log_workdir: Path, plan_name: str | None,
+    reuse: AcceptanceReuse,
 ) -> GateOutcome:
     # No plan name, no run directory to read: a gate invoked outside a run
     # (a CI call) has nothing to find, which reads the same as a plan that
@@ -142,24 +162,70 @@ def _acceptance_outcome(
             warning="this unit's plan declares no executable acceptance criteria",
         )
 
-    report = acceptance.run_all(criteria, workdir, stage_name=stage_name)
+    # A criterion keeps its pass only at the head it passed at: any commit,
+    # a fix or a base merge, runs every criterion again.
+    head = cycles_log.head_sha(workdir) if reuse is AcceptanceReuse.PASSED_AT_HEAD and plan_name else None
+    passed_keys = _passed_at(log_workdir, plan_name, stage_name, head) if head else set()
+    reused = [c for c in criteria if _criterion_key(c) in passed_keys]
+    to_run = [c for c in criteria if _criterion_key(c) not in passed_keys]
+    if reused:
+        console.report(
+            stage_name,
+            f"acceptance: {len(reused)} criteria already passed at {head[:12]} -- not run again "
+            f"({', '.join(c.id for c in reused)})",
+        )
+
+    report = acceptance.run_all(to_run, workdir, stage_name=stage_name)
+    if head:
+        passed_keys |= {_criterion_key(c) for c, r in zip(to_run, report.results) if r.passed}
+        _save_passed_at(log_workdir, plan_name, stage_name, head, passed_keys)
     if record:
         cycles_log.record_acceptance(
             workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
             results=[
+                {"id": c.id, "expect": c.expect, "passed": True, "exit_code": None, "error": None, "reused": True}
+                for c in reused
+            ] + [
                 {"id": r.id, "expect": r.expect, "passed": r.passed,
                  "exit_code": r.exit_code, "error": r.error}
                 for r in report.results
             ],
             declared=True,
         )
+    total = len(criteria)
     if report.passed:
-        return GateOutcome("acceptance", True, f"{len(report.results)}/{len(report.results)} criteria met")
+        detail = f"{total}/{total} criteria met"
+        if reused:
+            detail += f" ({len(reused)} already passed at this head)"
+        return GateOutcome("acceptance", True, detail)
     failed = ", ".join(r.id for r in report.failures)
     return GateOutcome(
         "acceptance", False,
-        f"{len(report.failures)}/{len(report.results)} criteria failed: {failed}",
+        f"{len(report.failures)}/{total} criteria failed: {failed}",
     )
+
+
+def _criterion_key(criterion: acceptance.AcceptanceCriterion) -> str:
+    """What makes two criteria the same check: id, command and expectation.
+    The timeout is left out -- it bounds a run, it does not change what a
+    pass means."""
+    fields = [criterion.id, criterion.cmd, criterion.expect, criterion.pattern]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def _passed_at(log_workdir: Path, plan_name: str, stage_name: str, head: str) -> set[str]:
+    saved = (ledger.load_progress(log_workdir, plan_name, stage_name) or {}).get(_ACCEPTANCE_PASSED_KEY) or {}
+    if saved.get("head_sha") != head:
+        return set()
+    return set(saved.get("criteria") or [])
+
+
+def _save_passed_at(log_workdir: Path, plan_name: str, stage_name: str, head: str, keys: set[str]) -> None:
+    """Load, set one key, save whole: `ledger.save_progress()` replaces
+    `progress`, and review/scan and the final audit own other keys in it."""
+    progress = ledger.load_progress(log_workdir, plan_name, stage_name) or {}
+    progress[_ACCEPTANCE_PASSED_KEY] = {"head_sha": head, "criteria": sorted(keys)}
+    ledger.save_progress(log_workdir, plan_name, stage_name, progress)
 
 
 def evaluate(
@@ -170,8 +236,12 @@ def evaluate(
     record: bool = True,
     log_workdir: str | Path | None = None,
     plan_name: str | None = None,
+    reuse: AcceptanceReuse = AcceptanceReuse.PASSED_AT_HEAD,
 ) -> ShipDecision:
     """Run all three gates and compose their verdicts.
+
+    `reuse` (default `PASSED_AT_HEAD`): a criterion whose command already
+    passed at this head is not run again; the record marks it `reused`.
 
     `record=False` is for callers that want the verdict without appending to
     `cycles.jsonl` -- a dry run, or a second evaluation of the same unit
@@ -190,7 +260,7 @@ def evaluate(
     log_workdir = Path(log_workdir) if log_workdir is not None else workdir
     outcomes = [
         _review_outcome(cycle_verdict),
-        _acceptance_outcome(workdir, stage_name, record, log_workdir, plan_name),
+        _acceptance_outcome(workdir, stage_name, record, log_workdir, plan_name, reuse),
     ]
     decision = ShipDecision(
         stage_name=stage_name,
@@ -222,7 +292,7 @@ def main(argv: list[str]) -> int:
         return 2
     decision = evaluate(
         argv[1] if len(argv) > 1 else ".", argv[0],
-        plan_name=argv[2] if len(argv) > 2 else None,
+        plan_name=argv[2] if len(argv) > 2 else None, reuse=AcceptanceReuse.NONE,
     )
     print(decision.render(), file=sys.stderr)
     return 0 if decision.passed else 1

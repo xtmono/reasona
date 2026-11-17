@@ -180,3 +180,105 @@ def test_a_criterions_own_timeout_outranks_the_configured_one(tmp_path):
     _compile_timeout_plan(repo, declared="\n        timeout_s: 30")
     d = ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS")
     assert d.passed
+
+
+# --- passes reused at the same head ------------------------------------------
+
+def _counting(tmp_path, name, *, passes_when=None):
+    """A criterion command that appends to a counter file outside the repo,
+    and passes unless `passes_when` names a file that does not exist yet."""
+    counter = tmp_path / f"{name}.runs"
+    cmd = f"echo x >> {counter}"
+    if passes_when is not None:
+        cmd += f" && test -e {passes_when}"
+    return {"id": name, "cmd": cmd, "expect": "exit0"}, counter
+
+
+def _runs(counter):
+    return len(counter.read_text().splitlines()) if counter.exists() else 0
+
+
+def _commit(repo, rel="b.rs"):
+    (repo / rel).write_text("y\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "next"], cwd=repo, check=True)
+
+
+def test_a_criterion_that_passed_at_this_head_is_not_run_again(tmp_path):
+    repo = _repo(tmp_path / "r")
+    ac, counter = _counting(tmp_path, "AC-1")
+    _write_criteria(repo, "pr-1", [ac])
+    ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS")
+    d = ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS")
+    assert d.passed
+    assert _runs(counter) == 1
+    assert "already passed" in [o for o in d.outcomes if o.name == "acceptance"][0].detail
+
+
+def test_a_new_commit_runs_every_criterion_again(tmp_path):
+    repo = _repo(tmp_path / "r")
+    ac, counter = _counting(tmp_path, "AC-1")
+    _write_criteria(repo, "pr-1", [ac])
+    ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS")
+    _commit(repo)
+    assert ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS").passed
+    assert _runs(counter) == 2
+
+
+def test_only_the_criterion_that_failed_runs_again_at_the_same_head(tmp_path):
+    repo = _repo(tmp_path / "r")
+    marker = tmp_path / "fixed"
+    ok, ok_counter = _counting(tmp_path, "AC-1")
+    flaky, flaky_counter = _counting(tmp_path, "AC-2", passes_when=marker)
+    _write_criteria(repo, "pr-1", [ok, flaky])
+    assert not ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS").passed
+    marker.write_text("")
+    d = ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS")
+    assert d.passed
+    assert (_runs(ok_counter), _runs(flaky_counter)) == (1, 2)
+
+
+def test_a_changed_command_under_the_same_id_runs_again(tmp_path):
+    repo = _repo(tmp_path / "r")
+    ac, counter = _counting(tmp_path, "AC-1")
+    _write_criteria(repo, "pr-1", [ac])
+    ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS")
+    _write_criteria(repo, "pr-1", [{**ac, "cmd": ac["cmd"] + " && true"}])
+    ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS")
+    assert _runs(counter) == 2
+
+
+def test_run_all_ignores_earlier_passes(tmp_path):
+    """The `ship-gate` command runs every criterion, as it always has."""
+    repo = _repo(tmp_path / "r")
+    ac, counter = _counting(tmp_path, "AC-1")
+    _write_criteria(repo, "pr-1", [ac])
+    ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS")
+    ship_gate.evaluate(
+        repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS", reuse=ship_gate.AcceptanceReuse.NONE,
+    )
+    assert _runs(counter) == 2
+
+
+def test_a_reused_pass_is_recorded_as_reused(tmp_path):
+    repo = _repo(tmp_path / "r")
+    ac, _ = _counting(tmp_path, "AC-1")
+    _write_criteria(repo, "pr-1", [ac])
+    ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS")
+    ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS")
+    rows = [json.loads(l) for l in (repo / ".reasona" / "log" / "cycles.jsonl").read_text().splitlines()]
+    acceptance_rows = [r for r in rows if r["kind"] == "acceptance"]
+    assert [c.get("reused", False) for c in acceptance_rows[-1]["criteria"]] == [True]
+    assert [c.get("reused", False) for c in acceptance_rows[0]["criteria"]] == [False]
+
+
+def test_saving_passes_keeps_the_units_other_progress(tmp_path):
+    """The final audit's checkpoint lives in the same `progress` dict."""
+    from reasona import ledger
+
+    repo = _repo(tmp_path / "r")
+    ac, _ = _counting(tmp_path, "AC-1")
+    _write_criteria(repo, "pr-1", [ac])
+    ledger.save_progress(repo, PLAN_NAME, "pr-1", {"final_audit_clean_sha": "abc"})
+    ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS")
+    assert ledger.load_progress(repo, PLAN_NAME, "pr-1")["final_audit_clean_sha"] == "abc"

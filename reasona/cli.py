@@ -869,6 +869,7 @@ def _cmd_ship_gate(args: argparse.Namespace) -> int:
     decision = ship_gate.evaluate(
         _workdir(args), args.stage, plan_name=args.plan,
         cycle_verdict=args.cycle_verdict, record=not args.no_record,
+        reuse=ship_gate.AcceptanceReuse.NONE,
     )
     print(decision.render(), file=sys.stderr)
     return 0 if decision.passed else 1

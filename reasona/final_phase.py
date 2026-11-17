@@ -3506,9 +3506,10 @@ def run_ship_cycle(
             dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
             label=f"ship-fix-r{round_num}", round_num=round_num,
         )
-        # The acceptance re-check below runs only the criteria that failed,
-        # so the build itself is checked here, the same gate every other dev
-        # fix passes through.
+        # The acceptance re-check below skips criteria that already passed
+        # at this head: a fix that made no commit re-runs only the failed
+        # ones, and one that committed re-runs them all. The build itself is
+        # checked here, the same gate every other dev fix passes through.
         project_cfg, global_cfg = config_file.load_project(log_workdir), config_file.load_global()
         ship_ci = {kind: config_file.resolve_ci_command(kind, project_cfg, global_cfg) for kind in ("fast", "doc", "format")}
         if skip := ci_gate.checks_skip(ci_gate.CiScope.FROM_PR, log_workdir):
@@ -3551,8 +3552,9 @@ def run_ship_cycle(
                 workdir, plan_name=plan_name, stage_name=stage_name,
                 label=f"ship gate fix cycle {cycle}",
             )
-        # The re-check above this loop runs the failed criteria alone, and
-        # would pass a fix whose build nobody finished checking.
+        # The re-check above this loop may run the failed criteria alone
+        # (the rest already passed at this head), and would pass a fix whose
+        # build nobody finished checking.
         if ship_fix_result.ci_unfinished:
             unverified = GateOutcome("fix-ci", False, _unverified_fix_reason(f"ship fix c{cycle}", ship_fix_result))
             return ShipDecision(stage_name=stage_name, passed=False, outcomes=[unverified]), changed, dispatches

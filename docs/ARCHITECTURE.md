@@ -16790,3 +16790,13 @@ fix spent its cycle looking for a failing assertion (project-c plan 016).
 
 Tests: `tests/test_ship_gate.py` (a timed-out criterion's reason names the timeout; a criterion that only failed
 names no cause), `tests/test_final_phase.py` (the fix console line carries the gate's reason).
+
+## 3.377 A head read gives up after 30 s
+
+`cycles_log.head_sha` ran `git rev-parse HEAD` with no timeout. A hung git stalled every driver that read the
+head; only `ship_plan`, which read it through its own copy, gave up after 30 s.
+
+- `cycles_log.head_sha` gives up after `_HEAD_READ_TIMEOUT_S` (30 s) and returns `None`. Each caller then takes
+  the path a failed read already took, so no new outcome exists, only the stall ends.
+
+Tests: `tests/test_cycles_log.py` (the head is read; a git call past the timeout reads as `None`).

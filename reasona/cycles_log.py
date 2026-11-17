@@ -53,17 +53,23 @@ from reasona.model_config import ResolvedModel
 SCHEMA_VERSION = 1
 
 
+#: How long `head_sha()` waits on `git rev-parse` before reading the head
+#: as unknown.
+_HEAD_READ_TIMEOUT_S = 30
+
+
 def head_sha(workdir: Path) -> str | None:
     """Current HEAD, so a record can be correlated with the commits that
-    followed it. Returns None outside a git repo rather than raising --
-    losing a measurement is never worth failing a PR cycle over.
+    followed it. Returns None outside a git repo, or when git does not
+    answer within `_HEAD_READ_TIMEOUT_S`, rather than raising -- losing a
+    measurement is never worth failing a PR cycle over.
     """
     try:
         out = subprocess.run(
             ["git", "-C", str(workdir), "rev-parse", "HEAD"],
-            capture_output=True, text=True, check=True,
+            capture_output=True, text=True, check=True, timeout=_HEAD_READ_TIMEOUT_S,
         )
-    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError, OSError):
         return None
     return out.stdout.strip() or None
 

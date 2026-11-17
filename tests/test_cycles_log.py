@@ -281,3 +281,29 @@ def test_round_recurrence_row_keeps_an_unusable_judgment_apart_from_none_found(t
     unusable, none_found = cycles_log.read_records(tmp_path)
     assert unusable["restated_keys"] is None
     assert none_found["restated_keys"] == {}
+
+
+def test_head_sha_reads_the_current_commit(tmp_path):
+    import subprocess
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "c"],
+                   cwd=tmp_path, check=True)
+    expected = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    assert cycles_log.head_sha(tmp_path) == expected
+
+
+def test_head_sha_is_none_when_git_does_not_answer_in_time(tmp_path, monkeypatch):
+    """A hung `git rev-parse` must read as an unreadable head, not stall
+    the driver that asked."""
+    import subprocess
+
+    def _hang(cmd, **kw):
+        assert kw.get("timeout"), "an unbounded call would hang here for real"
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+    monkeypatch.setattr(cycles_log.subprocess, "run", _hang)
+
+    assert cycles_log.head_sha(tmp_path) is None

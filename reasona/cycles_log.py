@@ -53,7 +53,7 @@ from reasona.model_config import ResolvedModel
 SCHEMA_VERSION = 1
 
 
-def _head_sha(workdir: Path) -> str | None:
+def head_sha(workdir: Path) -> str | None:
     """Current HEAD, so a record can be correlated with the commits that
     followed it. Returns None outside a git repo rather than raising --
     losing a measurement is never worth failing a PR cycle over.
@@ -171,7 +171,7 @@ def record_dispatch(
     between "findings before this fix" and "findings after it").
 
     **`workdir` and `log_workdir` are deliberately different parameters.**
-    `workdir` is git-scoped -- `_head_sha()` needs THIS unit's own worktree
+    `workdir` is git-scoped -- `head_sha()` needs THIS unit's own worktree
     to record the commit the finding was evaluated against, which differs
     per unit and changes after every fix commit. `log_workdir` is where the
     record actually gets WRITTEN, and defaults to `workdir` only for
@@ -203,7 +203,7 @@ def record_dispatch(
         row = {
             "schema_version": SCHEMA_VERSION,
             "ts": time.time(),
-            "head_sha": _head_sha(Path(workdir)),
+            "head_sha": head_sha(Path(workdir)),
             "plan_name": plan_name,
             "stage_name": stage_name,
             "stage": stage,
@@ -358,7 +358,7 @@ def record_acceptance(
         row = {
             "schema_version": SCHEMA_VERSION,
             "ts": time.time(),
-            "head_sha": _head_sha(Path(workdir)),
+            "head_sha": head_sha(Path(workdir)),
             "plan_name": plan_name,
             "stage_name": stage_name,
             "kind": "acceptance",
@@ -420,7 +420,7 @@ def record_ci_event(
         row = {
             "schema_version": SCHEMA_VERSION,
             "ts": time.time(),
-            "head_sha": _head_sha(Path(workdir)),
+            "head_sha": head_sha(Path(workdir)),
             "plan_name": plan_name,
             "stage_name": stage_name,
             "kind": "ci_event",
@@ -504,7 +504,7 @@ def record_ship(
         row = {
             "schema_version": SCHEMA_VERSION,
             "ts": time.time(),
-            "head_sha": _head_sha(Path(workdir)),
+            "head_sha": head_sha(Path(workdir)),
             "plan_name": plan_name,
             "stage_name": stage_name,
             "kind": "ship",

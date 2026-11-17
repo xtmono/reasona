@@ -198,7 +198,9 @@ def _acceptance_outcome(
         if reused:
             detail += f" ({len(reused)} already passed at this head)"
         return GateOutcome("acceptance", True, detail)
-    failed = ", ".join(r.id for r in report.failures)
+    # The cause a run recorded (a timeout, a command that could not start)
+    # goes with the id: the fix role reads this reason.
+    failed = ", ".join(f"{r.id} ({r.error})" if r.error else r.id for r in report.failures)
     return GateOutcome(
         "acceptance", False,
         f"{len(report.failures)}/{total} criteria failed: {failed}",

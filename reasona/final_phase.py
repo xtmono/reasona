@@ -3497,7 +3497,7 @@ def run_ship_cycle(
         console.report(
             stage_name,
             f"ship gate: {len(decision.failures)} criteria failing, dispatching fix cycle {cycle} "
-            + budget.position("ship", dev_limits),
+            + budget.position("ship", dev_limits) + f" -- {decision.reason}",
         )
         pre_fix_head = _head_sha(workdir)
         entry_before = entry_fingerprint.read() if entry_fingerprint else None

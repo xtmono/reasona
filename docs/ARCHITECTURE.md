@@ -16775,3 +16775,18 @@ project-c plan 016, 8 of 37 acceptance runs repeated a head that had already pas
 Tests: `tests/test_ship_gate.py` (a passed criterion is not run again at the same head; a new commit runs it;
 only the failed criterion runs again; a changed command runs again; `NONE` runs everything; a reused pass is
 recorded as reused; saving keeps the unit's other progress).
+
+## 3.376 A failed criterion's reason names its timeout
+
+A criterion stopped at `acceptance_timeout_s` left run.log with `ship gate: 1 criteria failing` and the gate
+reason `1/4 criteria failed: AC-1-3`. `timed out after 2700s` was only in `cycles.jsonl`'s `error`, so the ship
+fix spent its cycle looking for a failing assertion (project-c plan 016).
+
+- `ship_gate`'s acceptance reason puts each failed criterion's recorded `error` beside its id:
+  `1/4 criteria failed: AC-1-3 (timed out after 2700s)`. A criterion that ran and failed keeps its bare id.
+- The `run_ship_cycle()` console line that dispatches a fix ends with the gate's reason.
+- The ship fix prompt lists the same reason, so the dev role that runs the fix reads the timeout. No reviewer
+  reads this text, so no verdict moves with it.
+
+Tests: `tests/test_ship_gate.py` (a timed-out criterion's reason names the timeout; a criterion that only failed
+names no cause), `tests/test_final_phase.py` (the fix console line carries the gate's reason).

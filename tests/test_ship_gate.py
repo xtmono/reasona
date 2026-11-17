@@ -175,6 +175,22 @@ def test_a_criterion_without_its_own_timeout_follows_the_configured_one(tmp_path
     assert [o.name for o in d.failures] == ["acceptance"]
 
 
+def test_a_timed_out_criterion_says_so_in_the_gates_reason(tmp_path):
+    """The fix role reads this reason; "criteria failed" alone sends it
+    looking for a failing assertion in a command that only ran out of time."""
+    repo = _repo(tmp_path, cfg="run_plan:\n  acceptance_timeout_s: 1\n")
+    _compile_timeout_plan(repo)
+    d = ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS")
+    assert "AC-1 (timed out after 1s)" in d.reason
+
+
+def test_a_criterion_that_only_fails_names_no_cause(tmp_path):
+    repo = _repo(tmp_path)
+    _write_criteria(repo, "pr-1", [{"id": "AC-1", "cmd": "false", "expect": "exit0"}])
+    d = ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS")
+    assert d.reason.endswith("criteria failed: AC-1")
+
+
 def test_a_criterions_own_timeout_outranks_the_configured_one(tmp_path):
     repo = _repo(tmp_path, cfg="run_plan:\n  acceptance_timeout_s: 1\n")
     _compile_timeout_plan(repo, declared="\n        timeout_s: 30")

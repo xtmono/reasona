@@ -3197,6 +3197,26 @@ def test_a_failing_ship_gate_dispatches_a_bounded_fix_before_blocking(tmp_path, 
     assert dispatched == list(range(1, MAX_SHIP_CYCLES + 1))
 
 
+def test_the_ship_fix_console_line_names_what_failed(tmp_path, monkeypatch):
+    """run.log used to say only "1 criteria failing"; a timeout was in
+    `cycles.jsonl` alone."""
+    from reasona import console
+
+    _stub(monkeypatch)
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    _tail(tmp_path, ship_gate_fn=_ship_fn(passed=False, reason="1/4 criteria failed: AC-3 (timed out after 2700s)"),
+          run_role_fn=_fn)
+    fix_lines = [m for m in reports if "dispatching fix cycle 1" in m and m.startswith("ship gate")]
+    assert fix_lines and "AC-3 (timed out after 2700s)" in fix_lines[0]
+
+
 def test_run_ship_cycle_stops_dispatching_once_ship_gate_passes(tmp_path):
     """A dev fix that actually resolves the failing criterion must not
     burn the rest of the `ship` budget -- `run_ship_cycle()` re-checks

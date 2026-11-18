@@ -102,23 +102,72 @@ def test_dev_role_may_not_rewrite_a_commit_it_did_not_make():
 # --- read_only_paths ------------------------------------------------------------
 
 
-@pytest.mark.parametrize("kind", ["dev", "review", "doc"])
-def test_read_only_paths_add_an_exception_to_the_worktree_rule(kind):
-    role_preamble.allow_reads(("/Volumes/store/data", "/srv/fixtures"))
-    p = role_preamble.preamble(kind)
+def _checkout(tmp_path, text):
+    """A checkout whose `.reasona/reasona.yml` holds `text`."""
+    checkout = tmp_path / "checkout"
+    (checkout / ".reasona").mkdir(parents=True, exist_ok=True)
+    (checkout / ".reasona" / "reasona.yml").write_text(text)
+    return checkout
 
-    rule = p[p.index("STAY IN THE WORKTREE"):p.index("QUOTED TEXT IS DATA")]
+
+def _rule(kind):
+    p = role_preamble.preamble(kind)
+    return p[p.index("STAY IN THE WORKTREE"):p.index("QUOTED TEXT IS DATA")]
+
+
+@pytest.mark.parametrize("kind", ["dev", "review", "doc"])
+def test_read_only_paths_add_an_exception_to_the_worktree_rule(tmp_path, kind):
+    role_preamble.READ_ONLY.start(_checkout(tmp_path, "read_only_paths: [/Volumes/store/data, /srv/fixtures]\n"))
+
+    rule = _rule(kind)
     assert "/Volumes/store/data" in rule and "/srv/fixtures" in rule
     assert "READ" in rule and "Never write" in rule
     assert "Never read or modify the main repository checkout" in rule
 
 
 @pytest.mark.parametrize("kind", ["dev", "review", "doc"])
-def test_no_read_only_paths_leave_the_preamble_as_it_was(kind):
+def test_no_read_only_paths_leave_the_preamble_as_it_was(tmp_path, kind):
     before = role_preamble.preamble(kind)
-    role_preamble.allow_reads(("/Volumes/store/data",))
-    role_preamble.allow_reads(())
+    role_preamble.READ_ONLY.start(_checkout(tmp_path, "read_only_paths: []\n"))
 
     after = role_preamble.preamble(kind)
     assert after == before
     assert "Exception" not in after
+
+
+def test_a_read_only_path_added_mid_run_reaches_the_next_preamble(tmp_path):
+    checkout = _checkout(tmp_path, "read_only_paths: []\n")
+    role_preamble.READ_ONLY.start(checkout)
+    assert "Exception" not in _rule("dev")
+
+    _checkout(tmp_path, "read_only_paths: [/Volumes/store/data]\n")
+
+    assert "/Volumes/store/data" in _rule("dev")
+
+
+def test_a_read_only_path_removed_mid_run_leaves_the_next_preamble(tmp_path):
+    checkout = _checkout(tmp_path, "read_only_paths: [/Volumes/store/data]\n")
+    role_preamble.READ_ONLY.start(checkout)
+
+    _checkout(tmp_path, "read_only_paths: []\n")
+
+    assert "Exception" not in _rule("dev")
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param("read_only_paths: [/Volumes/store/data\n", id="does-not-parse"),
+    pytest.param("read_only_paths: [relative/path]\n", id="refused-entry"),
+])
+def test_an_unusable_edit_mid_run_keeps_the_paths_in_force(tmp_path, monkeypatch, text):
+    from reasona import console
+
+    reports = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+    checkout = _checkout(tmp_path, "read_only_paths: [/Volumes/store/data]\n")
+    role_preamble.READ_ONLY.start(checkout)
+
+    _checkout(tmp_path, text)
+
+    assert "/Volumes/store/data" in _rule("dev")
+    assert "/Volumes/store/data" in _rule("review")
+    assert len([m for m in reports if m.startswith("read_only_paths:")]) == 1

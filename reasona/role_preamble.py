@@ -39,6 +39,9 @@ from __future__ import annotations
 
 from string import Template
 
+from reasona import config_file
+from reasona.live_setting import LiveSetting
+
 #: Roles that write code and commit it. Mirrors
 #: `legacy_dispatch.DEV_SHAPED_ROLES`, which classifies the same set for
 #: dispatch timeouts -- one classification, two consumers.
@@ -75,14 +78,11 @@ _READ_ONLY = """
   repository's Makefile runs through a path variable, is a read.
 $paths"""
 
-#: `read_only_paths:` for this process, set once by `cli.main()`.
-_read_only: tuple[str, ...] = ()
-
-
-def allow_reads(paths: tuple[str, ...]) -> None:
-    """Let every role this process dispatches read `paths`; `()` for none."""
-    global _read_only
-    _read_only = tuple(paths)
+#: `read_only_paths:`, started by `cli.main()` and re-read for every
+#: preamble, so a path added mid-run reaches the next role dispatched.
+READ_ONLY: LiveSetting[tuple[str, ...]] = LiveSetting(
+    "read_only_paths", config_file.resolve_read_only_paths, (), ", ".join,
+)
 
 
 _DEV_EXTRA = """\
@@ -168,7 +168,8 @@ def preamble(kind: str) -> str:
         raise ValueError(
             f"unknown role kind {kind!r}; expected one of {sorted(_EXTRAS)}"
         ) from None
-    exception = Template(_READ_ONLY).substitute(paths="\n".join(f"    {p}" for p in _read_only)) if _read_only else ""
+    read_only = READ_ONLY.get()
+    exception = Template(_READ_ONLY).substitute(paths="\n".join(f"    {p}" for p in read_only)) if read_only else ""
     return f"{Template(_COMMON).substitute(read_only=exception)}\n{extra}"
 
 

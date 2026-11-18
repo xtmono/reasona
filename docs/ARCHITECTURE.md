@@ -16872,3 +16872,37 @@ The change:
 Tests: `tests/agent/test_dispatch.py` (both variables reach the child as set; `ANTHROPIC_API_KEY1` and
 `ANTHROPIC_API_KEY2` do not become the key; a rejected key stops the dispatch; a key out of credit is not
 run again or waited on), `tests/test_cli.py` (a `null` for a variable never set runs).
+
+## 3.380 `env:`, `read_only_paths:` and `plan-models:` are read live
+
+Every cap, `job`, `gh_unresolved`, `dev-models:` and `ci:` is re-read during a run (§3.46, §3.47, §3.100).
+`env:`, `read_only_paths:` and `plan-models:` were read once at startup, for no recorded reason. An operator
+who switched a run to the token from `claude setup-token` had to stop and start it again.
+
+- `live_setting.LiveSetting` holds one such value. `cli.main()` starts it: it pins the checkout and reads
+  the value, and a value its check refuses stops the command before it starts, as before. Each `get()`
+  reads that checkout's file and the global one again. A file that does not parse
+  (`config_file.load_layers()` returns `None`) or a value its check refuses keeps the last good value, with
+  one `run.log` line per refusal; a file caught half-written does not read as "nothing set". A changed
+  value is logged once: `env changed: set CLAUDE_CODE_OAUTH_TOKEN`, names only.
+- `env:` (`env_section`). `apply()` still sets the section in `os.environ` at startup, so CI gates, lifecycle
+  commands, `git`, `gh` and reasona's own `REASONA_*` lookups keep the startup values. `os.environ` is not
+  changed again: a run starts processes from several threads. `dispatch._run_role_once()` passes each agent
+  `env_section.child()`: the process environment with the section as it reads now. A name dropped from
+  the section goes back to the shell's value; a `null` removes it from that agent's environment.
+- `read_only_paths:` (`role_preamble.READ_ONLY`). `preamble()` reads it for every role prompt, so a path
+  added or removed reaches the next role dispatched. `role_preamble.allow_reads()` is deleted.
+- `plan-models:` (refine-plan). `plan.orchestrate.run()` resolves the models again at the top of every
+  cycle, beside `refine_plan.cycles`. A reviewer added or removed gets or loses its prior verdict. A model
+  change on a role with a stored session resumes it on `claude` and warms a fresh one elsewhere, as
+  `agent.dispatch.resolve_session()` already does for `dev-models:`.
+- Unchanged: flags and `REASONA_*` environment variables still pin a value for the whole process. A
+  running process on an older build keeps reading these keys once.
+
+Tests: `tests/test_env_section.py` (an edit reaches the next agent and not `os.environ`; a dropped name
+returns to the shell value; a `null` removes it; no edit leaves the environment as it is; a file that does
+not parse keeps the values with one report; a change is reported by name), `tests/agent/test_dispatch.py`
+(a token edited mid-run reaches the next dispatch), `tests/test_role_preamble.py` (a path added or removed
+mid-run reaches the next preamble; an edit that does not parse or names a relative path keeps the paths
+with one report), `tests/plan/test_orchestrate.py` (`plan-models:` edited mid-run reach the next cycle;
+unchanged, every cycle stays on one model).

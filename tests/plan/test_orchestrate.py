@@ -4635,6 +4635,56 @@ def test_raising_cycles_mid_run_keeps_the_loop_going(tmp_path, monkeypatch):
     assert result.cycles == 4
 
 
+def _write_cfg(root, text):
+    (root / ".reasona").mkdir(parents=True, exist_ok=True)
+    (root / ".reasona" / "reasona.yml").write_text(text, encoding="utf-8")
+
+
+def test_plan_models_edited_mid_run_reach_the_next_cycle(tmp_path, monkeypatch):
+    """`plan-models:` re-read per cycle, as `refine_plan.cycles` is: an
+    operator moves a role to another model without restarting the run."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    _write_cfg(tmp_path, "refine_plan:\n  cycles: 2\nplan-models:\n  dev: claude:sonnet:high\n  review: claude:sonnet:high\n")
+    seen = []
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        seen.append((role, cycle, model.model))
+        if role == "plan_reviewer" and label.startswith("review-"):
+            if cycle == 0:
+                _write_cfg(tmp_path, "refine_plan:\n  cycles: 2\nplan-models:\n  dev: claude:opus:high\n  review: claude:opus:high\n")
+            return review_fail("missing a negative test", ref=f"{plan}:9")
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    orchestrate.run(str(plan), workdir=tmp_path)
+
+    reviews = [(c, m) for r, c, m in seen if r == "plan_reviewer"]
+    assert reviews[0] == (0, "sonnet")
+    assert (1, "opus") in reviews
+    assert (1, "sonnet") not in reviews
+
+
+def test_plan_models_unchanged_keep_every_cycle_on_one_model(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    _write_cfg(tmp_path, "refine_plan:\n  cycles: 2\nplan-models:\n  review: claude:sonnet:high\n")
+    seen = []
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        seen.append((role, model.model))
+        if role == "plan_reviewer" and label.startswith("review-"):
+            return review_fail("missing a negative test", ref=f"{plan}:9")
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    orchestrate.run(str(plan), workdir=tmp_path)
+
+    assert {m for r, m in seen if r == "plan_reviewer"} == {"sonnet"}
+
+
 def test_an_explicit_max_cycles_pins_the_run_against_the_config(tmp_path, monkeypatch):
     """The flag still wins where it is given -- and keeps winning for the
     whole run, so an operator who pinned a cap is not overridden by a

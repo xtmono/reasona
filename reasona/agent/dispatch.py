@@ -18,6 +18,7 @@ or contents, and its classification never reads it either.
 """
 from __future__ import annotations
 
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -26,7 +27,7 @@ from enum import Enum
 from functools import partial
 from pathlib import Path
 
-from reasona import console, role_preamble, session_store
+from reasona import console, env_section, role_preamble, session_store
 from reasona.agent import env as env_mod
 from reasona.agent import exhaustion
 from reasona.agent import warmup
@@ -1098,7 +1099,7 @@ def _run_role_once(
         outfile=str(log_path),
         mode=provider.exec_spec.mode,
         merge_logs=provider.exec_spec.merge_logs,
-        env=env_mod.filtered_env(),
+        env=env_mod.filtered_env(env_section.child(dict(os.environ))),
     )
     duration_seconds = time.monotonic() - dispatch_started_at
     # From the runner's own report, never from `rc == 124` alone: a child

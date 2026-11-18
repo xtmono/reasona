@@ -2894,7 +2894,10 @@ class _EnvScript(_Script):
 @pytest.fixture
 def no_credentials(monkeypatch):
     for var in (*_CREDENTIAL_VARS, "ANTHROPIC_API_KEY1", "ANTHROPIC_API_KEY2"):
-        monkeypatch.delenv(var, raising=False)
+        # setenv first: a variable `env_section.apply()` sets is then
+        # removed again at the end, not left to the next test.
+        monkeypatch.setenv(var, "")
+        monkeypatch.delenv(var)
 
 
 def test_a_claude_dispatch_gets_the_credentials_as_set(tmp_path, monkeypatch, no_credentials):
@@ -2905,6 +2908,23 @@ def test_a_claude_dispatch_gets_the_credentials_as_set(tmp_path, monkeypatch, no
     _run_waiting(tmp_path, script)
 
     assert script.credentials == [{"ANTHROPIC_API_KEY": "key", "CLAUDE_CODE_OAUTH_TOKEN": "token"}]
+
+
+def test_a_token_edited_mid_run_reaches_the_next_dispatch(tmp_path, monkeypatch, no_credentials):
+    from reasona import env_section
+
+    checkout = tmp_path / "checkout"
+    (checkout / ".reasona").mkdir(parents=True)
+    cfg = checkout / ".reasona" / "reasona.yml"
+    cfg.write_text("env:\n  CLAUDE_CODE_OAUTH_TOKEN: token-1\n")
+    env_section.apply(checkout)
+    script = _EnvScript(_HEALTHY_LOG, _HEALTHY_LOG)
+
+    _run_waiting(tmp_path, script)
+    cfg.write_text("env:\n  CLAUDE_CODE_OAUTH_TOKEN: token-2\n")
+    _run_waiting(tmp_path, script)
+
+    assert [c["CLAUDE_CODE_OAUTH_TOKEN"] for c in script.credentials] == ["token-1", "token-2"]
 
 
 def test_numbered_key_variables_are_not_passed_as_the_key(tmp_path, monkeypatch, no_credentials):

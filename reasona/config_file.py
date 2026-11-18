@@ -93,14 +93,20 @@ GLOBAL_CONFIG_PATH = Path.home() / ".reasona" / "reasona.yml"
 
 
 def _load_yaml(path: Path) -> dict:
+    return _parse(path) or {}
+
+
+def _parse(path: Path) -> dict | None:
+    """`path`'s settings: `{}` when there is no file, `None` when it does
+    not parse to a mapping."""
     if not path.is_file():
         return {}
     try:
         data = yaml.safe_load(path.read_text()) or {}
     except yaml.YAMLError:
-        return {}
+        return None
     if not isinstance(data, dict):
-        return {}
+        return None
     # Checked HERE, at the one place every layer of every setting comes
     # through, rather than at each limit read: a retired section is a whole
     # file's worth of tuning silently reverting to defaults, and the run
@@ -122,6 +128,17 @@ def load_project(workdir: str | Path) -> dict:
     location.
     """
     return _load_yaml(Path(workdir) / ".reasona" / "reasona.yml")
+
+
+def load_layers(workdir: str | Path) -> tuple[dict, dict] | None:
+    """The project and global layers, or `None` when either file does not
+    parse. For a value re-read during a run: a file caught half-written
+    keeps the value in force rather than reading as empty."""
+    project = _parse(Path(workdir) / ".reasona" / "reasona.yml")
+    global_ = _parse(GLOBAL_CONFIG_PATH)
+    if project is None or global_ is None:
+        return None
+    return project, global_
 
 
 def model_for(role: str, cfg: dict, *, models_key: str = "dev-models") -> str | None:

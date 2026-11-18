@@ -153,12 +153,16 @@ def _no_developer_global_config(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
-def _no_read_only_paths(monkeypatch):
-    """`cli.main()` sets `read_only_paths:` for the whole process; each test
-    starts with none and leaves none behind."""
-    from reasona import role_preamble
+def _no_live_settings():
+    """`cli.main()` starts `read_only_paths:` and `env:` for the whole
+    process; each test starts with neither and leaves neither behind."""
+    from reasona import env_section, role_preamble
 
-    monkeypatch.setattr(role_preamble, "_read_only", ())
+    role_preamble.READ_ONLY.start(None)
+    env_section.apply(None)
+    yield
+    role_preamble.READ_ONLY.start(None)
+    env_section.apply(None)
 
 
 #: What `gh` does inside the suite: fail at once, the way the real binary

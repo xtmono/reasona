@@ -45,7 +45,6 @@ worktree/cycle-0 was already set up by hand.
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
@@ -1420,27 +1419,13 @@ def _apply_env(args: argparse.Namespace) -> str:
     Only for a command that starts processes (`applies_env`): one that
     starts none needs no variable, and `stop` must work while `env:` is
     being edited."""
-    from reasona import config_file
+    from reasona import env_section
 
     if not getattr(args, "applies_env", False):
+        env_section.apply(None)
         return ""
-    workdir = _workdir(args)
-    env = config_file.resolve_env(config_file.load_project(workdir), config_file.load_global())
-
-    for name, value in env.items():
-        if value is None:
-            os.environ.pop(name, None)
-            continue
-        os.environ[name] = value
-
-    parts = []
-    set_names = [name for name, value in env.items() if value is not None]
-    unset_names = [name for name, value in env.items() if value is None]
-    if set_names:
-        parts.append("set " + ", ".join(set_names))
-    if unset_names:
-        parts.append("unset " + ", ".join(unset_names))
-    return f"env: {'; '.join(parts)}" if parts else ""
+    env = env_section.describe(env_section.apply(_workdir(args)))
+    return f"env: {env}" if env else ""
 
 
 def _apply_read_only_paths(args: argparse.Namespace) -> str:
@@ -1450,15 +1435,10 @@ def _apply_read_only_paths(args: argparse.Namespace) -> str:
     Set on every call, empty when none apply, so an earlier `main()` in the
     same process leaves nothing behind. Only for a command that starts
     processes (`applies_env`), for `_apply_env()`'s reason."""
-    from reasona import config_file, role_preamble
+    from reasona import role_preamble
 
-    paths: tuple[str, ...] = ()
-    if getattr(args, "applies_env", False):
-        workdir = _workdir(args)
-        paths = config_file.resolve_read_only_paths(
-            config_file.load_project(workdir), config_file.load_global(), workdir,
-        )
-    role_preamble.allow_reads(paths)
+    workdir = _workdir(args) if getattr(args, "applies_env", False) else None
+    paths = role_preamble.READ_ONLY.start(workdir)
     return f"read_only_paths: {', '.join(paths)}" if paths else ""
 
 

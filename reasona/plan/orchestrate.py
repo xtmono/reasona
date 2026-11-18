@@ -2193,6 +2193,12 @@ def run(
             st.max_cycles = _cycle_cap(paths, max_cycles)
             if st.cycle >= st.max_cycles:
                 break
+            # `plan-models:` too, so a role moved to another model mid-run
+            # takes it from this cycle on. A reviewer added or removed
+            # starts or drops its own prior verdict.
+            resolved = model_config.resolve_all(dev_flag=dev_flag, review_flags=review_flags, final_audit_flag=final_audit_flag, workdir=workdir)
+            dev_model, reviewers, final_model = resolved["dev"], resolved["review_all"], resolved["final_audit"]
+            st.reviewer_prior = (st.reviewer_prior + [None] * len(reviewers))[:len(reviewers)]
             if st.phase == "review":
                 # `reviewer_non_blocking` is kept SEPARATE from the demoted
                 # union below -- PR 1 item 1 names the list threaded into

@@ -267,7 +267,8 @@ named `review` role on both halves never collides).
 `claude -p` runs on `ANTHROPIC_API_KEY` when it is set, else on `CLAUDE_CODE_OAUTH_TOKEN` (from
 `claude setup-token`), else on the account `claude auth login` signed in. reasona passes both variables
 through as its environment holds them; set them under `env:` below. A key or token the API refuses stops
-the dispatch: nothing moves it to the next credential. See docs/ARCHITECTURE.md §3.379.
+the dispatch: nothing moves it to the next credential. An edit to either reaches the next dispatch of a
+run already going. See docs/ARCHITECTURE.md §3.379 and §3.380.
 
 ```yaml
 # ~/.reasona/reasona.yml, or <repo>/.reasona/reasona.yml
@@ -296,8 +297,13 @@ env:
   `env: set UV_CACHE_DIR; unset ANTHROPIC_API_KEY`.
 - A name or value reasona cannot set stops one of those commands before it starts. `stop` and the other
   commands do not read `env:`, so a running plan can be stopped while the section is being fixed.
+- Each agent dispatch reads the section again, so an edit reaches the next agent of a run already going.
+  A name the section no longer lists goes back to the shell's value. CI gates, lifecycle commands,
+  `git`, `gh` and reasona's own `REASONA_*` variables keep the values the command started with.
+- A file that does not parse mid-edit, or a value that cannot be set, keeps the values in force; `run.log`
+  says so once. A change is logged by name: `env changed: set CLAUDE_CODE_OAUTH_TOKEN`.
 
-See docs/ARCHITECTURE.md §3.367.
+See docs/ARCHITECTURE.md §3.367 and §3.380.
 
 ### Paths every role may read outside its worktree (`read_only_paths:`)
 
@@ -319,9 +325,11 @@ read_only_paths: [/Volumes/store/data]
   `<checkout>/.data` is refused even when it links to the store. List the store's own path instead.
 - A relative path or a value that is not a list also stops the command. `stop` does not read the key.
 - The run's `run.log` names the paths, after the `env:` line: `read_only_paths: /Volumes/store/data`.
+- Each role prompt reads the key again, so an edit reaches the next role of a run already going. An edit
+  that does not parse or names a refused path keeps the paths in force; `run.log` says so once.
 - The rule is prompt text, not a sandbox: the agents already run with full file access.
 
-See docs/ARCHITECTURE.md §3.369.
+See docs/ARCHITECTURE.md §3.369 and §3.380.
 
 ## CLI
 
@@ -992,6 +1000,9 @@ plan-models:
   review: claude:opus:high
   final_audit: claude:opus:high
 ```
+
+`plan-models:` is read again at the top of every cycle, so an edit moves a role to another model from the
+next cycle of a run already going (docs/ARCHITECTURE.md §3.380).
 
 ## Calibrating the teardown reports (`calibrate-report`)
 

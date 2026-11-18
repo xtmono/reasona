@@ -43,6 +43,7 @@ import hashlib
 import json
 import re
 import subprocess
+from collections.abc import Callable
 from functools import partial
 from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from dataclasses import dataclass, field, replace
@@ -251,6 +252,84 @@ class CycleResult:
     # that a finding the audit raises had already survived a fix earlier.
     budget: FixBudget | None = None
     recurrence: RecurrenceTracker | None = None
+    #: The `command_scan` output the scan stage stopped on: dev declined
+    #: it, or a fix left it as it was. `""` when the command passed or
+    #: none ran. Not a verdict: the stage still passes, and the caller
+    #: reports what is left.
+    accepted_failure: str = ""
+
+
+@dataclass(frozen=True)
+class CommandCheck:
+    """One run of an operator command that scans beside bugbot and
+    compliance (`run_pr_cycle(command_scan=...)`)."""
+
+    passed: bool
+    output: str  # the command's output, its end only when long
+    detail: str  # "exit 2 in 13.0s"
+    #: What dev writes in its account to decline the failure:
+    #: `not fixed: <name> -- <why>`.
+    name: str = "command"
+    #: The command finished on its own, so its exit judges the tree. A
+    #: time limit or a command that could not start judges nothing.
+    judged: bool = True
+
+
+def _command_finding(check: CommandCheck, masked: str) -> Finding:
+    """A failing command as one MUST_FIX, its output the evidence. The
+    description holds the output with the head masked and no timing, so
+    the same failure keeps one `Finding.key()` across cycles."""
+    return Finding(
+        disposition=Disposition.MUST_FIX, severity=Severity.HIGH, path=check.name, line=None, symbol=None,
+        contract=f"`{check.name}` must pass; it failed. Its output:\n{masked}",
+        scenario=f"`{check.name}` ran over this worktree ({check.detail}) and reported the findings above",
+        fix=(
+            "Fix the cause of each finding. If no code change can resolve one, account for it as "
+            f"`not fixed: {check.name} -- <the findings left and why>`"
+        ),
+    )
+
+
+def _without_head(output: str, head: str | None) -> str:
+    """`output` with the head commit masked, so two runs over different
+    commits compare by what they found."""
+    if not head:
+        return output
+    for width in (len(head), 12, 10, 8, 7):
+        output = output.replace(head[:width], "<head>")
+    return output
+
+
+#: What separates the locations one account line names (`a.rs, b.rs`).
+_LOCATION_SPLIT_RE = re.compile(r"[\s,]+")
+
+
+def _declined(name: str, account: list[fix_account.AccountLine]) -> bool:
+    """Whether dev's last fix account declined the command `name` itself:
+    a location that is exactly `name`, not a path that contains it."""
+    return any(
+        line.outcome == "not_fixed" and name in _LOCATION_SPLIT_RE.split(line.location.strip())
+        for line in account
+    )
+
+
+class _CommandRuns:
+    """`command_scan` at most once per head: a cycle that changed nothing
+    (a retry, a reconfirmation) reads the last result again."""
+
+    def __init__(self, command_scan: Callable[[Path], CommandCheck], workdir: Path):
+        self._scan = command_scan
+        self._workdir = workdir
+        self._last: tuple[str, CommandCheck] | None = None
+
+    def check(self) -> tuple[CommandCheck, str | None]:
+        head = cycles_log.head_sha(self._workdir)
+        if head is not None and self._last is not None and self._last[0] == head:
+            return self._last[1], head
+        check = self._scan(self._workdir)
+        if head is not None:
+            self._last = (head, check)
+        return check, head
 
 
 def _build_role_description(prompt: str, role: str = "reviewer") -> str:
@@ -3100,6 +3179,11 @@ def run_pr_cycle(
     # `None`: a MUST_FIX filed under its URL is about the PR, which dev
     # cannot edit mid-cycle (`finding_adapter.demote_pr_meta_findings()`).
     open_pr_url: str | None = None,
+    # An operator command that scans beside bugbot and compliance, run in
+    # `workdir` each scan cycle. A failure is one MUST_FIX carrying its
+    # output; dev's decline of it, or a fix that leaves the output as it
+    # was, ends the loop with the failure in `CycleResult.accepted_failure`.
+    command_scan: Callable[[Path], CommandCheck] | None = None,
 ) -> CycleResult:
     """develop -> review -> bug+compliance scan, worker.md-faithful.
 
@@ -4320,6 +4404,12 @@ def run_pr_cycle(
         # must never collide on the bare dispatched label alone, even
         # though `bugbot`/`compliance` cannot collide with EACH OTHER.
         scan_session_lost_retried: set[tuple[str, str]] = set()
+        # `command_scan`'s last failing output, masked, and whether a dev
+        # fix ran since it: the same output after a fix is no progress.
+        command_runs = _CommandRuns(command_scan, Path(workdir)) if command_scan is not None else None
+        command_last: str | None = None
+        command_fixed_since = False
+        accepted_failure = ""
         while True:
             cycle += 1
             # Same stop check as the review loop above, same reasoning.
@@ -4440,7 +4530,36 @@ def run_pr_cycle(
                 role_results.append(r)
                 _log("scan", cycle, r, m)
             role_results.extend(scan_corrections)
-            merged = _demote_pr_meta("scan", cycle, merge(*(r.review_result for r, _ in scanned)))
+            command_results: list[ReviewResult] = []
+            if command_runs is not None and not accepted_failure:
+                check, head = command_runs.check()
+                if check.passed:
+                    console.report(stage_name or pr_title, f"scan: {check.name} passed ({check.detail})")
+                    command_last = None
+                elif not check.judged:
+                    # Nothing to fix from: the run after the merge decides.
+                    console.report(stage_name or pr_title, f"scan: {check.name} judged nothing ({check.detail})")
+                    command_last = None
+                else:
+                    masked = _without_head(check.output, head)
+                    declined = _declined(check.name, scan_settled_account)
+                    unchanged = command_fixed_since and masked == command_last
+                    if declined or unchanged:
+                        accepted_failure = check.output
+                        why = "dev declined it" if declined else "a fix left its output unchanged"
+                        console.report(
+                            stage_name or pr_title,
+                            f"scan: {check.name} still fails ({check.detail}) -- {why}; left for the run's summary",
+                        )
+                    else:
+                        command_last = masked
+                        command_results.append(
+                            ReviewResult(role_status=RoleStatus.COMPLETE, findings=[_command_finding(check, masked)]),
+                        )
+                command_fixed_since = False
+            merged = _demote_pr_meta(
+                "scan", cycle, merge(*(r.review_result for r, _ in scanned), *command_results),
+            )
             # worker.md's *Merge scans & fix loop*: "the SAME
             # `finding_merge.py merge` call as reviewers, with
             # `bugbot`/`compliance` as the reviewer ids ... recompute
@@ -4599,6 +4718,11 @@ def run_pr_cycle(
             post_fix_head = cycles_log.head_sha(workdir)
             scan_fix_landed = post_fix_head is None or post_fix_head != pre_fix_head
             scan_uncommitted = fix_result.uncommitted_paths
+            # Only a fix that stayed counts as an attempt on the command: a
+            # discarded or uncommitted one gets `evaluate()`'s own retry.
+            command_fixed_since = (
+                bool(command_results) and scan_fix_landed and not scan_discarded and not scan_uncommitted
+            )
             scan_settled_account = fix_account.account_lines(
                 fix_result.raw_output_path, merged.must_fix, merged.advisory,
             )
@@ -4620,7 +4744,7 @@ def run_pr_cycle(
         return CycleResult(
             verdict="PASS", stage="scan", reason="review + bug/compliance scan clean",
             review_cycles=review_cycles_used, scan_cycles=cycle, role_results=role_results,
-            budget=budget, recurrence=recurrence,
+            budget=budget, recurrence=recurrence, accepted_failure=accepted_failure,
         )
     except ModelUnavailableAbort as exc:
         # The hard blocker (PR 4's classification): unwound straight out of

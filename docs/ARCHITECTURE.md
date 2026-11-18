@@ -16906,3 +16906,79 @@ not parse keeps the values with one report; a change is reported by name), `test
 mid-run reaches the next preamble; an edit that does not parse or names a relative path keeps the paths
 with one report), `tests/plan/test_orchestrate.py` (`plan-models:` edited mid-run reach the next cycle;
 unchanged, every cycle stays on one model).
+
+## 3.381 A failed `plan_complete` is resolved by one remediation unit
+
+§3.378 made a failing `plan_complete` a `FAILED` summary line and exit 1; a person then opened the issue and
+the PR. The command it was built for is a security scan of the whole tree at a plan's end. Each PR's own diff
+scan already blocks what that PR adds, so what the end-of-plan scan finds is (a) a new advisory against an
+unchanged dependency, fixed by an upgrade, (b) old code a changed scanner rule now flags, fixed in code, and
+(c) an advisory with no fixed version or a false positive, which no code change resolves and a person rules
+on.
+
+Two other shapes were weighed. A plan whose last PR is always the scan runs a whole unit on every plan though
+the scan usually passes, opens a PR with no commit, and has no way to end on (c) but a failed unit that
+discards the fixes it made. Leaving the failure to a person costs nothing in code but a person each time.
+
+The change (`orchestrate.complete_plan()`, called by `cli` in place of `plan_complete.run()`):
+
+- `plan_complete.run()` runs as before. When the command ran and exited non-zero (`Completion.remediable`;
+  not a timeout, not a plan whose commits cannot be read) on a run that merges and honored no stop
+  (`PlanRunResult.stopped`), one remediation unit runs, then the command once more in `--workdir` whatever
+  the unit's outcome: `main` may have moved under it, and that run is the plan's verdict. No key turns this
+  on: an empty `plan_complete` still skips it all.
+- The unit is `complete-<n>`, stage `pr-complete-<n>`, Plan reference ``plan `<plan>` -- PR complete-<n>``.
+  `<n>` is the first index the plan's ledger has not shipped (`plan_complete.next_remediation()`), so a
+  later run resumes an unfinished unit and a run after a shipped one takes the next. A shipped one's merge
+  counts toward `REASONA_PLAN_HEAD_SHA` (`plan_complete.remediations()`). One per run, on a fresh allowance
+  (`ledger.reset_allowances()`), as a plan unit gets one each run.
+- Its section (`plan_complete.remediation_unit()`) is the command's output, its last 8000 characters, and
+  the rules: fix the cause; reshaping a value or its spelling so a rule stops matching it, a suppression
+  comment or an ignore entry is no fix; a finding no code change resolves is declined as
+  `not fixed: plan_complete -- <why>`. It declares no `files:`, so no role is handed a scope list.
+- It runs through `_run_units_concurrently()` like a plan unit: cycle-0, `ci.fast`, review, scan, `ci.full`,
+  final audit, PR, GitHub CI, merge. It is not in the plan document, so cycle-0 takes it as given
+  (`dispatch_unit_cycle0(unit=...)`) instead of looking its index up, and no plan path reaches its later
+  stages. `pr_cycle.run_pr_cycle(command_scan=...)` adds the command to its scan
+  stage (`plan_complete.Scanner`): it runs in the unit's worktree with the plan's variables, except
+  `REASONA_PLAN_HEAD_SHA`, the worktree's commit. That commit sits on the base branch's tip, so a range
+  from the plan's base also holds what others merged after the plan; a whole-tree scan is unaffected. A
+  failure is one MUST_FIX (`pr_cycle._command_finding()`) carrying the output, with the head masked and no
+  timing, so the same failure keeps one key. A run cut by its time limit, or one that could not start,
+  judges nothing and raises none (`CommandCheck.judged`). The command runs once per worktree head
+  (`pr_cycle._CommandRuns`): a retry or a reconfirmation reads the last result. The loop is bounded by
+  `scan_cycles` and `total_fix_cycles`, as bugbot's is.
+- The loop also ends, keeping the failure in `CycleResult.accepted_failure`, when dev's account declines the
+  command by its name alone (`not fixed: plan_complete`; a path that contains the name does not count), or
+  when a fix that landed -- not discarded by `ci.fast`, nothing left uncommitted -- leaves its output as it
+  was (the head masked out, `pr_cycle._without_head()`). The stage then passes on what bugbot and compliance say. This acts on dev's
+  own account, which `fix_account` otherwise only records: here it ends the asking, never the check. The
+  failure stays, the command runs again after the merge, and the run fails unless that run passes.
+- A remediation unit with no commit ahead of its base is `blocked`, "nothing to ship", and opens no PR
+  (`orchestrate._commits_ahead()`): every failure was left, or the command needed no change. A plan unit is
+  not held this way.
+- The summary line is the last run's, with `; remediation pr-complete-1 <status>` appended, and
+  `; findings left unresolved` when the loop ended on a decline or no change. `summary.jsonl`'s
+  `plan_complete` record gains `remediation`: stage, status, reason and the output left.
+- `lifecycle.Ran.output` carries what the command printed in that run; the log file still collects every
+  run.
+
+Not measured: the dev role's handling of the section's rules -- whether it fixes (a) and (b) without
+reshaping, and declines (c) rather than suppressing it -- has not been run against a real dev model yet.
+
+Tests: `tests/test_pr_cycle.py` (a passing command leaves the scan clean; a failing one sends its output to a
+dev fix; a decline ends the loop with the failure left; an unchanged output after a fix does too, but not
+after a fix that made no commit; a decline of another name, or of a path containing the name, does not; a
+failure changing every run reaches the scan cap; a run that judged nothing raises nothing; the finding keeps
+one key; the command runs once per head; no command, no change),
+`tests/test_plan_complete.py` (a passing command needs no remediation; a failure is resolved and run again; a
+failure left after a shipped unit still fails; a unit that did not ship still gets a second run, which can
+pass on a base that moved; a run without a merge, a stopped run and a timeout make none; the unit starts on a
+fresh allowance; a later run takes the next index and counts the earlier merge; an unfinished unit is
+resumed; the scanner runs in the worktree on its own head with the plan's variables; a scanner run over its
+time limit judges nothing), `tests/test_orchestrate.py` (the scanner reaches only the remediation unit's
+cycle and hands its own unit to cycle-0, which builds its prompt from it; a remediation unit with no commit
+ships nothing, whether it left the failure or needed no change; a plan unit is not held so; one that
+committed a fix goes on), `tests/test_lifecycle.py` (a run returns its own output),
+`tests/test_cli.py` (`complete_plan()` runs after the units and before `teardown`, with the run's merge
+setting).

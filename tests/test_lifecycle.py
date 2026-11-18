@@ -110,6 +110,20 @@ def test_a_run_returns_what_the_command_did(tmp_path, run_log):
     assert log.read_text() == "3f9a1c2\n"
 
 
+def test_a_run_returns_this_runs_output_not_the_whole_log(tmp_path, run_log):
+    workdir = _workdir(tmp_path)
+    _configure(workdir, plan_complete='echo "run $REASONA_PLAN_BASE_SHA"')
+
+    for sha in ("first", "second"):
+        ran = lifecycle.run(
+            lifecycle.Hook.PLAN_COMPLETE, workdir=workdir, plan_name="007-pii-labels", log_base=tmp_path / "log",
+            extra_env={"REASONA_PLAN_BASE_SHA": sha},
+        )
+
+    assert ran.output == "run second\n"
+    assert ran.log.read_text() == "run first\nrun second\n"
+
+
 def test_a_run_with_no_command_returns_none(tmp_path, run_log):
     workdir = _workdir(tmp_path)
     _configure(workdir, setup="")

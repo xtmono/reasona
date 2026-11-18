@@ -48,9 +48,10 @@ import threading
 import traceback
 
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
-from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, lifecycle, open_decisions, plan_contract, plan_history, session_store, worktree
+from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, lifecycle, open_decisions, plan_complete, plan_contract, plan_history, session_store, worktree
 from reasona import gh_review as gh_review_mod
 from reasona import ship_gate
 from reasona.agent import role_prompt
@@ -130,6 +131,8 @@ class UnitOutcome:
 @dataclass
 class PlanRunResult:
     outcomes: list[UnitOutcome] = field(default_factory=list)
+    #: A `reasona stop` was pending when the units settled.
+    stopped: bool = False
 
     @property
     def shipped(self) -> list[UnitOutcome]:
@@ -1121,6 +1124,7 @@ def dispatch_unit_cycle0(
     dev_flag: str | None = None,
     policy_flags: dict[str, str] | None = None,
     plan_path: str | None = None,
+    unit: PRUnit | None = None,
 ) -> tuple[bool, str]:
     """Validate the plan down to this one PR unit (`only_index`) and
     dispatch its cycle-0 into `worktree_path` -- this unit's own worktree,
@@ -1167,6 +1171,9 @@ def dispatch_unit_cycle0(
     exactly as `cycle_gate` would treat it anywhere else, never as a
     silent success.
 
+    `unit`, when given, is a unit the plan document does not hold -- a
+    `run_plan.plan_complete` remediation unit -- and is used as it is.
+
     Returns `(ok, text)`: the block reason, or dev's own report on success
     -- what the cycle-0 CI-fix rounds are handed (`cycle0_fix_lead()`).
     """
@@ -1178,12 +1185,14 @@ def dispatch_unit_cycle0(
         # unit's own worktree, which carries no `.reasona/reasona.yml`
         # (§3.58). No acceptance file: `_process_unit()` writes
         # it on every run, since a resumed unit never reaches cycle-0 again.
-        units = compile_plan_units(
+        units = [unit] if unit is not None else compile_plan_units(
             plan_text, workdir=worktree_path, only_index=only_index, profile_cfg_workdir=workdir,
             write_acceptance=False,
         )
     except PlanError as exc:
         return False, str(exc)
+    if not units:
+        return False, f"plan has no PR unit {only_index}"
     unit = units[0]
 
     # Same reasoning as the `profile_cfg_workdir` note above -- the dev
@@ -1297,6 +1306,13 @@ def _persist_budget(
     ledger.save_progress(workdir, plan_name, stage_name, progress)
 
 
+def _commits_ahead(unit_workdir: Path, base: str) -> bool:
+    """Whether the unit's branch holds a commit `base` does not. A `git`
+    that cannot say counts as yes: the PR step then reports what it finds."""
+    code, out, _ = _shell.run(["git", "rev-list", "--count", f"{base}..HEAD"], unit_workdir, timeout=30)
+    return code != 0 or out.strip() != "0"
+
+
 def _process_unit(
     *,
     up: UnitPlan,
@@ -1336,6 +1352,10 @@ def _process_unit(
     # result, keyed down to one enum by `_run_units_concurrently()`. `None`
     # (every pre-existing caller) is the ordinary, unresolved path.
     plan_change_resolution: plan_contract.PlanChangeResolution | None = None,
+    # A command that scans beside bugbot and compliance
+    # (`pr_cycle.run_pr_cycle(command_scan=...)`): `run_plan.plan_complete`'s
+    # remediation unit only. `None` for every plan unit.
+    command_scan=None,
 ) -> UnitOutcome:
     """Worktree -> (conditional) resume sync -> (conditional) cycle-0 ->
     review/scan -> (conditional) ship tail, for ONE unit already known to be
@@ -1566,6 +1586,9 @@ def _process_unit(
             stage_name=up.stage_name, plan_text=plan_text, only_index=up.index,
             dev_flag=dev_flag, policy_flags=policy_flags,
             plan_path=plan_path,
+            # A remediation unit (the one with a command scanner) is not in
+            # the plan document.
+            **({"unit": up.unit} if command_scan is not None else {}),
         )
         if not ok:
             outcome = UnitOutcome(
@@ -1741,6 +1764,7 @@ def _process_unit(
             base_branch=base,
             resolve_models_fn=resolve_models_fn,
             open_pr_url=open_pr_url,
+            **({"command_scan": command_scan} if command_scan is not None else {}),
         )
 
     # `known_pr_url` was already resolved above, before the session warmup --
@@ -1789,6 +1813,15 @@ def _process_unit(
             outcome = UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status=status,
                 reason=f"{cycle.stage}: {cycle.reason}", cycle_result=cycle,
+            )
+            break
+        if command_scan is not None and not _commits_ahead(unit_workdir, base):
+            # A remediation unit with no commit has no PR to open: every
+            # failure was left, or the command passes as the base stands.
+            why = "every failure was left unresolved" if cycle.accepted_failure else "the command needed no change"
+            outcome = UnitOutcome(
+                unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
+                reason=f"scan: nothing to ship -- {why}", cycle_result=cycle,
             )
             break
 
@@ -2075,6 +2108,7 @@ def _run_units_concurrently(
     # result. `None`/empty for every pre-existing caller.
     plan_change_resolutions: dict[str, plan_contract.PlanChangeResolution] | None = None,
     resolution_scope: set[str] | None = None,
+    command_scan=None,
 ) -> list[UnitOutcome]:
     """Bounded-concurrency topological scheduler: up to `job` units run at
     once via `_process_unit()`. Fixed-int / live-resolver, same rule
@@ -2337,6 +2371,7 @@ def _run_units_concurrently(
                         warm_sessions_fn=warm_sessions_fn, run_role_fn=run_role_fn,
                         plan_path=plan_path, resolve_models_fn=resolve_models_fn,
                         plan_change_resolution=(plan_change_resolutions or {}).get(up.index),
+                        command_scan=command_scan,
                     )
                     in_flight[up.index] = fut
                 else:
@@ -2644,5 +2679,89 @@ def run_plan(
     # this run's entire lifetime -- and this is the one place that clears
     # it, once, after every unit has settled (shipped, blocked, failed, or
     # stopped) and a later resume needs a clean slate.
+    result.stopped = ledger.stop_requested(workdir, plan_name) is not None
     ledger.clear_stop(workdir, plan_name)
     return result
+
+
+def complete_plan(
+    *,
+    workdir: str | Path,
+    plan_name: str,
+    plan_text: str,
+    units: list[UnitPlan],
+    scope: list[str],
+    resolved: dict[str, ResolvedModel],
+    rundir: str | Path | None = None,
+    base: str = "origin/main",
+    ship: bool = False,
+    merge: bool = False,
+    skip_dev: bool = False,
+    dev_flag: str | None = None,
+    policy_flags: dict[str, str] | None = None,
+    gh_review_max_wait_seconds: int | None = None,
+    resolve_models_fn=None,
+    stopped: bool = False,
+    run_units_fn=None,
+) -> plan_complete.Completion | None:
+    """`run_plan.plan_complete` once `run_plan()` has settled every unit,
+    and, when it ran and failed, one remediation unit and a second run.
+
+        run ── pass ─────────────────────────────────────────────▶ done
+         └── exit≠0 ─▶ complete-<n> (`_run_units_concurrently`) ─┬ shipped ─▶ run again
+                                                                 └ other ───▶ FAILED
+
+    `units` are every unit of the plan and `scope` the stage names this
+    run was asked for. The remediation unit goes the way a plan unit goes,
+    with the command scanning beside bugbot and compliance
+    (`plan_complete.Scanner`). It runs only on a run that merges -- without
+    a merge there is no plan head to run the command against again -- and
+    not after a stop the run honored (`stopped`). The command runs again
+    whatever the unit's outcome: `main` may have moved under it.
+    `run_units_fn` replaces the scheduler in tests.
+    """
+    workdir = Path(workdir)
+    log_base = Path(rundir) if rundir is not None else ledger.run_dir(workdir, plan_name)
+    done = plan_complete.remediations(workdir, plan_name)
+    completion = plan_complete.run(
+        workdir, plan_name, units=[*units, *done], scope=scope, base=base, log_base=log_base,
+    )
+    if completion is None or completion.passed or not completion.remediable or not (ship and merge) or stopped:
+        return completion
+
+    unit = plan_complete.Remediation(plan_complete.next_remediation(workdir, plan_name))
+    up = UnitPlan(
+        unit=plan_complete.remediation_unit(unit.index, completion), stage_name=unit.stage_name,
+        profile=resolve_profile_name(project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global()),
+    )
+    scanner = plan_complete.Scanner(
+        workdir=workdir, plan_name=plan_name, log_base=log_base, env=completion.env, unit=unit,
+    )
+    # A budget bounds one run, as `run_plan()` resets the plan's own.
+    ledger.reset_allowances(workdir, plan_name, [unit.stage_name])
+    console.report(unit.stage_name, f"plan_complete failed -- resolving it in {unit.stage_name}")
+    run_units = run_units_fn or partial(
+        _run_units_concurrently, job=1, workdir=workdir, plan_name=plan_name, plan_text=plan_text,
+        resolved=resolved, log_base=log_base, base=base, ship=ship, merge=merge,
+        skip_dev=skip_dev, dev_flag=dev_flag, policy_flags=policy_flags,
+        gh_review_max_wait_seconds=gh_review_max_wait_seconds,
+        ensure_worktree_fn=worktree.ensure_unit_worktree, remove_worktree_fn=worktree.remove_unit_worktree,
+        dispatch_cycle0_fn=dispatch_unit_cycle0, run_pr_cycle_fn=run_pr_cycle,
+        ship_gate_fn=ship_gate.evaluate, final_stage_fn=final_phase_mod.run_final_stage,
+        sync_cycle_fn=final_phase_mod.run_sync_cycle, warm_sessions_fn=warm_unit_sessions,
+        run_role_fn=run_role, known={unit.index},
+        merged_pr_titles=gh_pr.list_merged_pr_titles(workdir), open_pr_titles=gh_pr.list_open_pr_titles(workdir),
+        resolve_models_fn=resolve_models_fn,
+    )
+    try:
+        [outcome] = run_units(units=[up], command_scan=scanner)
+    finally:
+        # As `run_plan()` does: a stop this unit honored is spent.
+        ledger.clear_stop(workdir, plan_name)
+
+    left = outcome.cycle_result.accepted_failure if outcome.cycle_result else ""
+    merged = [unit] if outcome.status == "shipped" else []
+    again = plan_complete.run(
+        workdir, plan_name, units=[*units, *done, *merged], scope=scope, base=base, log_base=log_base,
+    )
+    return plan_complete.remediated(again or completion, outcome.stage_name, outcome.status, outcome.reason, left)

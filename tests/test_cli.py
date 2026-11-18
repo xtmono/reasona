@@ -1856,17 +1856,19 @@ def test_run_plan_runs_teardown_when_the_plan_is_refused(tmp_path, monkeypatch, 
 
 @pytest.fixture
 def completion(monkeypatch, run_hooks):
-    """`plan_complete.run()`'s calls, answering with `completion.result`."""
-    from reasona import plan_complete
+    """`orchestrate.complete_plan()`'s calls, answering with `completion.result`."""
+    from reasona import orchestrate
 
     state = SimpleNamespace(result=None, calls=[])
 
-    def _run(workdir, plan_name, *, units, scope, base, log_base):
+    def _complete(*, units, scope, base, ship, merge, **_):
         run_hooks.append("plan_complete")
-        state.calls.append({"units": [u.stage_name for u in units], "scope": list(scope), "base": base})
+        state.calls.append({
+            "units": [u.stage_name for u in units], "scope": list(scope), "base": base, "ship": ship, "merge": merge,
+        })
         return state.result
 
-    monkeypatch.setattr(plan_complete, "run", _run)
+    monkeypatch.setattr(orchestrate, "complete_plan", _complete)
     return state
 
 
@@ -1879,7 +1881,9 @@ def test_run_plan_runs_plan_complete_after_the_units_and_before_teardown(tmp_pat
     assert main(["run-plan", str(plan), "--workdir", str(workdir)]) == 0
 
     assert [c if isinstance(c, str) else c[0] for c in run_hooks] == ["setup", "units", "plan_complete", "teardown"]
-    assert completion.calls == [{"units": ["pr-1"], "scope": ["pr-1"], "base": "origin/main"}]
+    assert completion.calls == [
+        {"units": ["pr-1"], "scope": ["pr-1"], "base": "origin/main", "ship": True, "merge": True},
+    ]
 
 
 def test_run_plan_scopes_plan_complete_to_until_pr(tmp_path, monkeypatch, completion):

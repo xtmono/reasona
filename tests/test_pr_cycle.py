@@ -6450,3 +6450,190 @@ def test_repo_bound_leaves_a_test_double_and_a_missing_repo_alone(tmp_path):
 
     assert pr_cycle.repo_bound(double, tmp_path) is double
     assert pr_cycle.repo_bound(run_role, None) is run_role
+
+
+# --- a command as a scanner (`run_plan.plan_complete`'s remediation unit) -------
+
+
+#: Every role that answers with a verdict rather than a fix.
+_SCANNING_ROLES = ("reviewer", "recheck", "bugbot", "compliance")
+
+
+class _Command:
+    """A scripted `command_scan`: each call pops the next (rc, output)."""
+
+    def __init__(self, *runs):
+        self.runs = list(runs)
+        self.calls: list[Path] = []
+
+    def __call__(self, workdir):
+        self.calls.append(Path(workdir))
+        rc, output = self.runs.pop(0) if self.runs else (0, "clean\n")
+        return pr_cycle.CommandCheck(passed=rc == 0, output=output, detail=f"exit {rc}", name="plan_complete")
+
+
+def _fix_writing(tmp_path, text):
+    """A run_role_fn that answers every review/scan PASS and every dev fix
+    with `text` as its output file."""
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        out = tmp_path / f"{role}-{label}-{cycle}.out"
+        out.write_text(text if role not in _SCANNING_ROLES else PASS_TEXT)
+        result = parse_text_contract(PASS_TEXT) if role in _SCANNING_ROLES else ReviewResult(
+            role_status=RoleStatus.COMPLETE)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=out)
+    return _fn
+
+
+def _cycle_with(tmp_path, command, run_role_fn):
+    return run_pr_cycle(
+        workdir=tmp_path, pr_title="PR complete-1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=run_role_fn, command_scan=command,
+    )
+
+
+def test_a_passing_command_leaves_the_scan_clean(tmp_path, rust_dev_prompts):
+    command = _Command((0, "no findings\n"))
+
+    result = _cycle_with(tmp_path, command, _fix_writing(tmp_path, ""))
+
+    assert result.verdict == "PASS"
+    assert result.scan_cycles == 1
+    assert command.calls == [tmp_path]
+    assert result.accepted_failure == ""
+
+
+def test_a_failing_command_sends_its_output_to_a_dev_fix(tmp_path, rust_dev_prompts):
+    command = _Command((2, "RUSTSEC-2026-0001 in foo 1.0\n"), (0, "no findings\n"))
+    prompts = []
+    inner = _fix_writing(tmp_path, "fixed: plan_complete\n")
+
+    def _fn(**kw):
+        prompts.append((kw["role"], kw["prompt"]))
+        return inner(**kw)
+
+    result = _cycle_with(tmp_path, command, _fn)
+
+    assert result.verdict == "PASS"
+    assert result.scan_cycles == 2
+    fixes = [p for r, p in prompts if r not in _SCANNING_ROLES]
+    assert len(fixes) == 1 and "RUSTSEC-2026-0001 in foo 1.0" in fixes[0]
+    assert result.accepted_failure == ""
+
+
+def test_a_failure_dev_declines_ends_the_loop_with_it_left(tmp_path, rust_dev_prompts):
+    """dev's `not fixed: plan_complete -- <why>` stops the loop: the
+    failure is what the run reports, not a fix the loop keeps asking for."""
+    left = "RUSTSEC-2026-0002 in bar 2.0: no patched version\n"
+    # Each run reads differently, so only dev's decline can end the loop.
+    command = _Command(*[(2, f"run {n}: {left}") for n in range(40)])
+    dev = "not fixed: plan_complete -- RUSTSEC-2026-0002 has no patched version\n"
+
+    result = _cycle_with(tmp_path, command, _fix_writing(tmp_path, dev))
+
+    assert result.verdict == "PASS"
+    assert "RUSTSEC-2026-0002" in result.accepted_failure
+    assert len(command.calls) == 2
+
+
+def test_a_fix_that_leaves_the_output_unchanged_ends_the_loop(tmp_path, rust_dev_prompts):
+    same = "gitleaks: 1 finding in src/key.rs\n"
+    command = _Command((2, same), (2, same), (2, same))
+
+    result = _cycle_with(tmp_path, command, _fix_writing(tmp_path, "fixed: plan_complete\n"))
+
+    assert result.verdict == "PASS"
+    assert "gitleaks" in result.accepted_failure
+    assert len(command.calls) == 2
+
+
+def test_a_command_still_failing_differently_runs_into_the_scan_cap(tmp_path, rust_dev_prompts):
+    command = _Command(*[(2, f"finding {n}\n") for n in range(40)])
+
+    result = _cycle_with(tmp_path, command, _fix_writing(tmp_path, "fixed: plan_complete\n"))
+
+    assert result.verdict == "FAIL"
+    assert result.stage == "scan"
+    assert result.accepted_failure == ""
+
+
+def test_a_decline_of_another_name_does_not_end_the_loop(tmp_path, rust_dev_prompts):
+    command = _Command(*[(2, f"finding {n}\n") for n in range(40)])
+    dev = "not fixed: src/a.rs -- out of scope\n"
+
+    result = _cycle_with(tmp_path, command, _fix_writing(tmp_path, dev))
+
+    assert result.verdict == "FAIL"
+    assert result.accepted_failure == ""
+
+
+def test_without_a_command_the_scan_runs_no_command(tmp_path, rust_dev_prompts):
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fix_writing(tmp_path, ""),
+    )
+
+    assert result.verdict == "PASS"
+    assert result.accepted_failure == ""
+
+
+def test_declining_a_path_that_contains_the_name_is_not_declining_the_command(tmp_path, rust_dev_prompts):
+    command = _Command(*[(2, f"finding {n}\n") for n in range(40)])
+    dev = "not fixed: reasona/plan_complete.py:120 -- false positive\n"
+
+    result = _cycle_with(tmp_path, command, _fix_writing(tmp_path, dev))
+
+    assert result.accepted_failure == ""
+
+
+def test_a_fix_that_made_no_commit_is_not_read_as_no_progress(tmp_path, rust_dev_prompts):
+    """In a repository, a fix that committed nothing did not change what
+    the command scanned: the same output is no verdict on a fix."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base")
+    same = "gitleaks: 1 finding in src/key.rs\n"
+    command = _Command(*[(2, same) for _ in range(40)])
+
+    result = _cycle_with(tmp_path, command, _fix_writing(tmp_path, "fixed: plan_complete\n"))
+
+    assert result.accepted_failure == ""
+
+
+def test_a_run_that_judged_nothing_raises_no_finding(tmp_path, rust_dev_prompts):
+    def _timed_out(workdir):
+        return pr_cycle.CommandCheck(
+            passed=False, output="", detail="timed out after 600s", name="plan_complete", judged=False,
+        )
+
+    result = _cycle_with(tmp_path, _timed_out, _fix_writing(tmp_path, ""))
+
+    assert result.verdict == "PASS"
+    assert result.scan_cycles == 1
+    assert result.accepted_failure == ""
+
+
+def test_the_command_finding_keeps_one_key_across_runs(tmp_path):
+    def check(detail):
+        return pr_cycle.CommandCheck(passed=False, output="o", detail=detail, name="plan_complete")
+
+    first = pr_cycle._command_finding(check("exit 2 in 12.3s"), "RUSTSEC-1 at <head>")
+    second = pr_cycle._command_finding(check("exit 2 in 12.9s"), "RUSTSEC-1 at <head>")
+    other = pr_cycle._command_finding(check("exit 2 in 12.9s"), "RUSTSEC-2 at <head>")
+
+    assert first.key() == second.key()
+    assert first.key() != other.key()
+
+
+def test_the_command_runs_once_per_head(tmp_path):
+    _git(tmp_path, "init", "-q", "-b", "main")
+    commit = ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m"]
+    _git(tmp_path, *commit, "one")
+    command = _Command((2, "a\n"), (2, "b\n"))
+    runs = pr_cycle._CommandRuns(command, tmp_path)
+
+    first, _ = runs.check()
+    again, _ = runs.check()
+    _git(tmp_path, *commit, "two")
+    moved, _ = runs.check()
+
+    assert (first.output, again.output, moved.output) == ("a\n", "a\n", "b\n")
+    assert len(command.calls) == 2

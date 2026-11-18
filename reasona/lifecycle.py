@@ -74,6 +74,7 @@ class Ran:
     detail: str  # "exit 3 in 2.0s", "timed out after 600s", "not run -- ..."
     elapsed_s: float | None = None
     log: Path | None = None
+    output: str = ""  # what the command printed, this run only
 
 
 def run(
@@ -119,8 +120,8 @@ def run(
     _append(out, result.output)
     if result.timed_out:
         console.report(stage, f"{key}: timed out after {timeout}s -- continuing; output in {out}")
-        return Ran(None, f"timed out after {timeout}s", elapsed, out)
-    ran = Ran(result.rc, f"exit {result.rc} in {elapsed:.1f}s", elapsed, out)
+        return Ran(None, f"timed out after {timeout}s", elapsed, out, result.output)
+    ran = Ran(result.rc, f"exit {result.rc} in {elapsed:.1f}s", elapsed, out, result.output)
     if result.rc != 0:
         console.report(stage, f"{key}: {ran.detail} -- continuing; output in {out}")
         return ran

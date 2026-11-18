@@ -648,14 +648,19 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         # below, and every later stage's, compares decisions against.
         plan_history.record(workdir, plan_name, "run-plan-start", plan_history.Source.OPERATOR, plan_text)
         hook_args = dict(workdir=workdir, plan_name=plan_name, log_base=log_base)
+        # What every unit runs with, the plan's own and a remediation unit
+        # alike.
+        unit_args = {
+            "workdir": workdir, "plan_name": plan_name, "plan_text": plan_text, "resolved": resolved,
+            "rundir": rundir, "base": opts["base"], "ship": not opts["no_ship"],
+            "merge": not opts["no_ship"] and not opts["no_merge"], "skip_dev": args.skip_dev,
+            "dev_flag": flags.get("dev"), "policy_flags": flags,
+            "gh_review_max_wait_seconds": args.gh_review_max_wait, "resolve_models_fn": _resolve_models_fn,
+        }
         try:
             lifecycle.run(lifecycle.Hook.SETUP, **hook_args)
             result = orchestrate.run_plan(
-                workdir=workdir,
-                plan_name=plan_name,
-                plan_text=plan_text,
-                resolved=resolved,
-                rundir=rundir,
+                **unit_args,
                 # `None`, not `opts["job"]` -- `job` is `config_file.LIVE_OPTIONS`,
                 # so the CLI takes `run_plan()`'s live-resolver branch and lets
                 # `_run_units_concurrently()` re-read it every round; `opts["job"]`
@@ -664,22 +669,14 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
                 # the run), and `_pin_option_flags()` already pinned it so that
                 # live read still sees `--job` win.
                 job=None,
-                base=opts["base"],
                 head=opts["head"],
-                ship=not opts["no_ship"],
-                merge=not opts["no_ship"] and not opts["no_merge"],
                 until_pr=until_pr,
                 accept_plan_change=accept_plan_change,
                 reject_plan_change=reject_plan_change,
-                skip_dev=args.skip_dev,
-                dev_flag=flags.get("dev"),
-                policy_flags=flags,
-                gh_review_max_wait_seconds=args.gh_review_max_wait,
                 plan_path=plan_file,
-                resolve_models_fn=_resolve_models_fn,
             )
             # Before the teardown, which may clean what the check reads.
-            completion = _plan_complete(workdir, plan_name, plan_file, until_pr, opts["base"], log_base)
+            completion = _plan_complete(plan_file, until_pr, {**unit_args, "stopped": result.stopped})
         except PlanError as exc:
             print(f"reasona: {exc}", file=sys.stderr)
             return 1
@@ -753,22 +750,21 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         lock.__exit__(None, None, None)
 
 
-def _plan_complete(
-    workdir: Path, plan_name: str, plan_file: str, until_pr: list[str] | None, base: str, log_base: Path,
-):
-    """`plan_complete.run()` over the plan on disk after the run, as the
-    teardown report below reads it: a unit can amend its own manifest
-    entry, and that lands in the plan file once the unit ships."""
-    from reasona import orchestrate, plan_complete
+def _plan_complete(plan_file: str, until_pr: list[str] | None, unit_args: dict):
+    """`orchestrate.complete_plan()` over the plan on disk after the run,
+    as the teardown report below reads it: a unit can amend its own
+    manifest entry, and that lands in the plan file once the unit ships."""
+    from reasona import orchestrate
     from reasona.plan_compile import PlanError
 
+    workdir = unit_args["workdir"]
     try:
         units = orchestrate.resolve_plan_units(_read_plan_file(plan_file), workdir)
         included = orchestrate.resolve_named_pr_closure(units, until_pr, flag_name="--until-pr") if until_pr else None
     except (PlanError, PlanFileNotFoundError):
         units, included = [], None
     scope = [u.stage_name for u in units if included is None or u.index in included]
-    return plan_complete.run(workdir, plan_name, units=units, scope=scope, base=base, log_base=log_base)
+    return orchestrate.complete_plan(units=units, scope=scope, **unit_args)
 
 
 def _audit_decisions(workdir: Path, plan_name: str, plan_file: str) -> plan_history.Audit | None:

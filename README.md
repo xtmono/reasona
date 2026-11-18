@@ -506,8 +506,22 @@ run_plan:
   - The end-of-run summary and `summary.jsonl` (`plan_complete`) carry its exit code, time and log path. A
     failure, a time limit, or a plan whose merge commits cannot be read is a `plan_complete: FAILED` line,
     and `run-plan` exits 1. Merged units stay merged.
+- When `plan_complete` exits non-zero on a run that merges, the run resolves it in one remediation unit,
+  `complete-<n>` (`## Plan reference`: ``plan `<plan>` -- PR complete-1``, stage `pr-complete-1`):
+  - Its section is the command's output, with the rules: fix the cause; reshaping a value so a rule stops
+    matching it, a suppression comment or an ignore entry is no fix; a finding no code change can resolve
+    is declined as `not fixed: plan_complete -- <why>`. It declares no `files:`.
+  - It goes the way a plan unit goes. In its scan stage `plan_complete` runs in the unit's worktree beside
+    bugbot and compliance, with `REASONA_PLAN_HEAD_SHA` the worktree's own commit, inside `scan_cycles`
+    and `total_fix_cycles`. A failure is a MUST_FIX carrying the output. dev declining it, or a fix that
+    leaves the output as it was, ends that loop; the unit then ships what it fixed.
+  - A unit with no commit is `blocked` and opens no PR. Whatever the unit's outcome, `plan_complete` then
+    runs again in `--workdir`; that run's result is the summary line, with `remediation pr-complete-1
+    <status>` appended.
+  - A timeout, a run with `--no-ship` or `--no-merge`, a stopped run, or an unreadable plan makes no
+    remediation unit. A later run resumes an unfinished unit under its index, or takes the next one.
 
-See docs/ARCHITECTURE.md §3.368 and §3.378.
+See docs/ARCHITECTURE.md §3.368, §3.378 and §3.381.
 
 ## Caps and timeouts
 

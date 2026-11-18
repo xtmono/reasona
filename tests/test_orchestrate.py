@@ -3007,6 +3007,69 @@ def test_dispatch_unit_cycle0_resolves_and_threads_the_dev_session(tmp_path, mon
     assert resolution.session_id == captured["session_id"]
 
 
+def test_cycle0_of_a_unit_the_plan_does_not_hold_works_from_the_unit_given(tmp_path, monkeypatch):
+    """A remediation unit is not in the plan document: cycle-0 takes its
+    section from the unit itself rather than looking its index up."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    repo = _repo(tmp_path)
+    prompts = []
+
+    def fake_run_role(*, role, prompt, model, workdir, log_path, **_):
+        prompts.append(prompt)
+        write_result_log(log_path, _CYCLE0_ANSWER_TEXT)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    unit = PRUnit(index="complete-1", title="Resolve the plan_complete failure", section="## PR complete-1: fix RUSTSEC-1\n")
+
+    ok, reason = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=repo, plan_name="testplan", stage_name="pr-complete-1",
+        plan_text=_cycle0_plan(), only_index="complete-1", unit=unit,
+    )
+
+    assert ok, reason
+    assert "fix RUSTSEC-1" in prompts[0]
+
+
+def test_cycle0_of_a_unit_missing_from_the_plan_without_one_given_is_refused(tmp_path):
+    repo = _repo(tmp_path)
+
+    ok, reason = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=repo, plan_name="testplan", stage_name="pr-complete-1",
+        plan_text=_cycle0_plan(), only_index="complete-1",
+    )
+
+    assert not ok
+    assert "complete-1" in reason
+
+
+def test_a_remediation_unit_hands_its_own_unit_to_cycle0(tmp_path):
+    seen = []
+
+    def cycle0(**kw):
+        seen.append(kw)
+        return True, "ok"
+
+    cycle_fn, _ = _recorder()
+    from reasona.orchestrate import _run_units_concurrently
+
+    _, ship_fn = _recorder()
+    up = _up("complete-1")
+    _run_units_concurrently(
+        units=[up], job=1, workdir=_repo(tmp_path), plan_name="testplan", plan_text="",
+        resolved=_RESOLVED, log_base=tmp_path / "run", base="origin/main", ship=False, merge=False,
+        skip_dev=False, dev_flag=None, policy_flags=None, gh_review_max_wait_seconds=None,
+        ensure_worktree_fn=_fake_ensure_worktree, remove_worktree_fn=_fake_remove_worktree,
+        dispatch_cycle0_fn=cycle0, run_pr_cycle_fn=cycle_fn, ship_gate_fn=ship_fn,
+        final_stage_fn=None, sync_cycle_fn=None, warm_sessions_fn=_fake_warm_sessions,
+        run_role_fn=_fake_run_role, known={"complete-1"}, merged_pr_titles={}, open_pr_titles={},
+        command_scan=object(),
+    )
+
+    assert seen[0]["unit"] is up.unit
+
+
 def test_dispatch_unit_cycle0_logs_to_cycles_log(tmp_path, monkeypatch):
     """Cycle-0 -- a unit's own FIRST dispatch, before review even starts --
     reaches `cycles_log` with the dispatch's own `duration_seconds`, not a
@@ -5299,3 +5362,82 @@ def test_units_sharing_only_an_exempt_file_run_at_once(tmp_path):
 
     result = _run(tmp_path, cycle_fn, ship_fn, plan=SHARED_FILE_PLAN, job=2, workdir_override=repo)
     assert result.passed
+
+
+# --- a remediation unit's command scanner --------------------------------------
+
+
+def _run_one(tmp_path, workdir, cycle_fn, *, base="origin/main", command_scan=None):
+    from reasona.orchestrate import _run_units_concurrently
+
+    _, ship_fn = _recorder()
+    return _run_units_concurrently(
+        units=[_up("complete-1")], job=1, workdir=workdir, plan_name="testplan", plan_text="",
+        resolved=_RESOLVED, log_base=tmp_path / "run", base=base, ship=False, merge=False,
+        skip_dev=False, dev_flag=None, policy_flags=None, gh_review_max_wait_seconds=None,
+        ensure_worktree_fn=_fake_ensure_worktree, remove_worktree_fn=_fake_remove_worktree,
+        dispatch_cycle0_fn=_fake_dispatch_cycle0, run_pr_cycle_fn=cycle_fn, ship_gate_fn=ship_fn,
+        final_stage_fn=None, sync_cycle_fn=None, warm_sessions_fn=_fake_warm_sessions,
+        run_role_fn=_fake_run_role, known={"complete-1"}, merged_pr_titles={}, open_pr_titles={},
+        command_scan=command_scan,
+    )
+
+
+def test_a_command_scanner_reaches_the_units_cycle(tmp_path):
+    cycle_fn, _ = _recorder()
+    scan = object()
+
+    _run_one(tmp_path, _repo(tmp_path), cycle_fn, command_scan=scan)
+
+    assert cycle_fn.calls[0]["command_scan"] is scan
+
+
+def test_a_plan_unit_cycle_gets_no_command_scanner(tmp_path):
+    cycle_fn, _ = _recorder()
+
+    _run_one(tmp_path, _repo(tmp_path), cycle_fn)
+
+    assert "command_scan" not in cycle_fn.calls[0]
+
+
+def _left_cycle(**kw):
+    return CycleResult(verdict="PASS", stage="scan", reason="clean", accepted_failure="RUSTSEC-2026-0002\n")
+
+
+def test_a_unit_that_left_every_failure_and_committed_nothing_ships_nothing(tmp_path):
+    repo, _ = _repo_with_origin(tmp_path)
+
+    [outcome] = _run_one(tmp_path, repo, _left_cycle, base="HEAD", command_scan=object())
+
+    assert outcome.status == "blocked"
+    assert outcome.reason == "scan: nothing to ship -- every failure was left unresolved"
+
+
+def test_a_remediation_unit_the_command_passes_without_a_commit_ships_nothing(tmp_path):
+    repo, _ = _repo_with_origin(tmp_path)
+    cycle_fn, _ = _recorder()
+
+    [outcome] = _run_one(tmp_path, repo, cycle_fn, base="HEAD", command_scan=object())
+
+    assert outcome.status == "blocked"
+    assert outcome.reason == "scan: nothing to ship -- the command needed no change"
+
+
+def test_a_plan_unit_with_no_commit_is_not_held_as_nothing_to_ship(tmp_path):
+    repo, _ = _repo_with_origin(tmp_path)
+    cycle_fn, _ = _recorder()
+
+    [outcome] = _run_one(tmp_path, repo, cycle_fn, base="HEAD")
+
+    assert not outcome.reason.startswith("scan: nothing to ship")
+
+
+def test_a_unit_that_left_a_failure_but_committed_a_fix_goes_on(tmp_path):
+    repo, _ = _repo_with_origin(tmp_path)
+    (repo / "fix.txt").write_text("fix\n")
+    _git(["add", "fix.txt"], repo)
+    _git(["commit", "-qm", "fix"], repo)
+
+    [outcome] = _run_one(tmp_path, repo, _left_cycle, base="origin/main", command_scan=object())
+
+    assert outcome.reason != "scan: nothing to ship -- every failure was left unresolved"

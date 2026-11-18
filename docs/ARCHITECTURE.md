@@ -16841,3 +16841,34 @@ merge commit, a checkout without the last merge, and no shipped unit fail; a che
 runs; no command reads nothing), `tests/test_lifecycle.py` (a run returns what the command did; no command
 returns `None`), `tests/test_cli.py` (after the units and before `teardown`; scoped to `--until-pr`; the
 summary line and record; exit 1 on its failure; not run on a run cut short).
+
+## 3.379 A `claude` dispatch runs on the credentials its environment holds
+
+§3.366 ran a `claude` dispatch on `ANTHROPIC_API_KEY1`, then `ANTHROPIC_API_KEY2`, then the login, read
+from the operator's shell. The operator now sets the credentials in `reasona.yml`'s `env:` (§3.367) instead:
+one API key, and the long-lived token `claude setup-token` prints. The CLI already picks between them.
+Measured 2026-11-18 (CLI 2.1.326, invalid values in a separate config directory):
+
+- `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` both set: the `init` event reports
+  `apiKeySource: ANTHROPIC_API_KEY`, and the turn ends "Invalid API key". The key wins.
+- `CLAUDE_CODE_OAUTH_TOKEN` alone: the turn ends "OAuth access token is invalid", not on the login. The
+  token wins over the login, and a refused token does not fall back to it.
+- Neither: the turn runs on the login.
+
+The change:
+
+- `agent.api_keys`, `Provider.api_key_vars`, `Provider.api_key_env`, `Provider.credit_marker()`,
+  `ClaudeProvider`'s `billing_error` constant and `DispatchResult.key_refusal` are deleted. `run_role()`
+  runs each dispatch once on `env.filtered_env()`, as before §3.366. `ANTHROPIC_API_KEY1` and
+  `ANTHROPIC_API_KEY2` are no longer read.
+- A key or token the API refuses is not replaced. A rejected one (401) is the hard blocker `auth_marker()`
+  makes it. A key out of credit is a failed turn, not waited on. The operator removes the value from
+  `env:` and starts the run again.
+- `ANTHROPIC_API_KEY: null` under `env:` now keeps a dispatch off any API key; §3.367's note on the
+  numbered variables no longer applies.
+- Unchanged: with neither variable set the dispatch runs on the login, and a `null` left for a variable
+  nothing defines, such as a retired `ANTHROPIC_API_KEY1: null`, removes nothing and is not an error.
+
+Tests: `tests/agent/test_dispatch.py` (both variables reach the child as set; `ANTHROPIC_API_KEY1` and
+`ANTHROPIC_API_KEY2` do not become the key; a rejected key stops the dispatch; a key out of credit is not
+run again or waited on), `tests/test_cli.py` (a `null` for a variable never set runs).

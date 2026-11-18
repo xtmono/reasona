@@ -72,11 +72,6 @@ _UNAUTHORIZED_STATUS = 401
 #: event carrying it as `api_error_status` (project-e plan 53 pr-7).
 _OVERLOADED_STATUS = 529
 
-#: The `error` an assistant event carries when the API refused the key for
-#: want of credit. Read from `claude` 2.1.322's own source: the CLI ends that
-#: turn on an assistant message typed this way, "Credit balance is too low".
-_NO_CREDIT_ERROR = "billing_error"
-
 #: Every character outside this set is rewritten to `-`, one replacement per
 #: source character, when a cwd becomes the directory name `claude` files a
 #: conversation's `.jsonl` under. See docs/plans/09-session-liveness.md's
@@ -221,12 +216,6 @@ class ClaudeProvider(Provider):
     # `build_command` below: resuming picks the conversation, `--model` picks
     # who answers this turn. Nothing binds a model to a claude conversation.
     session_model_swappable = True
-    # `claude -p` runs on `ANTHROPIC_API_KEY` ahead of the subscription
-    # login when it is set (measured 2026-11-11, CLI 2.1.322: the `init`
-    # event reports `apiKeySource: ANTHROPIC_API_KEY` in a profile that is
-    # also logged in). The names are the operator's own shell variables.
-    api_key_vars = ("ANTHROPIC_API_KEY1", "ANTHROPIC_API_KEY2")
-    api_key_env = "ANTHROPIC_API_KEY"
 
     def build_command(
         self,
@@ -300,16 +289,6 @@ class ClaudeProvider(Provider):
         if error is None or error.get("api_error_status") != _UNAUTHORIZED_STATUS:
             return None
         return f"api_error_status={_UNAUTHORIZED_STATUS}"
-
-    def credit_marker(self, raw_output: str) -> str | None:
-        if _last_error_result(raw_output) is None:
-            return None
-
-        # The typed field only: a role's own text naming the error is not it.
-        for event in iter_json_lines(raw_output):
-            if event.get("type") == "assistant" and event.get("error") == _NO_CREDIT_ERROR:
-                return f"error={_NO_CREDIT_ERROR}"
-        return None
 
     def failed_turn(self, raw_output: str) -> str | None:
         error = _last_error_result(raw_output)

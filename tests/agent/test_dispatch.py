@@ -2852,125 +2852,21 @@ def test_each_wait_is_reported(tmp_path, monkeypatch):
     assert any("retry 1/15 in 20 min" in m and "usage limit" in m for m in reports)
 
 
-# ---- API keys before the subscription login ---------------------------------
+# ---- the credentials a claude dispatch runs on --------------------------------
 
-_KEY1, _KEY2 = claude_provider.ClaudeProvider.api_key_vars
-_KEY_ENV = claude_provider.ClaudeProvider.api_key_env
+#: The variables `claude -p` reads a credential from, ahead of its login.
+#: Measured 2026-11-18 (CLI 2.1.326): with both set the API key is used,
+#: with the token alone the token, with neither the login.
+_CREDENTIAL_VARS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 
-#: A `claude` turn refused for want of credit; see `_CLAUDE_NO_CREDIT` in
-#: tests/agent/test_providers.py for where its shape comes from.
+#: A `claude` turn refused for want of credit, in the shape `claude`
+#: 2.1.322's own source ends that turn on.
 _NO_CREDIT_LOG = "\n".join(json.dumps(e) for e in [
     {"type": "system", "subtype": "init", "apiKeySource": "ANTHROPIC_API_KEY"},
     {"type": "assistant", "error": "billing_error",
      "message": {"content": [{"type": "text", "text": "Credit balance is too low"}]}},
     {"type": "result", "subtype": "success", "is_error": True, "result": "Credit balance is too low"},
 ]) + f"\n{DONE_MARKER_PREFIX} 1 ===\n"
-
-
-class _KeyedScript(_Script):
-    """`_Script` that also records the key each dispatch ran on."""
-
-    def __init__(self, *logs: str):
-        super().__init__(*logs)
-        self.keys: list[str | None] = []
-
-    def __call__(self, cmd, **kwargs):
-        self.keys.append(kwargs["env"].get(_KEY_ENV))
-        return super().__call__(cmd, **kwargs)
-
-
-def _run_keyed(tmp_path, script, *, model=None, monkeypatch=None):
-    reports: list[str] = []
-    if monkeypatch is not None:
-        monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
-    result, waits = _run_waiting(tmp_path, script, model=model)
-    return result, waits, reports
-
-
-def test_a_claude_dispatch_runs_on_the_first_api_key(tmp_path, monkeypatch):
-    monkeypatch.setenv(_KEY1, "key-one")
-    monkeypatch.setenv(_KEY2, "key-two")
-    script = _KeyedScript(_HEALTHY_LOG)
-
-    _run_keyed(tmp_path, script)
-
-    assert script.keys == ["key-one"]
-
-
-def test_a_key_out_of_credit_hands_the_dispatch_to_the_next_at_once(tmp_path, monkeypatch):
-    monkeypatch.setenv(_KEY1, "key-one")
-    monkeypatch.setenv(_KEY2, "key-two")
-    script = _KeyedScript(_NO_CREDIT_LOG, _HEALTHY_LOG)
-
-    result, waits, reports = _run_keyed(tmp_path, script, monkeypatch=monkeypatch)
-
-    assert script.keys == ["key-one", "key-two"]
-    assert waits == []
-    assert result.classification.kind == dispatch.DispatchKind.COMPLETED
-    assert reports == [f"{_KEY1}: out of credit (error=billing_error) -- running again on {_KEY2}"]
-
-
-def test_a_key_out_of_credit_is_not_tried_again_by_later_dispatches(tmp_path, monkeypatch):
-    monkeypatch.setenv(_KEY1, "key-one")
-    monkeypatch.setenv(_KEY2, "key-two")
-    _run_keyed(tmp_path, _KeyedScript(_NO_CREDIT_LOG, _HEALTHY_LOG))
-    later = _KeyedScript(_HEALTHY_LOG)
-
-    _run_keyed(tmp_path, later)
-
-    assert later.keys == ["key-two"]
-
-
-def test_with_every_key_out_of_credit_the_dispatch_runs_on_the_subscription(tmp_path, monkeypatch):
-    monkeypatch.setenv(_KEY1, "key-one")
-    monkeypatch.setenv(_KEY2, "key-two")
-    script = _KeyedScript(_NO_CREDIT_LOG, _NO_CREDIT_LOG, _HEALTHY_LOG)
-
-    result, waits, reports = _run_keyed(tmp_path, script, monkeypatch=monkeypatch)
-
-    assert script.keys == ["key-one", "key-two", None]
-    assert waits == []
-    assert result.classification.kind == dispatch.DispatchKind.COMPLETED
-    assert reports[-1] == f"{_KEY2}: out of credit (error=billing_error) -- running again without an API key"
-
-
-def test_a_rerun_on_the_next_key_resumes_the_conversation_the_first_created(tmp_path, monkeypatch):
-    monkeypatch.setenv(_KEY1, "key-one")
-    commands: list[list[str]] = []
-    started = json.dumps({"type": "system", "subtype": "init", "session_id": _NEW_SESSION}) + "\n"
-    script = _KeyedScript(started + _NO_CREDIT_LOG, _HEALTHY_LOG)
-
-    def _run(cmd, **kwargs):
-        commands.append(list(cmd))
-        return script(cmd, **kwargs)
-
-    dispatch.run_role(
-        role="reviewer", prompt="hi", model=_model(), workdir=tmp_path,
-        log_path=tmp_path / "r-c0.log", prompt_path=tmp_path / "r-c0.prompt.txt",
-        run_process_fn=_run, wait_fn=lambda seconds: False,
-        session_id=_NEW_SESSION, new_session=True,
-    )
-
-    assert [f for cmd in commands for f in cmd if f in ("--session-id", "--resume")] == ["--session-id", "--resume"]
-
-
-def test_with_no_key_set_the_dispatch_env_is_left_as_it_was(tmp_path, monkeypatch):
-    monkeypatch.delenv(_KEY_ENV, raising=False)
-    script = _KeyedScript(_HEALTHY_LOG)
-
-    _run_keyed(tmp_path, script)
-
-    assert script.keys == [None]
-
-
-def test_the_subscription_running_out_of_credit_is_not_rerun_on_a_key(tmp_path, monkeypatch):
-    """No key was in use, so there is none to move off."""
-    script = _KeyedScript(_NO_CREDIT_LOG, _HEALTHY_LOG)
-
-    _run_keyed(tmp_path, script)
-
-    assert script.calls == 1
-
 
 #: `claude -p` on an invalid key, measured 2026-11-11 (CLI 2.1.322).
 _REJECTED_KEY_LOG = "\n".join(json.dumps(e) for e in [
@@ -2983,65 +2879,61 @@ _REJECTED_KEY_LOG = "\n".join(json.dumps(e) for e in [
 ]) + f"\n{DONE_MARKER_PREFIX} 1 ===\n"
 
 
-def test_a_rejected_key_hands_the_dispatch_to_the_next_at_once(tmp_path, monkeypatch):
-    monkeypatch.setenv(_KEY1, "key-one")
-    monkeypatch.setenv(_KEY2, "key-two")
-    script = _KeyedScript(_REJECTED_KEY_LOG, _HEALTHY_LOG)
+class _EnvScript(_Script):
+    """`_Script` that also records each dispatch's credential variables."""
 
-    result, waits, reports = _run_keyed(tmp_path, script, monkeypatch=monkeypatch)
-    later = _KeyedScript(_HEALTHY_LOG)
-    _run_keyed(tmp_path, later)
+    def __init__(self, *logs: str):
+        super().__init__(*logs)
+        self.credentials: list[dict[str, str | None]] = []
 
-    assert script.keys == ["key-one", "key-two"]
-    assert later.keys == ["key-two"]
-    assert waits == []
-    assert result.classification.kind == dispatch.DispatchKind.COMPLETED
-    assert reports == [f"{_KEY1}: key rejected (api_error_status=401) -- running again on {_KEY2}"]
+    def __call__(self, cmd, **kwargs):
+        self.credentials.append({var: kwargs["env"].get(var) for var in _CREDENTIAL_VARS})
+        return super().__call__(cmd, **kwargs)
 
 
-def test_with_every_key_rejected_the_dispatch_runs_on_the_subscription(tmp_path, monkeypatch):
-    monkeypatch.setenv(_KEY1, "key-one")
-    monkeypatch.setenv(_KEY2, "key-two")
-    script = _KeyedScript(_REJECTED_KEY_LOG, _NO_CREDIT_LOG, _HEALTHY_LOG)
-
-    result, _, reports = _run_keyed(tmp_path, script, monkeypatch=monkeypatch)
-
-    assert script.keys == ["key-one", "key-two", None]
-    assert result.classification.kind == dispatch.DispatchKind.COMPLETED
-    assert reports[-1] == f"{_KEY2}: out of credit (error=billing_error) -- running again without an API key"
+@pytest.fixture
+def no_credentials(monkeypatch):
+    for var in (*_CREDENTIAL_VARS, "ANTHROPIC_API_KEY1", "ANTHROPIC_API_KEY2"):
+        monkeypatch.delenv(var, raising=False)
 
 
-def test_the_subscription_rejected_stays_a_hard_blocker(tmp_path):
-    """No key was in use: the login itself was refused, and nothing is left
-    to move to."""
-    script = _KeyedScript(_REJECTED_KEY_LOG, _HEALTHY_LOG)
+def test_a_claude_dispatch_gets_the_credentials_as_set(tmp_path, monkeypatch, no_credentials):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "token")
+    script = _EnvScript(_HEALTHY_LOG)
 
-    result, waits, _ = _run_keyed(tmp_path, script)
+    _run_waiting(tmp_path, script)
+
+    assert script.credentials == [{"ANTHROPIC_API_KEY": "key", "CLAUDE_CODE_OAUTH_TOKEN": "token"}]
+
+
+def test_numbered_key_variables_are_not_passed_as_the_key(tmp_path, monkeypatch, no_credentials):
+    monkeypatch.setenv("ANTHROPIC_API_KEY1", "key-one")
+    monkeypatch.setenv("ANTHROPIC_API_KEY2", "key-two")
+    script = _EnvScript(_HEALTHY_LOG)
+
+    _run_waiting(tmp_path, script)
+
+    assert script.credentials == [{"ANTHROPIC_API_KEY": None, "CLAUDE_CODE_OAUTH_TOKEN": None}]
+
+
+def test_a_rejected_key_is_a_hard_blocker(tmp_path, monkeypatch, no_credentials):
+    """Nothing moves the dispatch off a key the API rejected."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
+    script = _EnvScript(_REJECTED_KEY_LOG, _HEALTHY_LOG)
+
+    result, waits = _run_waiting(tmp_path, script)
 
     assert script.calls == 1
     assert waits == []
     assert result.classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
 
 
-def test_a_key_that_fails_on_something_else_is_kept(tmp_path, monkeypatch):
-    """An overload is the model's, not the key's: the rerun after the wait
-    stays on the same key."""
-    monkeypatch.setenv(_KEY1, "key-one")
-    monkeypatch.setenv(_KEY2, "key-two")
-    overloaded = json.dumps(_OVERLOADED_RESULT) + f"\n{DONE_MARKER_PREFIX} 1 ===\n"
-    script = _KeyedScript(overloaded, _HEALTHY_LOG)
+def test_a_key_out_of_credit_is_not_run_again(tmp_path, monkeypatch, no_credentials):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
+    script = _EnvScript(_NO_CREDIT_LOG, _HEALTHY_LOG)
 
-    _, waits, _ = _run_keyed(tmp_path, script)
+    _, waits = _run_waiting(tmp_path, script)
 
-    assert script.keys == ["key-one", "key-one"]
-    assert waits == [exhaustion.CAPACITY_WAIT_SECONDS]
-
-
-def test_a_provider_with_no_api_keys_gets_no_claude_key(tmp_path, monkeypatch):
-    monkeypatch.setenv(_KEY1, "key-one")
-    monkeypatch.delenv(_KEY_ENV, raising=False)
-    script = _KeyedScript(_HEALTHY_LOG)
-
-    _run_keyed(tmp_path, script, model=_model(adapter="codex"))
-
-    assert script.keys == [None]
+    assert script.calls == 1
+    assert waits == []

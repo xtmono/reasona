@@ -117,6 +117,7 @@ ci:
 env: {}
 #  UV_CACHE_DIR: /cache/uv
 #  ANTHROPIC_API_KEY: null
+#  CLAUDE_CODE_OAUTH_TOKEN: <token from claude setup-token>
 
 # ---------------------------------------------------------------------------
 # Absolute paths every role may READ outside its worktree, never write --

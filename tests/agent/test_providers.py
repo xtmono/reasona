@@ -960,56 +960,6 @@ def test_claude_auth_marker_is_none_and_never_raises_on_unusable_input(raw):
     assert registry.get("claude").auth_marker(raw) is None
 
 
-# ---- an API key out of credit ----------------------------------------------------
-
-#: The turn `claude` 2.1.322 ends on when the API refuses a key for want of
-#: credit: an assistant message typed `billing_error`, then a failed result
-#: carrying the same text. Read from the CLI's own source, not measured --
-#: a key with no credit was not at hand. The shape matches the measured
-#: `authentication_failed` turn (2026-11-11), with that error swapped.
-_CLAUDE_NO_CREDIT = [
-    {"type": "system", "subtype": "init", "apiKeySource": "ANTHROPIC_API_KEY"},
-    {"type": "assistant", "error": "billing_error",
-     "message": {"content": [{"type": "text", "text": "Credit balance is too low"}]}},
-    _claude_result("Credit balance is too low", is_error=True),
-]
-
-
-def test_claude_credit_marker_reads_a_key_out_of_credit():
-    raw = "\n".join(json.dumps(e) for e in _CLAUDE_NO_CREDIT)
-    assert registry.get("claude").credit_marker(raw) == "error=billing_error"
-
-
-@pytest.mark.parametrize("events", [
-    pytest.param(
-        [{"type": "assistant", "error": "authentication_failed"},
-         _claude_result("Not logged in · Please run /login", is_error=True)],
-        id="not-logged-in",
-    ),
-    pytest.param([*_CLAUDE_NO_CREDIT, _claude_result("VERDICT: PASS")], id="a-later-turn-answered"),
-    pytest.param(
-        [{"type": "assistant", "message": {"content": [{"type": "text", "text": "billing_error"}]}},
-         _claude_result("the billing_error path is fixed")],
-        id="a-role-writing-about-it",
-    ),
-])
-def test_claude_credit_marker_skips_what_is_not_a_key_out_of_credit(events):
-    raw = "\n".join(json.dumps(e) for e in events)
-    assert registry.get("claude").credit_marker(raw) is None
-
-
-@pytest.mark.parametrize("name", ["agy", "codex", "cursor", "muse", "ocr", "omp", "opencode"])
-def test_a_provider_with_no_api_keys_has_no_credit_marker(name):
-    provider = registry.get(name)
-    assert provider.credit_marker("\n".join(json.dumps(e) for e in _CLAUDE_NO_CREDIT)) is None
-    assert provider.api_key_vars == ()
-
-
-@pytest.mark.parametrize("raw", ["", "{not json at all", json.dumps(["error"]), '{"type":"result","is_err'])
-def test_claude_credit_marker_is_none_and_never_raises_on_unusable_input(raw):
-    assert registry.get("claude").credit_marker(raw) is None
-
-
 # ---- a turn the CLI itself reports as failed ----------------------------------
 
 #: project-d plan 01 pr-19 (2026-09-23): this was read as dev's report of

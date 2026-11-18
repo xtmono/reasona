@@ -262,14 +262,19 @@ role -- `reasona/model_config.py` for the `run-plan` half,
 namespaces on purpose, `REASONA_DEV_*` vs `REASONA_PLAN_*`, so the same-
 named `review` role on both halves never collides).
 
-### API keys for `claude`
+### Credentials for `claude`
 
-A `claude` dispatch runs on an API key when the shell that starts reasona sets one:
-`ANTHROPIC_API_KEY1` first, then `ANTHROPIC_API_KEY2`, then the subscription login. reasona passes the key
-to `claude -p` as `ANTHROPIC_API_KEY`. A key the API refuses -- out of credit, or rejected as invalid -- is
-skipped for the rest of the process, and the dispatch runs again at once on the next. The variables must
-reach a non-interactive shell (`~/.zshenv`, not `~/.zprofile`): a run started in a detached tmux session
-gets only that. See docs/ARCHITECTURE.md §3.366.
+`claude -p` runs on `ANTHROPIC_API_KEY` when it is set, else on `CLAUDE_CODE_OAUTH_TOKEN` (from
+`claude setup-token`), else on the account `claude auth login` signed in. reasona passes both variables
+through as its environment holds them; set them under `env:` below. A key or token the API refuses stops
+the dispatch: nothing moves it to the next credential. See docs/ARCHITECTURE.md §3.379.
+
+```yaml
+# ~/.reasona/reasona.yml, or <repo>/.reasona/reasona.yml
+env:
+  ANTHROPIC_API_KEY: <key>
+  CLAUDE_CODE_OAUTH_TOKEN: <token>
+```
 
 ### Variables the pipeline commands run with (`env:`)
 
@@ -291,9 +296,6 @@ env:
   `env: set UV_CACHE_DIR; unset ANTHROPIC_API_KEY`.
 - A name or value reasona cannot set stops one of those commands before it starts. `stop` and the other
   commands do not read `env:`, so a running plan can be stopped while the section is being fixed.
-- `ANTHROPIC_API_KEY: null` does not keep a dispatch off the API keys above: reasona passes
-  `ANTHROPIC_API_KEY1` as `ANTHROPIC_API_KEY` all the same. To run on the subscription login only, set
-  `ANTHROPIC_API_KEY1: null` and `ANTHROPIC_API_KEY2: null` too.
 
 See docs/ARCHITECTURE.md §3.367.
 

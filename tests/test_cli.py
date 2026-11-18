@@ -1737,6 +1737,30 @@ def test_no_env_section_leaves_the_environment_and_log_alone(tmp_path, monkeypat
     console.set_enabled(True)
 
 
+def test_env_null_for_a_variable_never_set_runs(tmp_path, monkeypatch, env_names):
+    """A `null` left for a variable nothing defines -- e.g. a retired
+    `ANTHROPIC_API_KEY1` -- is not an error."""
+    import os
+
+    from reasona import console, orchestrate
+
+    monkeypatch.delenv("REASONA_TEST_UNSET")
+    plan, workdir = _plan(tmp_path)
+    _write_project_cfg(workdir, "env:\n  REASONA_TEST_UNSET: null\n")
+    seen = {}
+
+    def _fake_run_plan(**kw):
+        seen["unset"] = os.environ.get("REASONA_TEST_UNSET", "absent")
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+
+    assert main(["run-plan", str(plan), "--workdir", str(workdir), "--quiet"]) == 0
+
+    assert seen == {"unset": "absent"}
+    console.set_enabled(True)
+
+
 def test_env_section_applies_to_refine_plan_and_ship_plan_logs(tmp_path, monkeypatch, env_names):
     from reasona import console, ledger, ship_plan
     from reasona.plan import orchestrate as plan_orchestrate

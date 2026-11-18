@@ -1,3 +1,6 @@
+import json
+from types import SimpleNamespace
+
 import pytest
 import yaml
 
@@ -1825,6 +1828,96 @@ def test_run_plan_runs_teardown_when_the_plan_is_refused(tmp_path, monkeypatch, 
     assert main(["run-plan", str(plan), "--workdir", str(workdir)]) == 1
 
     assert [call[0] for call in run_hooks] == ["setup", "teardown"]
+
+
+@pytest.fixture
+def completion(monkeypatch, run_hooks):
+    """`plan_complete.run()`'s calls, answering with `completion.result`."""
+    from reasona import plan_complete
+
+    state = SimpleNamespace(result=None, calls=[])
+
+    def _run(workdir, plan_name, *, units, scope, base, log_base):
+        run_hooks.append("plan_complete")
+        state.calls.append({"units": [u.stage_name for u in units], "scope": list(scope), "base": base})
+        return state.result
+
+    monkeypatch.setattr(plan_complete, "run", _run)
+    return state
+
+
+def test_run_plan_runs_plan_complete_after_the_units_and_before_teardown(tmp_path, monkeypatch, completion, run_hooks):
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: (run_hooks.append("units"), _shipped_result())[1])
+
+    assert main(["run-plan", str(plan), "--workdir", str(workdir)]) == 0
+
+    assert [c if isinstance(c, str) else c[0] for c in run_hooks] == ["setup", "units", "plan_complete", "teardown"]
+    assert completion.calls == [{"units": ["pr-1"], "scope": ["pr-1"], "base": "origin/main"}]
+
+
+def test_run_plan_scopes_plan_complete_to_until_pr(tmp_path, monkeypatch, completion):
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    plan.write_text(
+        "## PR 1: bootstrap\ntype: feat\ndepends_on: none\n\n- [ ] x\n\n"
+        "## PR 2: follow-up\ntype: feat\ndepends_on: 1\n\n- [ ] y\n"
+    )
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: _shipped_result())
+
+    main(["run-plan", str(plan), "--workdir", str(workdir), "--until-pr", "1"])
+
+    assert completion.calls[0]["units"] == ["pr-1", "pr-2"]
+    assert completion.calls[0]["scope"] == ["pr-1"]
+
+
+@pytest.mark.parametrize("passed, code", [(True, 0), (False, 1)])
+def test_run_plan_reports_plan_complete_and_fails_on_its_failure(tmp_path, monkeypatch, completion, passed, code):
+    from reasona import console, ledger, orchestrate
+    from reasona.plan_complete import Completion
+
+    plan, workdir = _plan(tmp_path)
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: _shipped_result())
+    line = "plan_complete: exit 0 in 1.0s" if passed else "plan_complete: FAILED -- exit 2 in 1.0s"
+    completion.result = Completion(passed, line, {"status": "passed" if passed else "failed", "exit": 0 if passed else 2})
+
+    assert main(["run-plan", str(plan), "--workdir", str(workdir), "--quiet"]) == code
+
+    run_dir = ledger.run_dir(workdir, "plan")
+    assert line in (run_dir / console.RUN_LOG).read_text(encoding="utf-8")
+    record = json.loads((run_dir / console.SUMMARY_LOG).read_text(encoding="utf-8").splitlines()[-1])
+    assert record["plan_complete"] == completion.result.record
+    assert line in record["reports"]
+    console.set_enabled(True)
+
+
+def test_run_plan_without_plan_complete_records_none(tmp_path, monkeypatch, completion):
+    from reasona import console, ledger, orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: _shipped_result())
+
+    assert main(["run-plan", str(plan), "--workdir", str(workdir), "--quiet"]) == 0
+
+    summary = ledger.run_dir(workdir, "plan") / console.SUMMARY_LOG
+    assert json.loads(summary.read_text(encoding="utf-8").splitlines()[-1])["plan_complete"] is None
+    console.set_enabled(True)
+
+
+@pytest.mark.parametrize("stop", [RuntimeError("unit thread crashed"), SystemExit(143)])
+def test_run_plan_cut_short_does_not_run_plan_complete(tmp_path, monkeypatch, completion, run_hooks, stop):
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: (_ for _ in ()).throw(stop))
+
+    with pytest.raises(type(stop)):
+        main(["run-plan", str(plan), "--workdir", str(workdir)])
+
+    assert completion.calls == []
 
 
 def test_run_plan_that_stops_before_its_units_runs_neither(tmp_path, run_hooks):

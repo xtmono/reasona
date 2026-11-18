@@ -16805,3 +16805,39 @@ head; only `ship_plan`, which read it through its own copy, gave up after 30 s.
 
 Tests: `tests/test_cycles_log.py` (the head is read; a git call past the timeout reads as `None`),
 `tests/test_ship_plan.py` (an unreadable local and `origin` head is not merged).
+
+## 3.378 A command once a plan has landed
+
+A project scans each plan's own diff for security findings once, when the plan has landed, instead of on every
+PR. `run_plan.teardown` could not carry that scan: it got no commit the plan started from, it ran also after a
+failed or stopped run, its failure was one `run.log` line, and `--workdir` was not known to hold the last merge.
+
+- A fifth lifecycle key, `run_plan.plan_complete` (`lifecycle.Hook.PLAN_COMPLETE`), runs in `--workdir` after
+  `orchestrate.run_plan()` returns and before `teardown` (`cli._plan_complete()`). It runs only when every unit
+  in the run's scope (`--until-pr`'s closure, else the plan) has the ledger status `shipped`. Otherwise the
+  summary gets `plan_complete: not run -- <units> not shipped`, which does not fail the run.
+- `plan_complete.run()` brings `--workdir` up with `final_phase.fast_forward_base()`, then reads each shipped
+  unit's squash commit from its ledger `pr_url` (`final_phase.merge_commit_sha()`). The commit no other one
+  descends from is `REASONA_PLAN_HEAD_SHA`. The parent of the one every other descends from is
+  `REASONA_PLAN_BASE_SHA`, computed once and kept in the plan's `plan.json` (`ledger.save_plan_base()`), so
+  a resumed run hands the command the same base. The order comes from the commits, not from the plan's unit
+  order, since units with no dependency between them merge in either order. `REASONA_SHIPPED_UNITS` lists the
+  shipped units' indexes.
+- `--workdir` must hold `REASONA_PLAN_HEAD_SHA`; it may hold later commits. A checkout without it, a shipped
+  unit whose merge commit cannot be read, or no shipped unit at all is `plan_complete: FAILED -- not run:
+  <reason>`, and the command does not run.
+- Unlike the other four keys, its outcome is the run's: the summary line and `summary.jsonl`'s
+  `plan_complete` record carry the exit code, the time and the log path, and a non-zero exit, a time limit or
+  a `not run` failure makes `run-plan` exit 1. Merged units are not reverted. A stop signal kills it, as it
+  kills every lifecycle command other than `teardown`.
+- `lifecycle.run()` now returns what the command did (`lifecycle.Ran`), or `None` when no command is set,
+  and takes `extra_env`. Its `run.log` lines are unchanged.
+- `REASONA_RUN_OUTCOME` was asked for and not added: the command runs only on a complete run, so the value
+  would always be `complete`.
+
+Tests: `tests/test_plan_complete.py` (base and head from the merges in any unit order; the base kept for a
+later run; `--until-pr` scope; a partial run does not run it; a failing or timed-out command, an unreadable
+merge commit, a checkout without the last merge, and no shipped unit fail; a checkout past the last merge
+runs; no command reads nothing), `tests/test_lifecycle.py` (a run returns what the command did; no command
+returns `None`), `tests/test_cli.py` (after the units and before `teardown`; scoped to `--until-pr`; the
+summary line and record; exit 1 on its failure; not run on a run cut short).

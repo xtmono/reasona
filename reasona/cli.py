@@ -679,6 +679,8 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
                 plan_path=plan_file,
                 resolve_models_fn=_resolve_models_fn,
             )
+            # Before the teardown, which may clean what the check reads.
+            completion = _plan_complete(workdir, plan_name, plan_file, until_pr, opts["base"], log_base)
         except PlanError as exc:
             print(f"reasona: {exc}", file=sys.stderr)
             return 1
@@ -688,6 +690,9 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             lifecycle.run(lifecycle.Hook.TEARDOWN, **hook_args)
         console.summary(result.render())
         reports = []
+        if completion:
+            reports.append(completion.line)
+            console.summary(completion.line)
         # Plan-level teardown, after every unit has already reached a terminal
         # outcome: what the plan promised that the repo never got, and what its
         # units touched beyond their declared `files:`. Reports only -- it can
@@ -740,11 +745,31 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             ],
             "reports": reports,
             "decisions": decisions.as_record() if decisions else None,
+            "plan_complete": completion.record if completion else None,
         })
-        return 0 if result.passed else 1
+        # A failed plan-level check fails the run; the merges stand.
+        return 0 if result.passed and (completion is None or completion.passed) else 1
     finally:
         console.set_log_file(None)
         lock.__exit__(None, None, None)
+
+
+def _plan_complete(
+    workdir: Path, plan_name: str, plan_file: str, until_pr: list[str] | None, base: str, log_base: Path,
+):
+    """`plan_complete.run()` over the plan on disk after the run, as the
+    teardown report below reads it: a unit can amend its own manifest
+    entry, and that lands in the plan file once the unit ships."""
+    from reasona import orchestrate, plan_complete
+    from reasona.plan_compile import PlanError
+
+    try:
+        units = orchestrate.resolve_plan_units(_read_plan_file(plan_file), workdir)
+        included = orchestrate.resolve_named_pr_closure(units, until_pr, flag_name="--until-pr") if until_pr else None
+    except (PlanError, PlanFileNotFoundError):
+        units, included = [], None
+    scope = [u.stage_name for u in units if included is None or u.index in included]
+    return plan_complete.run(workdir, plan_name, units=units, scope=scope, base=base, log_base=log_base)
 
 
 def _audit_decisions(workdir: Path, plan_name: str, plan_file: str) -> plan_history.Audit | None:

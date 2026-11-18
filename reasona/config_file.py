@@ -672,6 +672,7 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     "teardown_timeout_s": 600,
     "worktree_setup_timeout_s": 600,
     "worktree_teardown_timeout_s": 600,
+    "plan_complete_timeout_s": 600,
 }
 
 #: `refine-plan`: the dev <-> reviewer(s) <-> final-audit convergence loop

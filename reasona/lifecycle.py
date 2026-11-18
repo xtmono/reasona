@@ -1,16 +1,21 @@
-"""The operator's own commands at four points of a `run-plan`.
+"""The operator's own commands at five points of a `run-plan`.
 
     run_plan.setup              once, before the first unit       cwd: --workdir
     run_plan.worktree_setup     after a unit's worktree is cut    cwd: the worktree
     run_plan.worktree_teardown  before a merged unit's worktree   cwd: the worktree
                                 is removed
+    run_plan.plan_complete      once, when every unit the run     cwd: --workdir
+                                was asked for has shipped
     run_plan.teardown           once, as run-plan ends, also on   cwd: --workdir
                                 an exception or a stop signal
 
-They exist for efficiency -- a build cache copied into a new worktree, a
-seed refreshed before the first unit -- never for correctness. So no
-outcome of one changes a unit's or a run's: a failure, a time limit or a
-command that cannot start is one `run.log` line, and the run goes on.
+Four of them exist for efficiency -- a build cache copied into a new
+worktree, a seed refreshed before the first unit -- never for
+correctness. So no outcome of one changes a unit's or a run's: a failure,
+a time limit or a command that cannot start is one `run.log` line, and
+the run goes on. `plan_complete` is the exception: it checks the plan's
+merged result, so `reasona.plan_complete` reports its outcome in the run's
+summary and fails the run on a failure.
 
 A resumed unit reuses its worktree and gets no `worktree_setup`. A blocked
 or failed unit's worktree is kept as evidence and gets no
@@ -18,8 +23,9 @@ or failed unit's worktree is kept as evidence and gets no
 
 Each command runs under `sh -c`, as a `ci:` command does, with
 `REASONA_PLAN` and `REASONA_WORKDIR` set, plus `REASONA_UNIT` (the unit's
-index) and `REASONA_WORKTREE` for the two worktree hooks. Its output is
-appended to `<log dir>/lifecycle/<hook>[-<stage>].log`.
+index) and `REASONA_WORKTREE` for the two worktree hooks, plus whatever
+the caller adds (`run(extra_env=...)`). Its output is appended to
+`<log dir>/lifecycle/<hook>[-<stage>].log`.
 """
 from __future__ import annotations
 
@@ -45,6 +51,7 @@ class Hook(enum.Enum):
     SETUP = "setup"
     WORKTREE_SETUP = "worktree_setup"
     WORKTREE_TEARDOWN = "worktree_teardown"
+    PLAN_COMPLETE = "plan_complete"
     TEARDOWN = "teardown"
 
 
@@ -57,9 +64,25 @@ class UnitTree:
     path: Path
 
 
-def run(hook: Hook, *, workdir: Path, plan_name: str, log_base: Path, tree: UnitTree | None = None) -> None:
-    """Run `hook`'s command if one is configured. Never raises for what
-    the command does: every outcome is reported and the caller goes on."""
+@dataclass(frozen=True)
+class Ran:
+    """What a configured command did. `rc` is `None` when it did not
+    finish on its own: not run, not started, or killed at its time
+    limit."""
+
+    rc: int | None
+    detail: str  # "exit 3 in 2.0s", "timed out after 600s", "not run -- ..."
+    elapsed_s: float | None = None
+    log: Path | None = None
+
+
+def run(
+    hook: Hook, *, workdir: Path, plan_name: str, log_base: Path, tree: UnitTree | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> Ran | None:
+    """Run `hook`'s command if one is configured; `None` when none is.
+    Never raises for what the command does: every outcome is reported
+    and returned."""
     stage = tree.stage_name if tree else _RUN_STAGE
     key = f"{config_file.RUN_PLAN.section}.{hook.value}"
     # A teardown runs in a `finally`: an error raised here would replace
@@ -74,7 +97,7 @@ def run(hook: Hook, *, workdir: Path, plan_name: str, log_base: Path, tree: Unit
         )
     except config_file.ConfigError as exc:
         console.report(stage, f"{key}: not run -- {exc}")
-        return
+        return Ran(None, f"not run -- {exc}")
 
     out = log_base / LOG_DIR / (f"{hook.value}-{tree.stage_name}.log" if tree else f"{hook.value}.log")
     cwd = tree.path if tree else workdir
@@ -85,26 +108,31 @@ def run(hook: Hook, *, workdir: Path, plan_name: str, log_base: Path, tree: Unit
     start = time.monotonic()
     try:
         result = runner.capture(
-            command, cwd=str(cwd), timeout=timeout, env=_env(workdir, plan_name, tree), after_stop=after_stop,
+            command, cwd=str(cwd), timeout=timeout, env=_env(workdir, plan_name, tree, extra_env),
+            after_stop=after_stop,
         )
     except OSError as exc:
         console.report(stage, f"{key}: could not start -- continuing: {exc}")
-        return
+        return Ran(None, f"could not start: {exc}")
     elapsed = time.monotonic() - start
 
     _append(out, result.output)
     if result.timed_out:
         console.report(stage, f"{key}: timed out after {timeout}s -- continuing; output in {out}")
-        return
+        return Ran(None, f"timed out after {timeout}s", elapsed, out)
+    ran = Ran(result.rc, f"exit {result.rc} in {elapsed:.1f}s", elapsed, out)
     if result.rc != 0:
-        console.report(stage, f"{key}: exit {result.rc} in {elapsed:.1f}s -- continuing; output in {out}")
-        return
-    console.report(stage, f"{key}: exit 0 in {elapsed:.1f}s")
+        console.report(stage, f"{key}: {ran.detail} -- continuing; output in {out}")
+        return ran
+    console.report(stage, f"{key}: {ran.detail}")
+    return ran
 
 
-def _env(workdir: Path, plan_name: str, tree: UnitTree | None) -> dict[str, str]:
+def _env(
+    workdir: Path, plan_name: str, tree: UnitTree | None, extra: dict[str, str] | None,
+) -> dict[str, str]:
     """This process's environment, plus where the command is running."""
-    env = {**os.environ, "REASONA_PLAN": plan_name, "REASONA_WORKDIR": str(workdir)}
+    env = {**os.environ, "REASONA_PLAN": plan_name, "REASONA_WORKDIR": str(workdir), **(extra or {})}
     if tree:
         env["REASONA_UNIT"] = tree.index
         env["REASONA_WORKTREE"] = str(tree.path)

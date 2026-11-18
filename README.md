@@ -449,7 +449,7 @@ value. Omitted, it is `all`.
 
 ## Lifecycle commands (opt-in)
 
-Four `run_plan:` keys run a command of the operator's at fixed points of a `run-plan`, for example to copy a
+Five `run_plan:` keys run a command of the operator's at fixed points of a `run-plan`, for example to copy a
 build cache into each new unit worktree:
 
 ```yaml
@@ -461,6 +461,9 @@ run_plan:
   worktree_setup: |              # after a unit's worktree is cut; cwd: the worktree
     [ -e target ] || cp -c -R "$SEED/target" target
   worktree_teardown: make clean  # before a merged unit's worktree is removed; cwd: the worktree
+  plan_complete: |               # once, when every unit the run was asked for shipped; cwd: --workdir
+    make security-audit BASE="$REASONA_PLAN_BASE_SHA" HEAD="$REASONA_PLAN_HEAD_SHA"
+  plan_complete_timeout_s: 3600
   teardown: ""                   # once, as the run ends; cwd: --workdir
   setup_timeout_s: 1800          # each key has `<key>_timeout_s`, 600 by default
 ```
@@ -471,8 +474,9 @@ run_plan:
 - `run.log` gets one line as each starts and one as it ends, with the exit code and the time it took. The
   command's output is appended to `<log dir>/lifecycle/<key>.log`, or `<key>-<stage>.log` for a worktree
   command (`worktree_setup-pr-3.log`).
-- The commands are for efficiency, not correctness. A failure, a time limit (the process group is killed),
-  a command that cannot start, or a value reasona cannot use is one `run.log` line, and the unit or run goes on.
+- The commands other than `plan_complete` are for efficiency, not correctness. A failure, a time limit (the
+  process group is killed), a command that cannot start, or a value reasona cannot use is one `run.log` line,
+  and the unit or run goes on.
 - `teardown` runs also when the run ends on an exception or a stop signal. A stop signal that arrives while
   it runs kills it.
 - No `worktree_setup` for a worktree a resumed unit reuses, and no `worktree_teardown` for a blocked or failed
@@ -481,8 +485,19 @@ run_plan:
   value turns a global command off. Each is read again when it runs, so an edit reaches the next unit.
   The time limits are caps, with a flag and an env var each (`--setup-timeout-s`,
   `REASONA_RUN_PLAN_SETUP_TIMEOUT_S`).
+- `plan_complete` checks what the whole plan merged:
+  - It runs only when every unit the run was asked for (`--until-pr` included) has shipped, and before
+    `teardown`. A run that stops or fails short of that gets one `not run -- pr-4 not shipped` summary line.
+  - It also gets `REASONA_PLAN_BASE_SHA` (the base branch's commit just before the plan's first squash merge,
+    kept in the plan's ledger for later runs), `REASONA_PLAN_HEAD_SHA` (the plan's last squash merge) and
+    `REASONA_SHIPPED_UNITS` (the shipped units' indexes, `1,2,3`).
+  - `--workdir` is fast-forwarded first and must hold the plan's last merge. It may hold later commits, so
+    scan `$REASONA_PLAN_BASE_SHA..$REASONA_PLAN_HEAD_SHA`, not `..HEAD`.
+  - The end-of-run summary and `summary.jsonl` (`plan_complete`) carry its exit code, time and log path. A
+    failure, a time limit, or a plan whose merge commits cannot be read is a `plan_complete: FAILED` line,
+    and `run-plan` exits 1. Merged units stay merged.
 
-See docs/ARCHITECTURE.md §3.368.
+See docs/ARCHITECTURE.md §3.368 and §3.378.
 
 ## Caps and timeouts
 

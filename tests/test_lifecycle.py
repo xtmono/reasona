@@ -83,6 +83,7 @@ def test_each_hook_reads_its_own_key(tmp_path, run_log):
     _configure(
         workdir,
         setup="echo setup >> order", teardown="echo teardown >> order",
+        plan_complete="echo plan_complete >> order",
         worktree_setup=f"echo worktree_setup >> {workdir}/order",
         worktree_teardown=f"echo worktree_teardown >> {workdir}/order",
     )
@@ -91,6 +92,29 @@ def test_each_hook_reads_its_own_key(tmp_path, run_log):
         _run(hook, workdir, tmp_path, tree if hook.value.startswith("worktree") else None)
 
     assert (workdir / "order").read_text().split() == [hook.value for hook in lifecycle.Hook]
+
+
+def test_a_run_returns_what_the_command_did(tmp_path, run_log):
+    workdir = _workdir(tmp_path)
+    _configure(workdir, plan_complete='echo "$REASONA_PLAN_BASE_SHA"\nexit 2')
+
+    ran = lifecycle.run(
+        lifecycle.Hook.PLAN_COMPLETE, workdir=workdir, plan_name="007-pii-labels", log_base=tmp_path / "log",
+        extra_env={"REASONA_PLAN_BASE_SHA": "3f9a1c2"},
+    )
+
+    log = tmp_path / "log" / "lifecycle" / "plan_complete.log"
+    assert (ran.rc, ran.log) == (2, log)
+    assert ran.detail.startswith("exit 2 in ")
+    assert ran.elapsed_s >= 0
+    assert log.read_text() == "3f9a1c2\n"
+
+
+def test_a_run_with_no_command_returns_none(tmp_path, run_log):
+    workdir = _workdir(tmp_path)
+    _configure(workdir, setup="")
+
+    assert _run(lifecycle.Hook.SETUP, workdir, tmp_path) is None
 
 
 def test_no_command_runs_nothing_and_logs_nothing(tmp_path, run_log):

@@ -542,6 +542,27 @@ def clear(workdir: str | Path, plan_name: str, stage_names: list[str]) -> None:
         _unit_ledger_path(workdir, plan_name, name).unlink(missing_ok=True)
 
 
+# --- plan-level: where the plan's merges start ------------------------------
+
+
+def _plan_path(workdir: str | Path, plan_name: str) -> Path:
+    return run_dir(workdir, plan_name) / "plan.json"
+
+
+def save_plan_base(workdir: str | Path, plan_name: str, sha: str) -> None:
+    """The base branch's commit just before this plan's first merge
+    (`plan_complete.run()`). Kept so every later run hands its command the
+    same base."""
+    path = _plan_path(workdir, plan_name)
+    data = _read(path)
+    data["base_sha"] = sha
+    _write(path, data)
+
+
+def read_plan_base(workdir: str | Path, plan_name: str) -> str | None:
+    return _read(_plan_path(workdir, plan_name)).get("base_sha")
+
+
 # --- graceful stop (`reasona stop`) --------------------------------------
 #
 # The alternative this replaces: watching a running process's own logs and

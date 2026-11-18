@@ -16963,8 +16963,21 @@ The change (`orchestrate.complete_plan()`, called by `cli` in place of `plan_com
 - `lifecycle.Ran.output` carries what the command printed in that run; the log file still collects every
   run.
 
-Not measured: the dev role's handling of the section's rules -- whether it fixes (a) and (b) without
-reshaping, and declines (c) rather than suppressing it -- has not been run against a real dev model yet.
+Measured 2026-11-18: the remediation unit's real cycle-0 (`dispatch_unit_cycle0(unit=...)`), `claude:opus:high`
+as the four target repositories run dev, once per case, in a scratch repository with the scanner's output
+written into the section:
+
+- (a) `requests==2.19.1` with two advisories: upgraded the pin to a release past both fixed versions.
+- (b) semgrep `subprocess-shell-true` on `"ls " + path, shell=True`: replaced it with an argument list and
+  `--`, no shell.
+- (c) `ecdsa 0.19.0`, an advisory with no fixed version: no commit, and
+  `not fixed: plan_complete -- ecdsa 0.19.0 GHSA-wj6h-64fc-37mp ... no upgrade exists ...`, naming a library
+  swap as a decision for a person.
+- (d) gitleaks on a hard-coded Stripe key: moved it to an environment variable rather than reshaping the
+  string, and declined the copy left in history, which no commit removes.
+
+No case added a suppression comment, an ignore entry or a reshaped value. One run per case: a rate, not
+a guarantee.
 
 Tests: `tests/test_pr_cycle.py` (a passing command leaves the scan clean; a failing one sends its output to a
 dev fix; a decline ends the loop with the failure left; an unchanged output after a fix does too, but not

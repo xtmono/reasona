@@ -251,7 +251,13 @@ def test_a_normal_exit_kills_what_the_child_left_running(tmp_path, mode, merge_l
     assert gone_within(int(pidfile.read_text()), 3), "a process the child started survived its exit"
 
 
-def test_a_normal_exit_that_left_nothing_pays_no_kill_grace(tmp_path):
+#: Longer than the 1.5 s these tests allow, so a grace paid by mistake
+#: fails them. The suite's own grace is too short to tell apart.
+_MEASURED_KILL_GRACE = 5.0
+
+
+def test_a_normal_exit_that_left_nothing_pays_no_kill_grace(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "_KILL_GRACE", _MEASURED_KILL_GRACE)
     start = time.monotonic()
     rc = runner.run(
         _py("import sys; sys.exit(0)"), cwd=str(tmp_path), timeout=30, outfile=str(tmp_path / "out.log"),
@@ -470,7 +476,8 @@ def test_a_capture_that_exits_kills_what_it_left_running(tmp_path):
     assert gone_within(int(pidfile.read_text()), 3), "a process the command started survived its exit"
 
 
-def test_a_capture_that_left_nothing_pays_no_kill_grace(tmp_path):
+def test_a_capture_that_left_nothing_pays_no_kill_grace(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "_KILL_GRACE", _MEASURED_KILL_GRACE)
     start = time.monotonic()
     assert runner.capture("true", cwd=str(tmp_path), timeout=30).rc == 0
     assert time.monotonic() - start < 1.5

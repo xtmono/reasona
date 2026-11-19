@@ -138,7 +138,20 @@ def fresh_stop(monkeypatch):
 
     monkeypatch.setattr(runner, "_live", set())
     monkeypatch.setattr(runner, "_stopping", threading.Event())
+
+
+@pytest.fixture(autouse=True)
+def _short_waits(monkeypatch):
+    """Shortens the waits a test would otherwise sit through in full.
+
+    A timed-out child's group gets SIGTERM, then the whole kill grace
+    before SIGKILL (2 s each), and a failed dispatch waits the retry
+    backoff before its next attempt (2 s each). A test that measures one
+    of these waits sets its own value."""
+    from reasona.agent import dispatch, runner
+
     monkeypatch.setattr(runner, "_KILL_GRACE", 0.2)
+    monkeypatch.setattr(dispatch, "RETRY_BACKOFF_SECONDS", 0)
 
 @pytest.fixture(autouse=True)
 def _no_developer_global_config(monkeypatch, tmp_path_factory):

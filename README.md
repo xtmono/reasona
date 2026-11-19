@@ -909,9 +909,9 @@ common case. `--no-ship`/`--no-merge` -- or `no_ship`/`no_merge` under
 manually override the ledger, and `--restart` discards it for the units
 that have not shipped. Design rationale
 for each of these choices, plus how a role is dispatched
-(`reasona/agent/dispatch.py`, no batch engine or server), the
-quality-budget shape, and the generated-memory design: all in
-`docs/ARCHITECTURE.md` (§3.5.3, §3.7, §3.11, "Memory").
+(`reasona/agent/dispatch.py`), the quality-budget shape, and the
+generated-memory design: all in `docs/ARCHITECTURE.md` (§3.37, §3.7,
+§3.11, §3.7.7).
 
 ## Authoring a plan (`refine-plan`)
 

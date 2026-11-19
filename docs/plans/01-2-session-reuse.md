@@ -105,8 +105,8 @@ That answer is now superseded in favour of its own option (iii), and this plan i
 exists to answer one entry plan 01 left open, on the code plan 01 delivered; its sibling `01-1`
 carries the other two revised answers and the parsing work.
 
-`docs/plans/01-native-agent-provider.md` is a completed archive and is not edited. The record of the
-change lives in `docs/plans/01-1-model-spec-parser.md` (§*Plan 01's decisions*) and here.
+Plan 01 is the native-agent-provider migration `docs/ARCHITECTURE.md` §3.37 records. The record of
+the change lives in `docs/plans/01-1-model-spec-parser.md` (§*Plan 01's decisions*) and here.
 
 ### What the sources actually do
 

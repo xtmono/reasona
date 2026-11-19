@@ -252,7 +252,7 @@ The three-way split survived on one half of this project and not the other.
 | 2nd consecutive empty on a role → hard blocker | **absent** -- no per-role counter exists | **absent** |
 | missing RESULT block → retryable cycle | present -- `RoleStatus.ERROR`, "so the caller retries the dispatch" | partial |
 
-The absent exhaustion scan is worth stating separately, because this document's own §3.6 records
+The absent exhaustion scan is worth stating separately, because `docs/ARCHITECTURE.md` §3.37 records
 CREDIT-BURN as one of the reasons the native provider was built. That reasoning is intact as far as
 it goes -- a dispatcher written here has no model-escalation path, so it cannot commit dev-ralf's
 original sin of silently upgrading the model on a retry. But it also cannot **notice** an exhausted
@@ -271,10 +271,11 @@ sources turned up four more divergences. Two of them this plan closes; two it re
 | reviewers and rechecks run concurrently | "dispatch ALL concurrently in one batch" (`worker.md`, *Multi-reviewer*), and since 0.24.1 a `bounded` recheck fans out "the same" way | the dev half dispatches them sequentially; the plan half already uses a `ThreadPoolExecutor` | **PR 9 closes it** |
 | a role's session is warmed and resumed | warmup once before cycle 0, then `--resume`/`--conversation` per cycle | single-shot everywhere, no warmup | **decided to restore; `docs/plans/01-2-session-reuse.md` implements it** |
 
-**The turn budget is a the former framework inheritance, not a dev-ralf one.** `agent/budget.py`'s own docstring
-says so: "the former framework never let a role declare a turn budget directly. What actually computed one …
-was the claude adapter's own formula: `max_turns = effort_base_turns[effort] * scope_multipliers[scope]`."
-The 23-turn review death that formula produced is a the former framework incident. Plan 01's `turn-budget` chose
+**The turn budget is an inheritance from the former dispatch engine, not from dev-ralf.**
+`agent/budget.py`'s own docstring says so: the engine never let a role declare a turn budget
+directly, and what actually computed one was its claude adapter's own formula,
+`max_turns = effort_base_turns[effort] * scope_multipliers[scope]`. The 23-turn review death that
+formula produced is an incident of that engine. Plan 01's `turn-budget` chose
 option (i), "pass an explicit per-role value", because at the time the conservative move was to
 preserve the effective values while removing the multiplication -- not to match dev-ralf, whose own
 option was (ii), "pass nothing and use the wall-clock limit only". PR 8 takes (ii).
@@ -288,7 +289,7 @@ that says why, not accepted and then failed at provider lookup with "unknown age
 
 **The `claude` provider running on PIPE where the source uses `--pty` is not on this list, because it
 is a decision and not a drift.** Preferring PIPE and turning PTY on only where a tool requires it was
-chosen deliberately, on the former framework's own precedent -- not one of its adapters opens a PTY -- and plan
+chosen deliberately, on the former dispatch engine's precedent -- not one of its adapters opened a PTY -- and plan
 01 PR 1 carries the measurement behind it: the source's reason for PTY is that `claude -p` buffers to
 the end without one and a human needs `tail -f`, and this driver reads the artifact after the process
 exits, so the reason does not transfer. `agy` and `cursor` still declare PTY here, so the mode stays
@@ -300,11 +301,9 @@ a per-provider fact exactly as the source treats it.
 whole subject is code plan 01 delivered, and its two revised answers are answers plan 01 asked. The
 sibling `01-2` carries the third.
 
-`docs/plans/01-native-agent-provider.md` is a completed plan -- all nine of its PR units are merged --
-so it is an archive and **nothing in it is edited by this plan.** Its `## Open decisions (human)`
-section stays exactly as written, including the entries whose answers are settled below. This section
-is the record: where an answer now differs, it differs here, and plan 01 is read as the state at the
-time it was written.
+Plan 01 is the native-agent-provider migration `docs/ARCHITECTURE.md` §3.37 records -- all nine of its
+PR units are merged. This section is the record: where one of its answers now differs, it differs
+here.
 
 Five of plan 01's six entries were implemented on their stated default and are unchanged by this
 plan. Verified against the code:
@@ -314,7 +313,7 @@ plan. Verified against the code:
 | `guard-action` | (i) revert, then classify the dispatch `ERROR` | `worktree_guard.py`: "names three options; this module picks the first" |
 | `provider-scope` | (i) all seven | seven modules under `agent/providers/` |
 | `session-reuse` | (i) single-shot, no warmup -- **now superseded, see below** | no session flag in any provider; four docstrings say "single-shot" |
-| `compile-plan-command` | **(iii)**, not the default (i) -- the name and surface stayed, only the internals became validation | `compile_to_legacy_plan` → `compile_plan_units`, `write_plan_yaml` deleted, command still `compile-plan` |
+| `compile-plan-command` | **(iii)**, not the default (i) -- the name and surface stayed, only the internals became validation | the plan compiler became `compile_plan_units`, `write_plan_yaml` deleted, command still `compile-plan` |
 | `turn-budget` | (i) explicit per-effort literals | `agent/budget.py`'s five-key table |
 
 Three of them are revised. Two are revised and implemented here; the third is revised here and
@@ -335,7 +334,7 @@ lands in `docs/plans/01-2-session-reuse.md` rather than here.
 only", with the stated reason that dev-ralf does that. Neither source passes a turn budget -- a search
 of both `dispatch.md` files for `max-turns`, `max_turns`, and `turn budget` returns nothing, and the
 only limit either applies is `run.py --timeout <T>`. Option (i) was the conservative choice at the
-time, preserving the former framework's effective values while deleting its multiplication; it was not a parity
+time, preserving the former engine's effective values while deleting its multiplication; it was not a parity
 choice. **PR 8 takes (ii).** Note also that the entry's prose says "per-role" while the implementation
 keys on effort, and taking (ii) retires that mismatch along with the table.
 
@@ -446,8 +445,8 @@ when the model is neither empty nor `"default"`. The source passes `${model:+--m
   deferred it because "doing the conversion and a concurrency change together would hide the cause of
   a regression", and that objection is honoured by making it PR 9 -- a separate unit on top of PR 5 --
   rather than by leaving it undone.
-- The PIPE-first execution mode is not revisited. It is a standing decision with the former framework's own
-  adapters as precedent and plan 01 PR 1's measurement behind it, not an artifact.
+- The PIPE-first execution mode is not revisited. It is a standing decision with the former dispatch
+  engine's adapters as precedent and plan 01 PR 1's measurement behind it, not an artifact.
 
 ### Execution order
 
@@ -665,7 +664,7 @@ resolution.
       has a reason to tune it.
 
 **Design / cross-PR notes**: this is the unit that closes the half of CREDIT-BURN the native-provider
-migration left open. `docs/ARCHITECTURE.md` §3.6 cites CREDIT-BURN as a reason to build a dispatcher
+migration left open. `docs/ARCHITECTURE.md` §3.37 cites CREDIT-BURN as a reason to build a dispatcher
 here, and the reasoning holds for the half it addressed -- there is no model-escalation path in this
 code, so the original defect cannot recur. But nothing here notices an exhausted credential either,
 so a run spends its whole stage budget re-dispatching against a model that will not answer, and the
@@ -871,7 +870,7 @@ restored to a known state.
       misreading `,ocr`, so a later reader does not reintroduce it.
 - [ ] Record in the same section that the native-provider migration closed one half of CREDIT-BURN
       and not the other -- no escalation path, but no exhaustion detection either -- and that PR 4 is
-      where the second half landed. §3.6 cites CREDIT-BURN as a reason for the migration, and a
+      where the second half landed. §3.37 cites CREDIT-BURN as a reason for the migration, and a
       reader who checks that claim should find the whole of it.
 - [ ] Record what was verified against a real CLI rather than assumed -- `ocr review --help` offers
       `--model` and `--provider` and no effort flag -- and that the rest of the per-tool table is
@@ -1017,10 +1016,10 @@ step-scoped pair around a single dispatch is the same check a per-dispatch pair 
       `background` for `ocr`; only the `max_turns` key goes.
 
 **Design / cross-PR notes**: this closes a divergence whose cost was silent and whose origin was not
-dev-ralf. `agent/budget.py`'s own docstring records the origin -- "the former framework never let a role declare
-a turn budget directly. What actually computed one … was the claude adapter's own formula:
-`max_turns = effort_base_turns[effort] * scope_multipliers[scope]`" -- and the 23-turn review death
-that formula produced is a the former framework incident, not a dev-ralf one. Plan 01's `turn-budget` picked
+dev-ralf. `agent/budget.py`'s own docstring records the origin -- the former dispatch engine never let
+a role declare a turn budget directly, and its claude adapter's own formula computed one:
+`max_turns = effort_base_turns[effort] * scope_multipliers[scope]` -- and the 23-turn review death
+that formula produced is an incident of that engine, not a dev-ralf one. Plan 01's `turn-budget` picked
 option (i), preserving the effective values while removing the multiplication, because at that moment
 the conservative move was to change nothing observable. Option (ii) in that same entry is "pass
 nothing and use the wall-clock limit only", and its stated reason is that dev-ralf does exactly that.

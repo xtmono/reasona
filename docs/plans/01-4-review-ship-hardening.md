@@ -100,7 +100,7 @@ pr_units:
 ## Background -- why this plan holds
 
 `~/repository/target-dev-plugins` is the Claude-Code-skill source `reasona` ports from
-(`docs/plans/01-native-agent-provider.md` and its `01-1`..`01-3` successors record the ongoing port).
+(`docs/plans/01-1`..`01-3` record the ongoing port; `docs/ARCHITECTURE.md` §3.37 records plan 01).
 This plan was written in two passes over that source's full history (72 commits at the time of
 writing). The first pass read the 20 most recent commits against the current state of this
 repository and turned up five gaps (PRs 1-5 below). The second pass read the remaining 52 --

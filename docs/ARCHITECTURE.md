@@ -1,25 +1,11 @@
 # reasona Architecture
 
 Written: 2026-08-16
-Status: **Initial implementation underway** — the mapping below was verified by directly
-cross-checking the actually installed the former framework source (`site-packages/legacy`).
-It is measured, not guessed.
 
-> **2026-08-24 — self-provider migration (§3.37).** Everything below through §3.36
-> describes the period when `reasona` ran its agent dispatch on
-> the former orchestration framework, an external orchestration
-> substrate, as §0 originally states. `docs/plans/01-native-agent-provider.md` replaced
-> that dependency with a self-implemented provider layer
-> (`reasona/agent/`) across nine PRs; PR 9 removed the `legacy` package
-> dependency and every module that called into it. **§3.37 is the current, single
-> authority for how a role is actually dispatched today.** Sections before it are kept
-> as-is, unedited, because they are the recorded reasoning behind THAT decision --
-> §3.6, §3.20, §3.21, §3.27, and §3.28 in particular are the measured incidents
-> §3.37 (and the plan document itself) cite as why a self-implemented dispatcher was
-> worth building. Read them as history: a reference to `legacy_dispatch.py`,
-> `legacy_config.py`, `reasona/plugin.py`, `reasona/adapters/`, a
-> `legacy.yaml`/`.legacy/` file, or a `--port` flag describes a module or file
-> that no longer exists in this repository.
+> **Role dispatch — §3.37.** reasona starts every role as a direct CLI process through its own
+> provider layer, `reasona/agent/`. **§3.37 is the single authority for how a role is
+> dispatched.** The §3 sections are decision records. A module, file, or flag that one of them
+> names and that is absent from the tree describes the code at the time of that decision.
 >
 > **2026-09-10 — the skill names this package grew out of are history, not interface.**
 > `dev-ralf`, `plan-ralf`, `/gh-plan`, `/gh-pr` and `/gh-review` were Claude Code skills.
@@ -53,23 +39,22 @@ It is measured, not guessed.
 ## 0. What this document is
 
 `reasona` is the successor to the existing `dev-ralf` (a Claude Code skill, LLM-scheduler
-based). The orchestration layer uses the former orchestration framework as-is, as an opaque execution engine, and layers our own code on top of it for the
-assets `dev-ralf` proved out through measured operation — plan-authoring discipline
-(`reasona-plan`, successor to `plan-ralf`), multi-lens adversarial verification, and a deterministic
-finding contract.
-
-The use of the former framework is not hidden. It is stated explicitly in the architecture document and README.
+based). A deterministic Python driver runs each plan's PR units through develop → review → scan →
+ship. The driver starts every role as a direct CLI process (`claude`, `codex`, `ocr`, ...) through
+reasona's own provider layer, `reasona/agent/` (§3.37). On top of that, reasona carries the assets
+`dev-ralf` proved out through measured operation — plan-authoring discipline (`reasona-plan`,
+successor to `plan-ralf`), multi-lens adversarial verification, and a deterministic finding
+contract.
 
 ### 0.1 After deployment there is no "reasona repository" as such
 
 Right now, during development, there is a source checkout of this repository, but
-**once deployed this directory will not exist.** `reasona` becomes an installed package just
-like `legacy` (`uv tool install`, or a library dependency) — the same way the `legacy`
-binary itself is installed at `~/.local/share/uv/tools/legacy/` while always operating against
+**once deployed this directory will not exist.** `reasona` becomes an installed package
+(`uv tool install`, or a library dependency) that always operates against
 **a target repository the caller specifies.**
 
 **So every state file must be anchored to the target repository (`workdir`), not to reasona's
-own install location.** Missing this produces a real bug — the draft `compile_to_legacy_plan()`
+own install location.** Missing this produces a real bug — the draft plan compiler
 wrote `.reasona/model_config.json` as a path relative to **the current working directory (CWD) of
 the process running the compile script.** Running the compile from the target repo's root happened
 to work by accident, but running it from anywhere else put the file in the wrong place.
@@ -78,172 +63,55 @@ to work by accident, but running it from anywhere else put the file in the wrong
 
 | File | Anchor | Timing |
 |---|---|---|
-| `.reasona/model_config.json` (removed later -- §3.17, kept here as the historical example) | `workdir` (explicit argument, default `Path.cwd()`) | at `compile_to_legacy_plan()` call time (compile time) |
-| `.reasona/review-<stage>.json` | `orch._workdir` (the former framework orchestrator's fixed project root) | when the janitor evaluates `completion_signals` (runtime) |
+| `.reasona/model_config.json` (removed later -- §3.17, kept here as the historical example) | `workdir` (explicit argument, default `Path.cwd()`) | at plan compile time |
 
-**The key point is that these two must point at the same directory.** Like
-`compile_to_legacy_plan(..., workdir=<target repo>)`, **the caller must guarantee that the
-`workdir` at compile time and the directory from which `legacy run` is later executed always
-point to the same path** — the same convention as the former framework itself, which uses the invocation-time
-CWD as the project root when run without `--workdir`. It was confirmed from source that
-`orch._workdir` is **a single fixed path per orchestrator**, not a per-task worktree
-(`core/tasks/task_lifecycle.py`'s `_verify_via_janitor` runs every task's `test_passes` with
-`cwd=orch._workdir`).
-
-`write_audit_trail=False` can turn off audit-trail recording entirely (for tests).
+Runtime state lives under `<workdir>/.reasona/log/`, anchored to the top-level target repository
+and never to a unit's worktree (§3.18).
 
 ## 1. Four-layer structure
 
 ```
-[0] PRD/plan authoring — reasona-plan (Claude Code skill, separate repo / successor to plan-ralf)
+[0] PRD/plan authoring — reasona/plan/ (make-prd, refine-plan; successor to plan-ralf)
         │  Human + LLM collaboration; the Open Decisions Gate settles undecided items
         ▼
-[1] Plan compiler — reasona/plan_compile.py (this repo)
-        │  PR units + depends_on + files → legacy plan.yaml (stages/steps)
+[1] Plan compiler — reasona/plan_compile.py
+        │  PR units + depends_on + files + profile + acceptance criteria
         ▼
-[2] the former framework core — opaque execution engine (installed via pip, source unmodified)
-        │  worktree isolation · K-way parallelism (max_agents) · CLI adapters (claude/codex/cursor/kilo, etc.)
-        │  review --pipeline (multiple lenses expressed via strategy: all)
-        │  model_fallback (deliberately constrained/empty — CREDIT-BURN compliance)
+[2] Role dispatch — reasona/agent/
+        │  one CLI process per role call · providers: claude/codex/cursor/agy/opencode/omp/ocr/muse
         ▼
-[3] reasona contract layer — reasona/*.py (this repo, the core new code)
-        │  completion_signals(test_passes → gate_check.py) — merge/no-merge decision
-        │  pluggy hookimpl(on_pre_task_create) — decides only whether to create the next fix task
-        │  finding adapter + cycle_gate + squash
+[3] reasona driver and contract layer — orchestrate.py, pr_cycle.py, final_phase.py
+        │  one git worktree per unit · K units at once (--job) · develop → review → scan → ship
+        │  finding adapter + cycle_gate + ship_gate + squash — no model in the judgment loop
         │  disposition/severity split · INCONCLUSIVE · evidence contract · dev escalation
         ▼
 merged to origin/main
 ```
 
-## 2. Mapping verified by measurement
+## 2. Mapping from dev-ralf
 
-| Needed capability | dev-ralf's equivalent | the former framework's actual capability (verified) |
+| Needed capability | dev-ralf's equivalent | reasona |
 |---|---|---|
-| "must merge only if everything PASSes" | `worker.md` merge rule | `review_pipeline/schema.py`'s `AggregatorStrategy: any\|all\|majority\|weighted` — **uses `all`** |
-| plan → PR DAG | `parse_plan.py` | `legacy run plan.yaml` — stages/steps, LLM decomposition can be skipped |
-| worktree isolation | *Provision worktree* | native, configurable via `worktree_setup` (symlink/copy/setup_command) |
-| merge/no-merge decision | `cycle_gate.py` | **`completion_signals`'s `test_passes`** — confirmed there is no dedicated pre-merge hook (§3.3). `gate_check.py` fills that role |
-| whether to create the next fix task | *Loop control* | `plugins/hookspecs.py`'s `on_pre_task_create` — "hooks may block by raising" (confirmed, a separate responsibility from the merge decision) |
-| forbid silent model switching on exhaustion (CREDIT-BURN) | a hard blocker in *RESULT parsing* | confirmed disabled via `model_fallback.fallback_chain: []` (§3.2). `strike_limit` is left unset (the value is moot) |
-| escalation during initial model selection | (not applicable — no such concept in dev-ralf) | `cascade_router.py` is **dead code** (§3.1); the real path is `bandit_router.py` — can be bypassed by setting `model:` explicitly on a step, no action needed |
-| CLI adapters | `run.py` (471 lines) + `dispatch.md` | `claude`/`codex`/`cursor`/`kilo`/**`agy` (native, §3.4)** all ship by default. Only `ocr` needed a new custom adapter (§3.4, `reasona/adapters/ocr.py`) |
+| "must merge only if everything PASSes" | `worker.md` merge rule | `ship_gate.evaluate()` — the review verdict AND the plan's acceptance criteria (§3.7.8) |
+| plan → PR DAG | `parse_plan.py` | `plan_compile.compile_plan_units()` + `orchestrate.run_plan()`'s unit scheduler (§3.7.11) |
+| worktree isolation | *Provision worktree* | `worktree.ensure_unit_worktree()` — one git worktree per PR unit (§3.11.1) |
+| merge/no-merge decision | `cycle_gate.py` | `cycle_gate.evaluate()` per cycle, `ship_gate.evaluate()` per unit |
+| whether to create the next fix task | *Loop control* | `pr_cycle.run_pr_cycle()`'s loop, decided by `cycle_gate.evaluate()`/`FixBudget`/`RecurrenceTracker` (§3.5.4) |
+| forbid silent model switching on exhaustion (CREDIT-BURN) | a hard blocker in *RESULT parsing* | a re-dispatch keeps the resolved model; an exhaustion or auth marker is a hard blocker (`DispatchKind.MODEL_UNAVAILABLE`, §3.38) |
+| CLI adapters | `run.py` (471 lines) + `dispatch.md` | `reasona/agent/runner.py` (a port of `run.py`) + one provider per CLI in `reasona/agent/providers/` (§3.37) |
 
 ## 3. Investigation complete — confirmed conclusions
 
-All four items left unresolved at the previous starting point (§3.1–§3.4) have now been resolved
-by direct source cross-checking. The only remaining unstarted work is an actual end-to-end run of
-one real PR through this pipeline, start to finish.
-
-### 3.1 `cascade_router.py` is dead code (confirmed)
-
-Grepping the entire installed package for uses of `cascade_router.` / `CascadeRouter` finds
-**no call site outside the module's own file.** In other words this module remains in the
-codebase but is not wired into any live execution path.
-
-**The initial model-selection path that is actually live is `core/routing/bandit_router.py`
-(`BanditRouter`)**, called from `core/orchestration/orchestrator.py`,
-`core/tasks/task_lifecycle.py`, and `core/agents/spawner_warm_pool.py`. This is a different kind
-of thing from what CREDIT-BURN was worried about ("silently switching on exhaustion") — it picks
-the model **at task start** based on past reward data (a static heuristic for cold start, a LinUCB
-bandit thereafter), not switching in response to an in-flight failure.
-
-**Two additional facts were re-confirmed from source (follow-up investigation).**
-
-1. **`LEGACY_ROUTING` defaults to `"static"` — the bandit is off by default.**
-   `core/orchestration/orchestrator.py`:
-   ```python
-   _routing_mode = os.environ.get("LEGACY_ROUTING", "static").lower()
-   self._bandit_router = (
-       BanditRouter(policy_dir=...) if _routing_mode in {"bandit", "bandit-shadow"} else None
-   )
-   ```
-   Unless this env var is explicitly set to `bandit`/`bandit-shadow`, the `BanditRouter` object
-   itself is never constructed. **`reasona` does not set this env var, so under the current
-   configuration the bandit never gets involved.**
-2. **The tier system (`_MODEL_TIER = {"haiku": 0, "sonnet": 1, "opus": 2}`) is Anthropic-only and
-   never fires for other provider adapters.** `router_applicable()` docstring: "The bandit
-   router's arms (haiku/sonnet/opus) are Claude-specific model names. For non-Claude adapters
-   (qwen, gemini, codex, etc.) the router cannot produce a meaningful model selection **and should
-   be skipped**." This guard is not dead code — it is confirmed to be consumed at real call sites
-   (`task_lifecycle.py:1026`, `spawner_warm_pool.py:62,94`) — unlike `model_fallback`'s
-   `strike_limit`, this one really is wired in.
-
-**Conclusion: unless `LEGACY_ROUTING=bandit` is turned on (and this repository does not turn it
-on), every step's model is whatever value was set on the step (or the static default, if unset).**
-The same guarantee holds as in the dev-ralf era: "it runs on exactly the model you specified."
-§3.5 covers where that setting is actually made (including the current gap).
-
-### 3.2 `model_fallback.strike_limit: 0` was a bug (fixed)
-
-Measured from `core/routing/model_fallback.py`:
-
-```python
-should_fallback = (not state.is_fallback) and (state.consecutive_529_errors >= self._strike_limit)
-```
-
-`consecutive_529_errors` starts at 0. With `strike_limit: 0`, even with **zero** actual errors,
-`0 >= 0` is true and a fallback fires immediately — the setting put in at the previous starting
-point was the exact opposite of what was intended. **What actually prevents fallback is not
-`strike_limit` but an empty `fallback_chain`** — `activate_fallback()` is gated by
-`if state.fallback_chain and ...`, so with an empty chain there is nowhere to switch to in the
-first place. `legacy.yaml` was fixed to leave `strike_limit` unset entirely (moot with an empty
-chain) and keep only `fallback_chain: []`.
-
-### 3.3 There is no dedicated hook that blocks a merge — `completion_signals` fills that role (confirmed)
-
-Across all of `plugins/hookspecs.py`, the only hooks documented as able to block by raising are
-**`on_pre_task_create` and `on_pre_tool_use`.** There is no dedicated hook such as
-`on_pre_merge` or `on_pre_task_complete`. `on_task_hook_rejection` is a hook that is notified
-**after** a block has already happened, not one that performs the block itself.
-
-In other words, the judgment of "is this task's result good enough to move toward a PR/merge" is,
-by the former framework's actual design, expressed not through a pluggy hook but through
-`completion_signals`'s **`test_passes`** (a shell command's exit code) — exactly the same slot
-dev-ralf currently fills with `make ci-fast`/`make lint-md` as gates. `reasona/gate_check.py`
-was written as this entry point, and it is automatically attached to every step
-`plan_compile.py` generates:
-
-```yaml
-completion_signals:
-  - type: test_passes
-    command: "python3 -m reasona.gate_check .reasona/review-<stage>.json"
-```
-
-`on_pre_task_create` (the hook the plugin actually uses) plays a different role — it decides
-**whether to create the next fix task** (budget exhaustion, recurrence escalation), not whether
-the result of an already-created task is mergeable. The two mechanisms' responsibilities are kept
-separate.
-
 ### 3.4 `agy`/`ocr` adapters — investigation complete
 
-The judgment made at the previous starting point ("not in the former framework's default list, both need to
-be custom") was based only on skimming the README's prose list and was inaccurate. It was
-re-confirmed by opening `adapters/registry.py` directly.
+**`agy`** ("Antigravity CLI") — the binary name `agy` and the
+`-p`/`--dangerously-skip-permissions`/`--conversation <id>` flags match dev-ralf's `dispatch.md`
+invocation contract for agy exactly. It is the same tool, and its provider is
+`reasona/agent/providers/agy.py`.
 
-**`agy` is already a native adapter.** `AgyAdapter` ("Antigravity CLI") — the binary name `agy` and
-the `-p`/`--dangerously-skip-permissions`/`--conversation <id>` flags match dev-ralf's
-`dispatch.md` invocation contract for agy exactly. Judged to be the same tool and used
-**with no changes.** However, the adapter's own docstring states that "native resume is not wired
-yet... orchestrator falls back to fresh sessions with scratchpad reinjection" — instead of reusing
-the same session across cycles the way dev-ralf currently does (`--resume` reuse, continuing with a
-short prompt), it is a fresh session plus prior-context reinjection on every cycle. This does not
-affect the decision logic, but the per-cycle cost of the agy role may come out differently from
-dev-ralf's measured figures.
-
-**`ocr`'s absence was re-confirmed as real** (the string `ocr` does not appear anywhere in the
-adapter tree or registry.py) — `OcrAdapter` was newly written in `reasona/adapters/ocr.py`. It
-implements the `CLIAdapter` abstract interface (`spawn()`/`name()`), with command assembly split
-out into `build_ocr_command()` so it is testable as a pure function with no process spawn
-(`tests/test_ocr_adapter.py`, 6 cases). It was registered via
-`[project.entry-points."legacy.adapters"]` and verified in practice.
-
-```
-$ python3 -c "from legacy.adapters.registry import get_adapter; \
-  print(get_adapter('ocr').name())"
-OCR (diff-scanning reviewer)
-
-$ legacy doctor   # "Adapter version: 1 tracked adapter(s), 0 below"
-```
+**`ocr`** is a stateless diff-scanning reviewer. Its provider, `reasona/agent/providers/ocr.py`,
+builds the command as a pure function with no process spawn, so tests cover it without running
+`ocr`.
 
 Key invariants preserved (verbatim from dispatch.md's original contract): stateless (a fresh
 `origin/main..HEAD` diff every cycle, no `$prompt`/session), `--timeout` given in seconds is
@@ -254,9 +122,8 @@ silently skipped as `"classification":"timeout"` even while still within the out
 
 ### 3.5 Per-role model configuration — `reasona/model_config.py`
 
-Since `LEGACY_ROUTING` is off by default (§3.1), the bandit does not pick anything for us. In
-other words, **something has to explicitly set the model somewhere for this to run on exactly the
-same model, the way dev-ralf did.** This module is that place.
+**Something has to explicitly set the model somewhere for this to run on exactly the same model,
+the way dev-ralf did.** This module is that place.
 
 Each layer's value accepts not just a bare model name but dev-ralf's own
 `tool:model:effort[,extra]` composite form (e.g. `claude:sonnet:high`) — see §3.5.0.
@@ -276,10 +143,8 @@ final audit:    --final-audit    → REASONA_DEV_FINAL_AUDIT_MODEL    → projec
 dev_escalation: (no CLI flag)     → REASONA_DEV_DEV_ESCALATION_MODEL → project cfg → global cfg → claude:opus:high
 ```
 
-`dev_escalation` is referenced only at runtime, while `plugin.py`'s `on_pre_task_create` hook is
-alive, not at `plan.yaml`/`review.yaml` generation time, so it has no natural slot in either the
-`reasona compile-plan` or `render-review` subcommand — its env-var/config-file layers behave
-the same as any other role's, but the flag layer is not yet wired into the CLI.
+`dev_escalation` has no CLI flag. Its env-var/config-file layers behave the same as any other
+role's.
 
 **Historical note — a real bug was caught while implementing an EARLIER version of this module,
 which is worth keeping for what it teaches, even though the design it was fixing is itself gone
@@ -301,15 +166,12 @@ separate persisted snapshot needed (§3.17 removed the one that used to exist,
 `.reasona/model_config.json`, once `cycles.jsonl` was found to already cover the same ground with
 plan/PR/cycle tagging this file never had).
 
-Both `plan_compile.py` (the dev role) and `review_pipeline.py` (review/recheck/bugbot/compliance)
-determine their model only through this module — measured: with no environment variables set, both
-`legacy plan validate` and `legacy review --pipeline ... --validate-only` were confirmed to
-pass with output that correctly reflects `model: sonnet` (dev) and `bugbot(deepseek-v4-pro)`.
+Every role dispatch determines its model only through this module.
 
 #### 3.5.0 Adapter and effort now also follow the same chain (fixed — previously hardcoded)
 
 This module originally followed the priority chain **for the model value only** — the adapter
-(`claude`/`kilo`) and `effort` were hardcoded literals in `review_pipeline.py`
+(`claude`/`kilo`) and `effort` were hardcoded literals in the review dispatch
 (`"adapter": "claude"`, `"effort": "high"`), and `plan_compile.py`'s dev step did not fill in
 `effort` at all. This gap surfaced while porting dev-ralf's actual env var
 (`DEV_RALF_DEV_MODEL=claude:sonnet:high`) verbatim — dev-ralf treated the **tool:model:effort**
@@ -320,30 +182,21 @@ hardcoded the other two.
 identically regardless of which layer it comes from (flag/env var/config file).
 `ResolvedModel` carries `model`/`adapter`/`effort`/`source` together (the field that used to be
 `.value` was renamed to `.model` — keeping all three values under one field name only invites
-confusion), and `review_pipeline.py`/`plan_compile.py` no longer contain any literals, reading only
-`resolved[role].{model,adapter,effort}`. However, the `plan.yaml` step schema has `model`/`effort`
-but **no adapter field** (confirmed against `core/planning/plan_schema.py`'s `_STEP_SCHEMA` —
-only a plan-wide `cli:` key exists) — since this project compiles only a single dev role into
-plan.yaml, it is enough to put `resolved_dev.adapter` into the plan-level `cli:`.
+confusion), and every dispatch site reads only `resolved[role].{model,adapter,effort}`, with no
+literals of its own.
 
 `dev_escalation` (the `escalation_model` argument to `cycle_gate.evaluate()`, previously a
-hardcoded `"opus"` default in the function signature) was added as the same kind of role, and
-`plugin.py` explicitly passes `resolve_all()["dev_escalation"].model`.
+hardcoded `"opus"` default in the function signature) was added as the same kind of role, and its
+callers pass `resolve_all()["dev_escalation"].model`.
 
 **Actual rollout**: the user's real 7 dev-ralf environment variables (`DEV_RALF_*_MODEL`) were
 carried over verbatim into `~/.reasona/reasona.yml` (the global config). In the process it was
 confirmed that `bugbot`'s measured dev-ralf value is `claude:opus:high` (not reasona's existing
-hardcoded default of the kilo adapter/`deepseek-v4-pro`), and `legacy.yaml`'s
-`role_model_policy.bugbot.provider` was corrected from `kilo` to `claude` to match.
-`role_model_policy` is still a static file maintained by hand, so this kind of drift can recur —
-`tests/test_legacy_yaml_consistency.py` cross-checks `legacy.yaml`'s `provider` values
-against `resolve_all()`'s actual resolved results and catches drift automatically.
+hardcoded default of the kilo adapter/`deepseek-v4-pro`).
 
-#### 3.5.1 `reasona/config_file.py` — a two-layer cfg mirroring the former framework's own pattern
+#### 3.5.1 `reasona/config_file.py` — a two-layer cfg
 
-Separate from the former framework's own six-layer cascade (§0.1), this is a **two-layer** cfg for
-reasona's own configuration (exactly two layers as requested — not a full copy of the former framework's
-six):
+This is a **two-layer** cfg for reasona's own configuration (exactly two layers as requested):
 
 ```
 ~/.reasona/reasona.yml           global (per-user default)
@@ -393,178 +246,24 @@ the ordinary CLI-tool convention that a one-shot override (env var) beats a pers
 asymmetry at the config layer too — they reference `compliance`'s **cfg slot**, not `compliance`'s
 fully resolved value.
 
-Measured: in a temporary repository under `/tmp` unrelated to the reasona source tree,
-`bugbot: kilo-custom-model` was set via `.reasona/reasona.yml`, and running
-`legacy review --pipeline ... --validate-only` was confirmed to produce `Pipeline OK` with
-`bugbot(kilo-custom-model)` actually reflected.
+#### 3.5.4 Review roles — `prompt_profile.py` and the `pr_cycle.py` driver
 
-#### 3.5.2 Relationship with the former framework's own `--model`/`LEGACY_MODEL` — investigation complete
+The first design ran review/bugbot/compliance as one-shot LLM API calls through the review
+pipeline of the dispatch engine reasona used at the time. Reading that pipeline's runner showed the
+design was wrong:
 
-the former framework has its own native model override too: `legacy run --model TEXT` (help text: "Force
-specific model... overrides config file"), falling back to the `LEGACY_MODEL` environment
-variable (`orchestrator.py`: "Falls back to LEGACY_MODEL env var"). `--cli`/`LEGACY_ADAPTER`
-exist as the same kind of pair.
+- **Every role received the byte-identical prompt.** The prompt template filled in only the PR
+  title, description, and diff. Only `model:` differed between `reviewer`, `bugbot`, and
+  `compliance`.
+- **No role had tool access.** Each role was a single LLM API call over a chunk of diff text, with
+  no CLI process. An agentic skill such as `ext-bugbot --dir ...`, which needs bash and file
+  reading, could not run there.
 
-**However this is a single run-wide value, not per-role, and its applicability condition is
-narrow.** Cross-checked against its actual consumer (`spawner_core.py`):
+The defect went unnoticed for a while because the pipeline was judged "done" from YAML schema
+validation alone, without reading the runner body. Schema validation never checks whether a field
+is used.
 
-```python
-_model_unpinned = not pinned_model_flag and (not tasks[0].model or tasks[0].model in _CLAUDE_TIER_MODELS)
-```
-
-`run_model` (i.e. `--model` or `LEGACY_MODEL`) only steps in when either ① a task has no
-`model:` at all, or ② `model:` is a bare Claude tier name (`opus`/`sonnet`/`haiku`) being run on a
-non-Claude adapter (in which case it is force-converted to a name that adapter understands). Its
-own comment: "Claude-compatible adapters and non-tier models pass through byte-identical."
-
-**None of the steps `reasona` generates hit either condition** — `plan_compile.py`/
-`review_pipeline.py` always fill in an explicit `model:` on every step (ruling out condition ①),
-`dev`/`review`/`compliance`/`recheck` use the `adapter: claude` + tier-name combination and pass
-through byte-identical (ruling out condition ②, since it's the Claude adapter), and `bugbot` uses
-the non-tier name `deepseek-v4-pro`, which was never a match target to begin with (ruling out
-condition ② too). **No action needed — though should any future step end up with a bare tier name
-like `model: opus` on `adapter: codex` or `adapter: gemini`, this path becomes relevant again and
-should be revisited then.**
-
-#### 3.5.3 `reasona/legacy_config.py` — automatic placement and sync of `legacy.yaml`
-
-There was a deployment gap where `legacy.yaml` itself had to be hand-prepared for every target
-repository (first flagged in §4's deployment checklist). Investigation confirmed the former framework really
-has no global-config concept at all:
-
-- The function `legacy run`/`legacy doctor`/bare `legacy` actually use to find their
-  config is `cli/helpers.py`'s `find_seed_file()`, and its search list is just two entries, **both
-  cwd-relative**: `<cwd>/.legacy/legacy.yaml` → `<cwd>/legacy.yaml` (including `.yml`).
-  There is no `Path.home()` call anywhere in this function.
-- Only `legacy run` can point at a different file via `--seed PATH`; `legacy doctor`/bare
-  `legacy` have no such option at all — meaning that however you run it, a real file has to
-  exist at the repo root (or `.legacy/`).
-- There is separate code that does look at `~/.legacy/legacy.yaml` (`core/agents/
-  warm_pool.py`, `core/routes/embedding.py`, `core/protocols/mcp/mcp_composition.py`, a few TUI
-  settings) — but every one of them reads **only its own narrow section** (e.g. the `warm_pool:`
-  key), which has nothing to do with the whole configuration `legacy run` actually needs, such
-  as `role_model_policy`/`model_fallback`/`approval`/`worktree_setup`.
-
-**Conclusion: there is no "real global legacy.yaml" on the former framework's side.** So reasona built
-its own "reasona-only global" — in exactly the same shape as
-`reasona.config_file`'s `reasona.yml` two-layer cascade:
-
-```
-<workdir>/.legacy/legacy.yaml   the spot the former framework checks first -- left alone if it already exists; the real target of a fresh bootstrap
-<workdir>/legacy.yaml              on a fresh bootstrap, created as a relative symlink pointing at .legacy/legacy.yaml (see below); left alone if a real file already exists
-<workdir>/.reasona/legacy-template.yaml     project-local template (checked first at bootstrap time)
-~/.reasona/legacy-template.yaml             global template (GLOBAL_LEGACY_YAML, checked next at bootstrap time)
-```
-
-**Why a symlink was used instead of making both spots real files (correction, confirmed by an
-actual paid run plus a free re-verification on 2026-08-18) —** the former framework itself is split between
-two paths on where the seed file lives. `find_seed_file()` (used by `legacy doctor`/bare
-`legacy`/`run`'s top-level CLI parsing) checks `.legacy/legacy.yaml` first. But the
-background orchestrator subprocess that `legacy run` launches
-(`core/server/server_launch.py::_start_spawner`) **does not use `find_seed_file()` at all** —
-when no seed_path is passed explicitly (exactly the case for the call shape `pr_cycle.py` actually
-uses, `legacy run <plan> --auto-approve`, no `--from-plan`), it independently re-derives only
-`workdir/legacy.yaml` (root only, no `.legacy/` check).
-
-Building an actual target repository with only `.legacy/legacy.yaml` present and running it
-for real produced **not a single agent spawned** — the cause was confirmed in
-`.sdd/runtime/spawner.log`:
-
-```
-resolved seed_path=<workdir>/legacy.yaml (from --seed-path=None, exists=False)
-FATAL: no adapter configured...
-```
-
-`_start_spawner()`'s own docstring had already warned of exactly this bug ("passing seed_path as
-None causes role_model_policy to silently vanish and spawns with the default model with no
-error"). The watchdog attempted 5 restarts and gave up, leaving the task stuck `open` forever.
-
-Moving the same file to the root made it work immediately — a real haiku agent was spawned, created
-and committed a file, merged into main, and `GET /tasks/{id}`'s `result_summary` was confirmed to
-correctly reflect `"Auto-completed: agent ... made git commits"`. But fixing the bootstrap target
-to the root alone means simply giving up on `find_seed_file()`'s preference for `.legacy/` —
-there was no reason to pick one path and break the other.
-
-Making `root_target.symlink_to(".legacy/legacy.yaml")` a relative symlink means
-`Path.exists()`/`.read_text()` transparently follow the symlink, so the orchestrator subprocess's
-hardcoded root lookup resolves the link to the same real file — confirmed with a zero-cost
-re-verification (running the former framework's own orchestrator module directly, with no agent spawn:
-`python3 -m legacy.core.orchestration.orchestrator --seed-path None`):
-
-```
-resolved seed_path=<workdir>/.legacy/legacy.yaml (from --seed-path=None, exists=True)
-constructing AgentSpawner with ... adapter=<ClaudeCodeAdapter>
-```
-
-Confirmed to proceed normally through adapter construction with no more `FATAL`. So
-`ensure_legacy_yaml()`'s bootstrap target was set back to `.legacy/` (the real file), with
-only a symlink at the root pointing to it — both `find_seed_file()` and the orchestrator subprocess
-now read the same real file identically.
-
-**`sync_role_model_policy()`** solves a separate, ongoing problem — the `role_model_policy` value
-from §3.5 is a static file that has to be kept in sync by hand, and it really did drift once
-(bugbot changed to `claude:opus:high` in `~/.reasona/reasona.yml` while `legacy.yaml` stayed
-at `kilo`). This function patches only the `provider:` value, textually, every time `compile-plan`
-runs (a regex substitution rather than a YAML re-serialization, so the extensive comments — e.g.
-the CREDIT-BURN explanation — are all preserved intact) — extending what
-`tests/test_legacy_yaml_consistency.py` used to only "detect" into now "auto-fix."
-
-This sync also has to follow the exact `flag > env var > project cfg > global cfg` chain, and the
-draft had a bug calling `resolve_all(workdir=workdir)` with no `flags=` at all — `dev` was handled
-through a separate path (`resolved_dev`) so its flag was reflected, but `review`/`recheck`/
-`bugbot`/`compliance`/`final_audit` had their whole flag layer silently ignored. Fixed by adding a
-`policy_flags` parameter to `compile_to_legacy_plan()` and extending the `compile-plan` CLI to
-accept and pass through the full set of role flags, not just `--dev`. Re-measured layer by layer
-using `bugbot` alone, stacking all four levels (global → local config → env var → flag) via the
-actual CLI, confirming at each step that the lower layer's value correctly overrode the one above.
-
-**The reasona repository itself also keeps using the `.legacy/legacy.yaml` placement** —
-it was committed at the time this section was written, which was exactly the "already exists, so
-leave it alone" case in the cascade above (no template copy actually ran). It is untracked now, so
-that is no longer the case here: `.reasona/legacy-template.yaml` is the only committed half and
-the cascade regenerates `.legacy/legacy.yaml` from it on every call — see §3.15, and §4's
-directory listing. `legacy doctor`/bare `legacy` have
-no `--seed` alternative, so as long as those commands are run directly against this repository
-(the mode used throughout this session's verification), a real file has to exist at either
-`.legacy/` or the root, and `.legacy/` — the one `find_seed_file()` checks first — was
-chosen. `.reasona/reasona.yml`, on the other hand, is not read by the former framework at all but by
-`reasona.config_file`'s pure reasona-own configuration (the `dev-models:` key), so it has
-no such constraint, and it is committed as this repository's own project-local layer (so this
-repository's tests/tooling always behave the same regardless of what's in the operator's personal
-machine's `~/.reasona/reasona.yml`).
-
-#### 3.5.4 `legacy review --pipeline` cannot be used for review/bugbot/compliance (confirmed, `review_pipeline.py` retired)
-
-Opening the runner's execution code directly confirmed that the original design decision to
-implement review/bugbot/compliance via `review_pipeline.py` was itself wrong. The actual
-`_run_one_agent()` in `core/quality/review_pipeline/runner.py`:
-
-```python
-async def _run_one_agent(agent: AgentSpec, ...):
-    model = agent.model or select_reviewer_model("any", override=None)
-    prompt = _build_agent_prompt(diff_src, prior_stages)   # does not take agent
-    raw = await llm_caller(prompt=prompt, model=model, ...)  # a pure LLM API call
-```
-
-`_build_agent_prompt` → `cross_model_verifier._build_prompt` is a fixed template that fills in
-only `{title}`/`{description}`/`{diff}` and does not take `role` at all. `_run_one_agent` never
-reads `agent.adapter`/`agent.prompt_template` anywhere either. In other words:
-
-- **There is no way to give different roles different prompts** — `reviewer`/`bugbot`/`compliance`
-  all receive the byte-identical prompt, differing only in `model:`.
-- **There is no tool access whatsoever** — it is a single one-shot LLM API call that throws a
-  chunk of diff text and gets an answer back, with no CLI process spawned. There is no way at all
-  to run an agentic skill like `ext-bugbot --dir ...` that needs bash / file reading.
-- The `--pr` mode also just fetches a diff via `gh pr diff` and goes through the exact same path
-  (`run_pipeline` → `_run_stage` → `_run_one_agent`) — there is no separate agentic path.
-
-The same kind of trap as `cascade_router`/`strike_limit` — this one went unnoticed for a while
-because it was judged "done" from `--validate-only` (YAML schema validation) alone, without reading
-the runner body — `--validate-only` never looks at whether fields are actually used.
-
-**Replacement design — reproduce dev-ralf's `worker.md` verbatim.** `review_pipeline.py` and the
-`render-review` CLI subcommand, `samples/review.yaml`, and related tests it used were all deleted
-and replaced with two modules:
+**Replacement design — reproduce dev-ralf's `worker.md` verbatim**, with two modules:
 
 - **`reasona/prompt_profile.py`** — makes review/recheck/bugbot/compliance/final_audit prompts
   swappable per language/project. The profile name is decided through the chain
@@ -585,33 +284,14 @@ and replaced with two modules:
 
 - **`reasona/pr_cycle.py`** — a deterministic driver that reproduces `worker.md`'s "Pipeline
   you run: develop → review (up to 8 cycles) → bug+compliance scan in parallel (up to 8 cycles)"
-  verbatim. It was also confirmed that the former framework itself has no hook that can express this loop
-  (already surfaced during the §3.6 CREDIT-BURN investigation: `fire_task_completed` is called
-  **synchronously** in the same process as the task server — a re-entrant HTTP call back into that
-  same server from inside it carries event-loop deadlock risk that cannot be trusted without
-  verification). So this driver runs **outside** the former framework, one layer up — it initially built a
-  1-step `plan.yaml` per role and ran `legacy run <that plan> --auto-approve` as a subprocess
-  (the same CLI surface a human would type by hand), but since a single call to `run_pr_cycle()`
-  can dispatch review/bugbot/compliance/dev-fix repeatedly, up to 8 cycles each, spinning up a
-  fresh server/orchestrator/worktree on every single role call was pure overhead. Noting that
-  `legacy start`/`run` actually "detaches the task server into a background process and returns
-  immediately" (confirmed both from `legacy start --help`'s own description and from
-  `server_launch.py`'s actual behavior), `reasona/legacy_server.py` was newly written to
-  launch a server **only once** per `run_pr_cycle()` call, after which every role dispatch is sent
-  to that server via `POST /tasks` and polled via `GET /tasks/{id}` — the `plan.yaml` file itself
-  is no longer needed at all (`model`/`effort`/`cli`/`completion_signals` were confirmed, directly
-  from the installed the former framework package, to be first-class fields in the `TaskCreate` request body).
-  The result-handoff approach of instructing the agent by prompt to "write your full output to
-  file X on completion" and then reading that file is kept as-is — `POST /tasks`'s
-  `result_summary` is just the former framework's own one-line auto-completion note (measured:
-  `"Auto-completed: agent backend-<id> made git commits on branch (no signals to verify)"`), and
-  does not carry the actual free-form report (markdown + a `RESULT:` line) `finding_adapter.py`
-  needs to parse. `review`/`final_audit` are parsed with `finding_adapter.parse_text_contract`, and
-  `bugbot`/`compliance` with the newly written `parse_kv_contract`, and the next action (keep
-  reviewing / dispatch a dev fix / proceed to bugbot+compliance / FAIL / ABORT) is decided by
-  `cycle_gate.evaluate()`/`FixBudget`/`RecurrenceTracker` (already existing). When dispatching a
-  dev fix, the `must_fix` list's `contract`/`scenario`/`fix` fields are passed through **verbatim**
-  (identical to `worker.md`'s *Loop control*).
+  verbatim. The driver runs **outside** the agent, one layer up: it dispatches each role as its own
+  process and decides the next action itself. `review`/`final_audit` are parsed with
+  `finding_adapter.parse_text_contract`, and `bugbot`/`compliance` with the newly written
+  `parse_kv_contract`, and the next action (keep reviewing / dispatch a dev fix / proceed to
+  bugbot+compliance / FAIL / ABORT) is decided by `cycle_gate.evaluate()`/`FixBudget`/
+  `RecurrenceTracker` (already existing). When dispatching a dev fix, the `must_fix` list's
+  `contract`/`scenario`/`fix` fields are passed through **verbatim** (identical to `worker.md`'s
+  *Loop control*).
 
   **A real bug was caught during implementation**: the call to
   `RecurrenceTracker.record_post_fix()` was initially missed, so even when a MUST_FIX finding
@@ -619,162 +299,11 @@ and replaced with two modules:
   `PROCEED` every time — caught by writing and running a regression test
   (`test_review_budget_exhausted_fails`) first.
 
-  **The individual HTTP primitives have been verified live, but this particular combination has
-  not.** `POST /tasks`/`GET /tasks/{id}`/`GET /health` were each confirmed with an actual paid run
-  (2026-08-18 — a hand-written task was confirmed to spawn a real haiku agent, get committed and
-  merged, and have completion correctly reflected in `GET /tasks/{id}`'s `result_summary`).
-  However, this driver's own particular combination — one call to `run_pr_cycle()` launching a
-  single server and sequentially dispatching multiple roles on top of it — has never been run all
-  the way through against a real server, since doing so spends real agent budget and was
-  deliberately deferred (README "Next"). Everything above `run_role()` (the loop decisions driven
-  by `FixBudget`/`RecurrenceTracker`/`evaluate()`) is pure Python and covered by tests.
-
   **What is explicitly not yet done**: deterministic recheck routing (`cycle_gate.
   recheck_route()`'s BOUNDED/FULL distinction — needs pre-fix-head/finding-file tracking, which
   this driver does not yet do, so it always does a FULL re-review after every fix), `final_audit`
   (requires gh-pr/gh-review integration first), and the remaining tail up through squash-merge are
   all out of scope for this implementation.
-
-### 3.6 CREDIT-BURN unresolved — the model auto-escalates on retry (confirmed, cannot be blocked by configuration)
-
-There is a fourth path, **completely separate** from `core/routing/*` (§3.1's initial selection,
-§3.2's switch-on-exhaustion). And this path is not one but **two independent** ones — implemented
-as two different functions in the same file, each with its own escalation logic.
-
-| Path | Entry function | When called | Escalation logic |
-|---|---|---|---|
-| reap path | `retry_or_fail_task()` (`task_lifecycle.py:834`) | the instant a specific failure is detected, called synchronously | inline in the function body |
-| tick-loop path | `maybe_retry_task()` (`task_lifecycle.py:483`) | every orchestrator tick, sweeping all `status=="failed"` tasks | calls `_choose_retry_escalation()` (`task_lifecycle.py:374`) |
-
-`_choose_retry_escalation` is used **only in the tick-loop path** — the reap path,
-`retry_or_fail_task`, never calls it at all. Each path's escalation rule:
-
-```python
-# reap path (retry_or_fail_task, inline)
-# scope==LARGE or role in (architect, security): opus / max
-# retry_count >= 1 (2nd or later retry):          opus / high
-# otherwise (first retry):                         keep current model / keep current effort
-
-# tick-loop path (_choose_retry_escalation)
-_MODEL_LADDER = ["haiku", "sonnet", "opus"]
-# terminal_reason == "error_max_turns"/"error_max_budget_usd"/"model_error"/
-#   "blocking_limit": 4 special-case branches -- all confirmed unreachable below
-# scope==LARGE or role in (architect, security), or deadline exceeded: opus / max
-# next_retry == 1: keep the model, raise only effort
-# next_retry >= 2: escalate the model up the ladder (sonnet→opus), reset effort to high
-```
-
-**Both paths converge on the same rule in practice: from the 2nd retry (= the 3rd attempt)
-onward, the model escalates to opus.** The 4 `terminal_reason`-based special-case branches are
-dead code — nowhere in the entire package does any code **assign**
-`"error_max_turns"`/`"error_max_budget_usd"`/`"model_error"`/`"blocking_limit"` to
-`task.terminal_reason` (the string appears only in this `match` statement itself and in comments).
-the former framework's own `core/quality/retrospective.py` comment concedes this too — "`Task.terminal_reason`
-is only ever set by a small number of agent self-reported outcomes, and is never populated by
-orchestrator-forced terminations such as watchdog/timeout/janitor."
-
-Every actual trigger for a retry, exhaustively, via the reap path (9+2 sites) — regardless of
-cause, the instant the same task hits its 2nd retry, it escalates to opus with no exceptions:
-
-| Trigger | Location |
-|---|---|
-| context compaction retries exhausted | `agent_lifecycle.py` |
-| an exception in the compaction pipeline itself | `agent_lifecycle.py` |
-| HTTP 413 (payload too large) | `agent_lifecycle.py` |
-| gate rejection by guardrails | `agent_lifecycle.py` |
-| a fast-fail log pattern detected | `agent_lifecycle.py` |
-| suspicious result-free normal exit (exit 0, no artifacts) | `agent_lifecycle.py` |
-| agent died with no artifacts | `agent_lifecycle.py` |
-| agent died and janitor verification failed | `agent_lifecycle.py` |
-| heartbeat timeout | `agent_lifecycle.py` |
-| `max_cost_per_agent` exceeded | `orchestrator.py:4041` |
-| a retry delegated from manager-queue review | `orchestrator.py:4476` (`_retry_or_fail_task`) |
-
-`_dynamic_retry_limit` adjusts the retry **ceiling** (0/3) based on whether the reason string
-contains a `rate limit/timeout/503/429/...` marker, but whether the model **escalates** is decided
-purely by `retry_count` and has nothing to do with that marker.
-
-**`role_model_policy` tracing results (correction made).** It was initially judged that, of the
-reap path's 9 sites, all 9 in `agent_lifecycle.py` fail to pass `role_model_policy`/
-`default_adapter_name` through — re-checking found this was an error. All 9 actually spread a
-helper called `_retry_escalation_context(orch)` (`agent_lifecycle.py:50`) via `**`, which passes
-along the spawner's live `role_model_policy`/`default_adapter_name` exactly as-is. The 2 sites in
-`orchestrator.py` do the same. In other words **the entire reap path (all 9+2 sites) genuinely
-does have `role_model_policy` alive.**
-
-However this protection is conditional — if the relevant role has no `role_model_policy` entry,
-`adapter_for_role` falls back from `role_policy_entry.get("provider")` (missing) to the spawner's
-`default_adapter_name` (= `legacy.yaml`'s `cli:`, which is `"claude"` for this project). In
-other words, **switching some role's adapter to non-Claude without declaring `role_model_policy`
-means the reap path has no way to know this and still mis-stamps a Claude tier name onto it** —
-exactly the pattern the former framework's own comments flag as a "run-9 attempt-8" defect.
-
-**Fix applied: `role_model_policy` is now explicitly declared in `legacy.yaml`**
-(`provider` only — `model` is deliberately left blank. Statically pinning a model value here would
-create a second source of truth alongside the value `model_config.py` computes on every run,
-self-inflicting a CONDUCTOR-COLLAPSE. `provider` alone is enough for the Claude-compatibility
-check, and leaving `model` blank means a non-Claude role's retry falls through from
-`pinned_model or task.model` to `task.model` — i.e. whatever value model_config actually injected
-at that point is preserved):
-
-```yaml
-role_model_policy:
-  backend: {provider: claude}      # dev
-  reviewer: {provider: claude}     # review / recheck
-  bugbot: {provider: kilo}
-  compliance: {provider: claude}
-```
-
-Side effect: this declaration also makes the former framework's task-creation route
-(`core/routes/task_crud.py`) behave as a `role` whitelist — creating a task with a role not on the
-list returns HTTP 400. Currently reasona only ever creates these 4 roles
-(`plan_compile.py` → `backend`, `pr_cycle.py` → `reviewer`/`bugbot`/`compliance`), and since
-auto-spawn features like evolution/watchdog are not turned on either, no other role can appear.
-Turning any of those on in the future means the corresponding auto-spawn role must be added here
-too, or task creation will be blocked.
-
-**The tick-loop path (`maybe_retry_task`) is still unconditionally exposed** — this function's
-signature has no `role_model_policy` parameter at all. Nothing declared in `legacy.yaml` affects
-this path.
-
-**Every defensible line was checked.**
-
-| Defense attempted | Result |
-|---|---|
-| `role_model_policy` (legacy.yaml) | genuinely effective on the reap path (9+2 sites) — **declared (see above)**. Still ineffective on the tick-loop path (`maybe_retry_task`), which has no such parameter at all |
-| `terminal_reason == "model_error"` special case (keeps the model) | no code anywhere **in the entire package** actually assigns this string to `task.terminal_reason` — an effectively unreachable branch. So even genuine quota/auth exhaustion never hits this special case and falls through to the ordinary escalation path |
-| lowering `max_retries` to 1 to avoid the escalation branch (2nd retry+) entirely | **there is no configuration surface for this.** Neither `plan_schema.py` (the step schema) nor `seed_config.py` (the legacy.yaml schema) has a `max_retries` field at all — `Task.max_retries=3` is a pure code default and cannot be overridden declaratively |
-| `metadata["pinned_model"]` (pinning directly via task metadata) | this really is the kill switch, but the `plan.yaml` step schema has no `metadata:` field at all, so it cannot be expressed through plan.yaml |
-
-**Conclusion: the reap path is now blocked via `role_model_policy`, but the tick-loop path still
-has no declarative way to block it.** This is different from the cascade_router dead code,
-model_fallback's unconsumed setting, and the bandit's default-off state — those turned out, on
-inspection, to "never have been involved in the first place," while this one turned out to be
-"genuinely involved, and only half-blocked" — a **partially resolved** state.
-
-**Fix applied: `on_agent_spawned` post-hoc monitoring.** `on_pre_task_create` was originally the
-candidate, but investigation confirmed this hook cannot do it — its signature
-`(task_id, role, title, description)` does not carry `model` at all. At the point where
-`task_crud.py` calls `pm.fire_pre_task_create()`, `effective_body.model` (the value the retry path
-has already computed) exists as a local variable but is not passed as a hook argument. Instead,
-`on_agent_spawned(session_id, role, model)` (`hookspecs.py:174`, confirmed actually called from
-`spawner_core.py:4648`) is the only hook that receives the actual `model` at spawn time, so it was
-implemented there — `reasona/plugin.py`'s `ReasonaGatePlugin.on_agent_spawned` compares the
-spawned `model` against `model_config.resolve_all()`'s expected value, and if they differ, records
-it to `.reasona/model_divergence.jsonl` and logs a `logging.warning`. This is non-blocking (the
-agent has already spawned by this point, so it cannot be prevented), but it preserves the "does not
-pass silently" half of CREDIT-BURN.
-
-**Candidate next steps (not yet started):**
-
-1. Propose to the former framework upstream that the `plan.yaml` step schema expose `metadata.pinned_model`
-   (or expose a step-level `max_retries`, or a patch that also passes `role_model_policy` into
-   `maybe_retry_task`) — the same pattern as the earlier `provider_availability` case: contribute a
-   minimal change rather than forking.
-2. Measure (needs production data) how often a 2nd-or-later retry actually happens in practice, and
-   how many of those go through the tick-loop path rather than the reap path — if the tick-loop
-   path is rarely hit, `on_agent_spawned` monitoring alone may be sufficient; if it is frequent,
-   item 1 becomes more urgent.
 
 ## 3.7 Reshaping the quality budget — reflecting dev-ralf's measured analysis
 
@@ -839,7 +368,7 @@ is not fixed by splitting — if the problem is "PR 1's learnings can't reach PR
 plan B before executing plan A has exactly the same issue, since nothing enforced sequential
 authoring. In exchange, dependency relationships get scattered across multiple documents and the
 DAG fragments. It was a trade that worsened the real structure in exchange for a proxy metric. The
-actual fix — in-plan revision — is blocked by the former framework's up-front declarative stage DAG (§3.7.4).
+actual fix — in-plan revision — was not adopted (§3.7.4).
 
 **The first-unit approval gate.** Its intent was "a human approves the contract shape the first PR
 sets," but all three parts of the implementation were off.
@@ -850,16 +379,11 @@ sets," but all three parts of the implementation were off.
 - There was no production call site for the `on_awaiting_approval` callback. Once a task enters
   `pending_approval`, the driver silently polls for up to 24 hours and the human has no idea they
   were even supposed to be called.
-- the former framework's `PENDING_APPROVAL` means "complete, but not yet in effect," so what is being approved
-  is the effect of a dev-fix task, not a PR merge.
+- The dispatch engine's `PENDING_APPROVAL` state meant "complete, but not yet in effect," so what
+  was being approved was the effect of a dev-fix task, not a PR merge.
 
 The one thing that actually acted as a human gate was simply the fact that `--merge` defaults to
 off — and that is a default, not an approval.
-
-**What remains.** `poll_task`'s handling of `pending_approval` is kept. Since we never set
-`approval_required`, our own tasks never enter that state, but this is a defense against a state
-machine we do not own, and it is covered by tests — it is a guard against external state, not a
-defunct feature of our own.
 
 ### 3.7.3 Executable acceptance criteria — `acceptance.py`
 
@@ -869,26 +393,11 @@ INCOMPLETE-MERGE case (a merge landing with the named test symbol never actually
 review does not catch this, because every reviewer reads the same diff, and an absence does not
 show up in a diff.
 
-**Run this from the driver, not from the former framework's `completion_signals`.** Two facts were confirmed
-from the installed 3.15.1 source, and together they rule out that placement.
-
-1. Signals are evaluated against `orch._workdir` (a single fixed project root) —
-   `task_lifecycle.py:3916`'s `executor.submit(verify_task_completion, task, orch._workdir)`. Not
-   the per-task worktree the agent actually worked in.
-2. **That evaluation happens before the agent's branch is merged.** The janitor future is resolved
-   in `task_lifecycle.py:4055`'s `_resolve_janitor_result()`, and the merge happens afterward,
-   inside `_reap_and_cleanup_session()` at :3061's `orch._spawner.reap_completed_agent()`.
-   Moreover, task completion after the merge is itself conditioned on the janitor having passed
-   (:3076's `if janitor_passed and not skip_merge and merge_ok`).
-
-So at the moment a `test_passes` command runs, the PR's code is not, with certainty, present in the
-tree that command targets — it still exists only on the `agent/<id>` branch. Placing AC there is
-not merely risky; it either always fails, or vacuously passes by checking pre-existing code. This
-is the same structure `gate_check.py` uses to get around the same constraint, by reading a file the
-driver wrote at the root.
-
-Side note confirmed: `skip_merge` is decided by `_evaluate_approval_gate()`, so approval mode
-affects whether the merge happens but does not change this ordering itself.
+**Run this from the driver.** `ship_gate` runs the criteria against the tree the unit's code is
+actually in. The dispatch engine reasona used at the time offered a completion-signal hook, and that
+placement was ruled out: the engine evaluated its signals against one fixed project root, before it
+merged the agent's branch. At that moment the PR's code existed only on the agent's own branch, so
+a criterion there either always failed or vacuously passed on pre-existing code.
 
 `expect` is restricted to exactly three values: `exit0`/`exit_nonzero`/`stdout_matches`. Without
 `exit_nonzero` there is no way to express "this input must be rejected," and a negative test
@@ -939,13 +448,10 @@ design rather than a migration, which made it cheaper than it might otherwise ha
 
 The plan-size cap was introduced and then removed (§3.7.2).
 
-**In-plan revision (the latter half of proposal 2) was not adopted.** the former framework's plan.yaml
-declares its entire stage DAG up front, with no surface for adding or editing a stage mid-run.
-dev-ralf, being its own scheduler, could recompute the ready-set every wave, but handing that
-scheduling over to the former framework was this project's design decision (§3.5.3). This is the price of
-moving to that substrate, and the alternative (compiling and running each PR unit separately, in
-sequence) gives up some of the parallel-DAG benefit. This will be judged once §3.7.6's measurements
-are in.
+**In-plan revision (the latter half of proposal 2) was not adopted.** `run-plan` resolves every
+unit up front (`orchestrate.resolve_plan_units()`), with no surface for adding or editing a unit
+mid-run. dev-ralf, being its own scheduler, could recompute the ready-set every wave. This will be
+judged once §3.7.6's measurements are in.
 
 **The runtime feedback loop (the source analysis's other deferred proposal) was also examined and
 not built.** It is product-specific — what "the runtime told us this was wrong" means depends on
@@ -953,15 +459,6 @@ the target product's own observability, which this project cannot assume. Its ge
 exists here in a substrate-agnostic shape: post-merge acceptance (§3.7.3's `acceptance.py`, run as
 a pre-merge gate today, extendable to a scheduled post-merge check) is the same idea — verify a
 claim by running it — without requiring a product-specific feedback channel.
-
-### 3.7.5 `poll_task`'s handling of the approval wait
-
-The approval gate itself was removed (§3.7.2), but the polling fix that surfaced alongside it while
-implementing it is kept. `_TERMINAL_STATUSES` did not include `pending_approval` and there was no
-separate handling either, so a task entering that state was polled all the way to the ordinary
-timeout and then failed **as if the agent had hung.** A human's response time and an agent's work
-time are different timescales, so they are split into a separate deadline with a one-time
-notification. This is a defense against a state machine we do not own, and it is pinned by tests.
 
 ### 3.7.6 Measurement — `cycles_log.py`
 
@@ -1095,8 +592,7 @@ never mixed with the exact counts.
 ### 3.7.10 Aligning the prompt layer and per-unit profiles
 
 Prompts were the only thing in this project still on three layers (project → global → package).
-`config_file.py`'s `reasona.yml`, and `legacy_config.py`'s template, are both global+project —
-two layers, nothing beneath. The package layer was removed to bring prompts into line.
+`config_file.py`'s `reasona.yml` is global+project — two layers, nothing beneath. The package layer was removed to bring prompts into line.
 
 Consistency alone is not the reason for removal. The copy inside site-packages is a layer the
 **operator can neither edit, nor see in the repository, nor know is even the one answering.** A
@@ -1110,8 +606,7 @@ the global one. It is not a wholesale swap of the entire profile directory.
 
 This repository commits its own `.reasona/prompts/rust-dev/`. It is the file this repository
 actually uses, while also serving as a checked-in example of what an operator would copy to
-`~/.reasona/prompts/rust-dev/` to build the global layer — the same structure as
-`.reasona/legacy-template.yaml`.
+`~/.reasona/prompts/rust-dev/` to build the global layer.
 
 **Per-unit profiles.** Once a single repository mixes language modules, a single repo-wide
 `dev-profile:` cannot express it. A Rust crate and a Python service need different review policies,
@@ -1140,7 +635,7 @@ failure this module already rejects for a nonexistent profile name. The author e
 `profile:` explicitly or splits the unit — and splitting is a direction the 5-unit cap already
 nudges toward anyway.
 
-Validation happens at compile time, inside `compile_to_legacy_plan()`. A plan defect should
+Validation happens at compile time, inside `plan_compile.compile_plan_units()`. A plan defect should
 surface while the author still has the plan open, not an hour into execution when `pr_cycle`
 happens to reach that stage.
 
@@ -1171,14 +666,14 @@ three modules by hand per unit, hand-deriving the arguments each time — one la
 **The dev stage IS here now, per unit — this reverses an earlier design decision.** An earlier
 version of this section said the opposite ("the dev stage is not here... owning it here would mean
 reimplementing a DAG scheduler"), when `cli.py` compiled every unit's cycle-0 into one multi-stage
-the former framework plan.yaml and dispatched it as a single `legacy run`, entirely before this module ran.
-That turned out to be the wrong call: the former framework's own merge-back landed every unit's commits on the
-SAME shared `workdir` checkout before any unit could have its own isolated branch, which is exactly
-backwards for opening a per-unit PR (§3.11 has the full account). Fixed by moving cycle-0 dispatch
-in here, per unit, into that unit's own fresh worktree, immediately before that unit's own
-review/scan — no DAG scheduler is being reimplemented, since this module's own unit scheduler
-(already enforcing `depends_on` via `_blocking_dependency`) is sufficient once cycle-0 no longer
-needs the former framework's stage-DAG to sequence units at all.
+plan for the dispatch engine reasona used at the time and dispatched it as a single run, entirely
+before this module ran. That turned out to be the wrong call: the engine merged every unit's commits
+back onto the SAME shared `workdir` checkout before any unit could have its own isolated branch,
+which is exactly backwards for opening a per-unit PR (§3.11 has the full account). Fixed by moving
+cycle-0 dispatch in here, per unit, into that unit's own fresh worktree, immediately before that
+unit's own review/scan — no DAG scheduler is being reimplemented, since this module's own unit
+scheduler (already enforcing `depends_on` via `_blocking_dependency`) is sufficient to sequence
+units.
 
 **On a dependency failure, downstream units are skipped, not attempted.** Since the precondition is
 an unmerged contract, a review of that unit would target a shape that does not exist, and any
@@ -1191,14 +686,6 @@ a previous plan is legitimate, and rejecting it would make the plan-splitting th
 encourages impossible in the first place. A cycle is fatal — there is no satisfying order, and
 falling back to declared order would silently review at least one unit against an unbuilt
 dependency.
-
-**Approval applies only to the first unit.** `pr_cycle` left this decision to its caller because it
-only ever sees one unit at a time (§3.7.5), and this layer, which sees the whole plan, is that
-caller.
-
-**One server per plan.** Spinning up a fresh server/orchestrator for every unit is the same kind of
-arbitrary cost as doing it per role (§3.5.4). A `server=` argument was added to `run_pr_cycle` to
-reuse an external handle, but **a server this layer did not start is not stopped by it either.**
 
 **Profile conflicts surface before execution.** Because every unit's profile is resolved up front,
 a plan with a unit spanning two languages is rejected before the first agent is even spawned — not
@@ -1233,7 +720,7 @@ retried on the next run exactly like a `failed` one.
 
 ## 3.8 Live end-to-end verification (2026-08-18) — 11 defects
 
-The full path `compile-plan → legacy run (dev cycle-0) → run-plan
+The full path `compile-plan → dev cycle-0 → run-plan
 (review → scan → ship)` was run against a real repository, at real cost. The final result:
 
 ```
@@ -1257,38 +744,9 @@ triple-gate composite verdict.
 
 **11 defects were fixed along the way. 10 were this project's own, and all of them were the kind
 no unit test could ever have caught** — contract mismatches, process lifetimes, path resolution.
-They only surface when a real agent, in a real worktree, produces real output.
-
-### 3.8.1 the former framework's three execution modes, and a mode-selection mistake
-
-The single largest error produced three separate defects from one root cause. the former framework offers
-three execution modes, and only one of them is a resident daemon.
-
-| Mode | Invocation | Lifetime |
-|---|---|---|
-| batch | `legacy run <plan>` | spawn → execute → merge → **exit** |
-| batch engine's claim loop | `python -m ...orchestration.orchestrator` | **self-stops** when the queue empties (by design) |
-| cluster-resident | `legacy serve` + `legacy worker` | **blocks until SIGINT/SIGTERM** |
-
-`legacy_server.start_server()` originally used `legacy start`, which is a **bootstrap** that
-decomposes and executes the seed's `goal:` — not a server that accepts external POSTs. The observed
-symptoms matched exactly — the server came up and `POST /tasks` returned 201, but `/health`
-reported `spawner: {pid: null}`, and every dispatch sat queued until the poll timeout.
-
-Switching to launching the orchestrator module directly got tasks running, but exposed the next
-layer of the same problem — `Quiescence confirmed after 2.0s settle window - self-stopping`. The
-moment the review stage's queue emptied, it self-terminated, leaving nothing to claim the scan-stage
-tasks queued afterward. This is not a the former framework limitation but the result of **misusing the batch
-engine as a daemon.**
-
-`legacy worker` is the mode actually designed for this shape (`worker_cmd.py:636` — "Main worker
-loop. Blocks until SIGINT/SIGTERM"). After switching to it, the pipeline ran to completion.
-
-**A side effect: this also opens up a remote-execution path.** `worker` accepts `--server URL
---token`, so the executor no longer has to live on the same machine that submits tasks. A central
-node binds every interface with `LEGACY_BIND_HOST=0.0.0.0` + `LEGACY_CLUSTER_ENABLED=1`, and
-`serve` is documented as a container's PID-1 resident node. Had the batch mode been kept, this path
-would have been foreclosed entirely.
+They only surface when a real agent, in a real worktree, produces real output. §3.8.2 and §3.8.3
+record the defects in code that still exists; the rest were in the integration with the dispatch
+engine reasona used at the time (§3.37).
 
 ### 3.8.2 Contract mismatches — the prompt and the parser assumed different shapes
 
@@ -1327,80 +785,6 @@ exactly.
 The driver looks in the project root, so it finds nothing. The agent burned its remaining turns
 searching for the file and died with `error_max_turns`. `run_role()` now absolutizes `rundir` via
 `.resolve()`.
-
-### 3.8.4 Seed placement — the symlink is required, but must never be tracked
-
-The symlink design in §3.5.3 was only half right. The link itself is required and works (re-
-confirmed that without a root file, the orchestrator dies with `FATAL: no adapter configured`).
-But **if it is committed**, git materializes it into every agent worktree, and the former framework's
-isolation check rejects it.
-
-```
-Worktree isolation violation: Symlink 'legacy.yaml' points into
-parent repo mutable state
-Cannot create workspace for agent backend-<id>
-```
-
-Zero agents again. the former framework's own worktree exclusion list already listing `/legacy.yaml`
-alongside `/.sdd/`·`/.env`·`/CLAUDE.md` confirms the intent — the root file is not meant to enter a
-worktree at all.
-
-So `ensure_legacy_yaml()` now creates the link and adds `legacy.yaml` to the target
-repository's `.gitignore`. Being untracked means it does not exist in a fresh clone —
-**the link is guaranteed on every call**, and it no longer early-returns just because
-`.legacy/` already exists. An early return there means a freshly cloned repository is
-guaranteed to hit a FATAL on its first run.
-
-### 3.8.5 Removing the dev step's completion_signal
-
-The generated dev step was carrying `gate_check .reasona/review-<stage>.json` as its signal.
-Review runs **after** it in `pr_cycle`, so the file does not exist yet, and the janitor exits
-non-zero, so **every first attempt failed.** That failure entered the former framework's retry path, respawned
-the agent, and escalated its model on the 2nd attempt — a configuration that deterministically
-triggered the credit burn §3.6 covers, on every single PR unit.
-
-Moreover a signal cannot even hold for the dev step's own output here. The signal is evaluated
-against `orch._workdir` (a fixed project root) and **before** the merge (§3.7.3). The code under
-test is not in the tree the command runs against.
-
-The conclusion is that gating belongs entirely to `ship_gate`, and a signal-free dev step is
-auto-completed by the former framework via the agent's git commits — that is the honest amount of verification
-available at that point.
-
-### 3.8.6 An upstream defect — `AgentLogSummary` serialization
-
-The one item that cannot be fixed on our side. When an agent finishes and exits,
-`handle_orphaned_task` builds the completion payload from `collect_completion_data()`'s result, and
-the `AgentLogSummary` inside it is not JSON-serializable, so `POST /tasks/{id}/complete` dies with
-an exception.
-
-```
-TypeError: Object of type AgentLogSummary is not JSON serializable
-```
-
-The task gets permanently stuck at `claimed`. Confirmed live — a review agent wrote its full report
-normally and exited, while the dispatch side waited out the entire 30-minute timeout.
-
-The defense is to **treat the output artifact, not task status, as the completion signal.** This is
-not a workaround bolted on afterward but the original contract — file handoff was already adopted
-precisely because `result_summary` does not carry the agent's report (§3.5.4), so the file's
-appearance was already the definition of "the role is done." Status is a secondary signal, and
-when the two disagree, whichever side has an actual artifact wins. Two consecutive polls with an
-unchanged file size are treated as recording-complete.
-
-### 3.8.7 The remaining three
-
-- **`final_audit` missing from the role whitelist.** The `role_model_policy` block also acts as
-  the task server's role whitelist (measured: a role not on the list gets a 400). This was a
-  latent defect that would have failed the instant the merge tail dispatched `final_audit`, so it
-  was declared in the template.
-- **`gate_check`'s traceback.** When the file is missing, it now returns a diagnostic containing
-  the path plus exit code 1, instead of a traceback. "Nobody ever wrote a verdict" and "the verdict
-  was FAIL" need to be distinguishable.
-- **An invalid `approval:` key.** The seed parser had been silently ignoring it
-  (`Ignoring unknown top-level key 'approval'`). the former framework's `approvals:` is a tool-call approval
-  gate, an unrelated concept. The actual mechanism for merge approval is
-  `TaskCreate.approval_required`, which `orchestrate` sets on a plan's first unit.
 
 ## 3.9 The final phase — `final_phase.py`
 
@@ -1446,11 +830,8 @@ scan + final + sync, §3.9.2) while every stage still reports itself within its 
 giving it a fresh `RecurrenceTracker` would let it forget that a finding the audit raises already
 survived one fix earlier. So `pr_cycle` exports budget and recurrence via `CycleResult`.
 
-The audit dispatches under the `compliance` role. What makes an audit an audit is the prompt, and
-the former framework's role whitelist and per-role worktree conventions are shared with it — this keeps the
-tail from depending on a target repository's `role_model_policy` necessarily having a
-`final_audit` entry. **The model** comes from `resolved["final_audit"]`, so the audit runs under
-whatever model that resolves to.
+**The model** comes from `resolved["final_audit"]`, so the audit runs under whatever model that
+resolves to.
 
 ### 3.9.2 sync is a merge, not a rebase — and a conflict is now a fix loop, not a block
 
@@ -1564,93 +945,21 @@ treated as an anomaly needing investigation rather than an ordinary review-found
 mirrors `MAX_INCONCLUSIVE_ATTEMPTS`'s own framing in `cycle_gate.py` — budget exhaustion this deep
 in the pipeline is closer to "verification could not complete" than "the code is bad."
 
-## 3.10 Reverting to batch — withdrawing the HTTP approach
-
-`run_role` was reverted from `legacy serve` + `legacy worker` + `POST /tasks` back to
-`legacy run <1-step plan>`. Belatedly measuring the "bootstrap cost" that had originally
-justified the switch overturned that justification.
-
-| Item | Measured |
-|---|---|
-| `legacy run` bootstrap | **1.0–1.1 s** |
-| `serve` + `worker` startup | 1.6 s + registration |
-| **one agent run** | **86–119 s** |
-
-Bootstrap is about **1%** of an agent's runtime. Across 24 dispatches that is 25 seconds, against a
-30-minute execution budget — meaningless. **This was optimized without measuring, and the price
-paid was three self-inflicted defects** — every one of them from using the former framework in an unsupported
-shape (§3.8.1).
-
-What reverting to batch removes:
-
-| Item | Result |
-|---|---|
-| server lifetime management | unnecessary — a run finishes itself |
-| completion-verdict defenses (defect 8) | unnecessary — a run's exit is completion |
-| spawner liveness (defects 6·9) | unnecessary — the former framework's watchdog supervises |
-| worktree salvage/retry | recovered by the former framework |
-
-### 3.10.1 Turn budget moves to `complexity`
-
-`Task.max_turns` is reachable only through the HTTP `TaskCreate`, and the plan-step schema has no
-such field. But the former framework does derive a turn budget from a step's `complexity`
-(`core/agents/claude_max_turns.py` — low=20 / medium=40 / **high=80** / critical=120, with model-
-tier adjustment). The claude adapter receives that result as `explicit_max_turns` and passes it
-through as the CLI's `--max-turns`.
-
-In the live run where a reviewer died at turn 23, the analysis was finished but the report never
-got written — since the review prompt places writing the report as the **last** action, exhausting
-the budget mid-exploration does not truncate the result, it erases it entirely. `high` (80 turns)
-was kept as the default to preserve that control.
-
-**Side note confirmed**: the live log's `max_turns resolution ... source=skipped
-(adapter does not enforce the openai_agents turn-cap resolver)` did not mean the value was ignored
-— it meant the openai_agents-specific resolver was being skipped. The claude adapter does actually
-use `Task.max_turns`.
-
-### 3.10.2 No attempt at a cost ceiling
-
-One of the justifications for reverting to batch was `--hard-budget`, but **measurement showed it
-cannot fire on this path at all.**
-
-| Source | Value |
-|---|---|
-| the agent's own runner log | `[RESULT] subtype=success **cost=$0.1736**` |
-| `runtime/costs/*.json`'s `spent_usd` | **0.0** |
-| `metrics/tasks.jsonl`'s `cost_usd` | **0.0** |
-| summary / retrospective | **$0.0000** |
-
-the former framework logs this itself — `cost_aggregation: agent_metrics total was
-$0.0000, falling back to source=task`. The aggregation wiring is broken on the claude adapter path.
-With `spent_usd` always 0, no threshold can ever be reached, so `--hard-budget` blocks nothing.
-
-Parsing the agent log's `[RESULT] cost=` line is the only reliable source available, but a control
-that depends on an adapter's log format was deliberately not adopted. **Resource control is limited
-to turn budget alone.**
-
-### 3.10.3 What remains coupled
-
-`legacy_dispatch.py` is the entirety of the coupling to the former framework. The judgment layer
-(`finding_adapter`·`cycle_gate`·`acceptance`·`cycles_log`·`memory`·`ship_gate`) never references
-the former framework at all, which leaves the backend swappable. the former framework's role is **an agent execution
-substrate, not an orchestrator** (spawning, worktrees, merge-back, supervision, observability), and
-trying to use it as the latter is what produced the missing hooks, the static DAG, and the signal-
-visibility problems.
-
 ## 3.11 `run-plan` drives every unit through its own worktree, cycle-0 included
 
-The CLI used to require two separate manual commands to run a plan: `compile-plan` (write
-`plan.yaml`), then a raw `legacy run plan.yaml --auto-approve` typed by hand, then `run-plan`
-(review → scan → ship). An earlier fix collapsed that into one command by having `cli.py` compile
-**the whole plan** into one multi-stage `plan.yaml` (one stage per PR unit, wired with `depends_on`)
-and dispatch it as a single `legacy run`, entirely before `orchestrate.run_plan()` ever started.
+The CLI used to require separate manual commands to run a plan: `compile-plan` (write a dispatch
+plan file for the dispatch engine reasona used at the time), then the engine's own run command typed
+by hand, then `run-plan` (review → scan → ship). An earlier fix collapsed that into one command by
+having `cli.py` compile **the whole plan** into one multi-stage plan file (one stage per PR unit,
+wired with `depends_on`) and dispatch it as a single engine run, entirely before
+`orchestrate.run_plan()` ever started.
 
-**That fix was itself wrong, discovered while porting gh-pr/gh-review (§3.12/§3.13).** the former framework's
-own merge-back lands each stage's work on `workdir`'s single checked-out branch, sequentially, in
+**That fix was itself wrong, discovered while porting gh-pr/gh-review (§3.12/§3.13).** The engine
+merged each stage's work back onto `workdir`'s single checked-out branch, sequentially, in
 dependency order. By the time unit 2's review started, unit 1's (and unit 3's) commits were already
 mixed into that one branch's history — there was no way to open a unit-scoped PR, or even reason
-about "this branch belongs to this unit," without commit surgery. The batching that made one
-`legacy run` call convenient is exactly what made per-unit isolation structurally impossible.
+about "this branch belongs to this unit," without commit surgery. The batching that made one run
+convenient is exactly what made per-unit isolation structurally impossible.
 
 **Fix: cycle-0 moved into `orchestrate.py`'s own per-unit loop, and every unit gets its own git
 worktree before cycle-0 ever runs** (`reasona/worktree.py`, §3.11.1). `cli._cmd_run_plan()` no
@@ -1659,8 +968,8 @@ longer compiles or dispatches anything itself — it only threads flags through 
 
 1. `worktree.ensure_unit_worktree()` — create (or, on resume, reuse) this unit's own worktree,
    branched from `base`.
-2. `dispatch_unit_cycle0()` — compile a **single-stage** plan.yaml for just this unit
-   (`plan_compile.compile_to_legacy_plan(..., only_index=...)`, §3.11.2) and dispatch it into
+2. `dispatch_unit_cycle0()` — validate the plan down to just this unit
+   (`plan_compile.compile_plan_units(..., only_index=...)`, §3.11.2) and dispatch its dev role into
    that worktree. Skipped if the unit's own ledger already says cycle-0 ran (or `--skip-dev`).
 3. `pr_cycle.run_pr_cycle()` — review/scan, now against the worktree, not the shared `workdir`.
 4. (`--ship` only) `final_phase.run_final_stage()` — sync/final_audit/ship_gate, then gh-pr
@@ -1668,11 +977,9 @@ longer compiles or dispatches anything itself — it only threads flags through 
 5. On an actual `MERGED` outcome, `worktree.remove_unit_worktree()` cleans it up. A failed/blocked
    unit's worktree is left in place deliberately, as evidence for the operator to inspect.
 
-Dependency ordering no longer needs to be expressed as a the former framework DAG at all — `orchestrate.py`'s
-own unit scheduler (already enforcing `depends_on` via `_blocking_dependency`) is sufficient once
-cycle-0 is dispatched per unit instead of all at once; `plan_compile.compile_to_legacy_plan()`'s
-`only_index` filter drops `depends_on` from the compiled stage for exactly this reason (referencing
-a dependency's stage would be unresolvable — that stage is not in a single-unit plan.yaml at all).
+Dependency ordering is `orchestrate.py`'s own unit scheduler (already enforcing `depends_on` via
+`_blocking_dependency`), which is sufficient once cycle-0 is dispatched per unit instead of all at
+once.
 
 **The default still stops at the review/scan `ship_gate` verdict -- no PR, no merge.** `--ship`
 opts IN to the final stage (sync/final_audit/ship_gate/gh-pr/gh-review, stops at an open PR);
@@ -1680,7 +987,7 @@ opts IN to the final stage (sync/final_audit/ship_gate/gh-pr/gh-review, stops at
 unconditionally per unit unless `--skip-dev`/that unit's own ledger says otherwise): opening a real
 PR and squash-merging it are outward-facing, hard-to-undo actions on the target repo's real GitHub
 state, not something to run unattended by default. `compile-plan` remains a standalone subcommand
-for inspecting a compiled `plan.yaml` without dispatching anything.
+that parses and validates a plan and writes its acceptance criteria, without dispatching anything.
 
 ### 3.11.1 Per-unit worktrees -- `reasona/worktree.py`
 
@@ -1709,18 +1016,15 @@ unit's worktree is cleaned up. (§3.18 later found and closed a real gap in that
 claim for `cycles.jsonl`/`.reasona/log/memory/` specifically — the ledger itself was never affected,
 only two OTHER files this section does not cover.)
 
-### 3.11.2 Compiling one unit's cycle-0 -- `plan_compile.compile_to_legacy_plan(only_index=...)`
+### 3.11.2 Validating one unit's cycle-0 -- `plan_compile.compile_plan_units(only_index=...)`
 
-`only_index`, when given, filters the parsed plan down to exactly one PR unit's stage before
-building `stages: [...]`, and — since a single-stage plan.yaml has nothing else in it for a
-`depends_on` to reference — drops that unit's `depends_on` entirely, on the documented assumption
-that the caller (`orchestrate.py`) already enforces the order. Every other side effect of this
-function (the acceptance file, the audit trail, the `legacy.yaml` bootstrap/sync via
-`legacy_config.ensure_legacy_yaml()`) still runs exactly as before, just anchored at
-`workdir=<this unit's worktree>` instead of the top-level repo — which is also how a fresh
-worktree, which never inherits a target repo's gitignored `legacy.yaml` through a plain `git
-worktree add` checkout, ends up with one anyway: `dispatch_unit_cycle0()` calling this function
-with the worktree as `workdir` is what (re-)bootstraps it there.
+`only_index`, when given, filters the parsed plan down to exactly one PR unit and returns it as a
+single-element list, on the documented assumption that the caller (`orchestrate.py`) already
+enforces dependency order. Every other side effect of this function (profile-conflict validation,
+the acceptance file) still runs exactly as before. The acceptance file is written into
+`workdir=<this unit's worktree>`, where `ship_gate` reads it back; the profile lookup uses
+`profile_cfg_workdir`, the top-level repo, since a unit's worktree carries no
+`.reasona/reasona.yml`.
 
 ### 3.11.3 Resuming after an interruption -- `reasona/ledger.py`
 
@@ -1732,18 +1036,16 @@ worktree that already exists, or re-dispatch cycle-0 against code that already e
 
 **Layout: `<workdir>/.reasona/log/dev/<plan_name>/<stage_name>/`, namespaced by plan first, then PR
 unit** -- not a flat `<workdir>/.reasona/`. (`dev/` is the tool-name disambiguator: a repo that runs
-both reasona and reasona-plan against the same `--workdir` (e.g. `target-repo`, once
-both tools' `legacy.yaml` regeneration started sharing `.reasona/`, §3.15) needs the two tools'
-runtime state to never collide even though they share the same `.reasona/log/` root; reasona-plan
+both reasona and reasona-plan against the same `--workdir` (e.g. `target-repo`) needs
+the two tools' runtime state to never collide even though they share the same `.reasona/log/` root; reasona-plan
 keeps its own under `.reasona/log/plan/<plan_name>/`, never `.reasona/log/dev/`. The `log/` segment
 itself was added later, §3.18, as the single named boundary for everything anchored to the
 top-level repo and never copied into a unit's worktree.) Two plans that both exist under the same
 workdir (or two different plans that both happen to name a unit `pr-1`, the common case since
-`plan_compile._stage_name()` is just `f"pr-{index}"`) must not share a ledger file or a compiled
-`plan.yaml`; the flat layout silently collided on both before this. `reasona/ledger.py` is the
+`plan_compile._stage_name()` is just `f"pr-{index}"`) must not share a ledger file; the flat layout
+silently collided before this. `reasona/ledger.py` is the
 single module owning this layout:
 
-    <workdir>/.reasona/log/dev/<plan_name>/<stage_name>/plan.yaml     this unit's compiled cycle-0 plan
     <workdir>/.reasona/log/dev/<plan_name>/<stage_name>/ledger.json   dev-dispatched flag + progress + terminal outcome + PR-url/issue-number hints
     <workdir>/.reasona/log/dev/<plan_name>/<stage_name>/sessions/<phase>-<role>-<index>.json   one warmed session id per (phase, role, index), reused across cycles (§3.96)
     <workdir>/.reasona/log/dev/<plan_name>/<stage_name>/<role>-c<cycle>.raw.txt  raw per-role output, same as before
@@ -1849,7 +1151,7 @@ Read in full from `target-dev-plugins/plugins/dev/skills/gh-review/SKILL.md` and
 `run_final_stage()` call, before the final `is_up_to_date()`/`squash_merge()` pair.
 
 **This is not a second review pass, and not a duplicate of `pr_cycle`'s local scan cycle.**
-`pr_cycle.py`'s bugbot/compliance dispatch is a LOCAL the former framework run, before a PR exists. The three
+`pr_cycle.py`'s bugbot/compliance dispatch is a LOCAL role dispatch, before a PR exists. The three
 signals this module watches — `statusCheckRollup`, a `claude[bot]`-family PR comment, a
 `github-actions[bot]`-family PR review — are produced by the TARGET REPO'S OWN GitHub Actions,
 against the pushed commit, on GitHub's own infrastructure. Confirmed directly with the user: these
@@ -1912,8 +1214,7 @@ now accepts `action="append"`; `model_config.resolve_review_list()` resolves eac
 independently and `resolve_all()` returns them as `resolved["review_all"]` (always ≥ 1 element,
 `resolved["review"]` stays the first as the single-value representative every pre-existing call
 site already reads). `pr_cycle.py`'s `_dispatch_reviewer_set()` dispatches every model in
-`review_all` CONCURRENTLY (role `"reviewer"` for all of them — the former framework's task-server role
-whitelist is per-ROLE, not per-model, so this needs no new whitelist entry) through one
+`review_all` CONCURRENTLY (role `"reviewer"` for all of them) through one
 `ThreadPoolExecutor` batch, waits for the whole batch (`wait()`/`shutdown(wait=True)`) before
 reading any result, and merges their `ReviewResult`s via `merge()` before evaluating, exactly like
 the scan cycle (PR 9). The BOUNDED recheck route DOES fan out — added by PR 5, `recheck_all`
@@ -1925,37 +1226,12 @@ be parsed off and discarded (`model_config._split_composite()`). It is now captu
 `ResolvedModel.ocr`; `resolve_all()["review_ocr_requested"]` is True when ANY resolved reviewer
 carries it. The review cycle dispatches the OCR co-reviewer (role `"ocr_reviewer"`, adapter
 `"ocr"`) once per cycle when set — never once per marked reviewer — and folds its result into the
-same `merge()` call, exactly matching `adapters/ocr.py`'s own docstring
-("run OCR as an ADDITIONAL reviewer beside the primary one, merging both verdicts through
-`finding_adapter.merge()`"). `ocr_reviewer` is a NEW entry in `role_model_policy` (both
-`.legacy/legacy.yaml` and `.reasona/legacy-template.yaml`, `provider: ocr`) — added by
-hand, matching `sync_role_model_policy()`'s own rule that it never invents a role entry, only
-rewrites an existing one's provider. It is deliberately NOT in
-`model_config.LEGACY_ROLE_TO_PRIMARY_CONFIG_ROLE` (same reason `final_audit` isn't: OCR has no
-model slot to track — it is a stateless diff scanner, not an LLM role — so
-`tests/test_legacy_yaml_consistency.py` never checks its provider against a resolved adapter).
+same `merge()` call.
 
 Two reviewer dispatches made under the same role (`"reviewer"`) at the same cycle would otherwise
 collide on `run_role()`'s output filename (`<role>-c<cycle>.raw.txt`) — `run_role()` gained a
 `label` parameter that distinguishes the FILENAME and `RoleRunResult.role` (so `cycles_log` records
 each reviewer separately) without changing what goes out on the wire.
-
-### 3.14.2 A pre-existing bug found while wiring `--job`: `port` was accepted and silently dropped
-
-`orchestrate.run_plan(port=...)` only ever reached `dispatch_unit_cycle0()`. `run_pr_cycle_fn` and
-`final_stage_fn` were called with no `port=` at all — and inside `pr_cycle.run_pr_cycle()` itself,
-`port` was already a parameter, accepted, and never once passed to any of its own `run_role_fn()`
-calls (review, scan, dev-fix). `final_phase.py`'s `run_sync_cycle`/`run_final_audit`/
-`run_ship_cycle`/`run_final_phase`/`run_final_stage` had no `port` parameter at all, and neither did
-`gh_review.run_gh_review()`. Every dispatch downstream of cycle-0 silently used `run_role`'s own
-hardcoded default (8052) regardless of what `--port` was given. This worked by pure coincidence —
-sequential execution, one unit at a time, always the same port — and would have caused a genuine
-TCP bind collision the moment two units needed to run at once. Fixed by threading `port` as an
-explicit parameter through every one of these functions down to their `run_role_fn()` calls,
-verified by tests that assert the actual port VALUE reaching the dispatch, not just that the
-keyword is accepted (`test_port_reaches_every_run_role_fn_dispatch`,
-`test_port_reaches_run_pr_cycle_fn`, `test_port_reaches_final_stage_fn`,
-`test_port_reaches_the_ship_fix_dispatch`, `test_port_reaches_the_fix_dispatch`).
 
 ### 3.14.3 K-concurrent unit dispatch — `orchestrate.run_plan(job=...)`
 
@@ -1964,8 +1240,7 @@ into `_process_unit()`, unchanged in content. At the time, `job=1` (the default)
 second, sequential loop — literally the same code as before this existed — while a new
 `_run_units_concurrently()`, used only when `job > 1`, called it from a bounded-concurrency topological
 scheduler (`concurrent.futures.ThreadPoolExecutor(max_workers=job)`) that dispatches a unit the moment its
-dependencies have actually finished shipping — not in synchronized rounds — each on its own port
-(`port` through `port + job - 1`, round-robin as units complete). **That split no longer exists** —
+dependencies have actually finished shipping — not in synchronized rounds. **That split no longer exists** —
 §3.108 removed the sequential loop, and `_run_units_concurrently()` below is now the only caller of
 `_process_unit()`, for every `job` value.
 
@@ -1991,28 +1266,11 @@ concurrently. Still safe without a lock: every `cycles_log.record_*()` call writ
 writers interleave whole lines, never partial ones. `memory.regenerate()` racing across threads is
 an accepted, self-correcting staleness (a full recomputation from `cycles.jsonl`, not a merge) — see
 §3.18's own full argument. The only OTHER state genuinely shared between threads is the scheduler's
-own in-memory `by_index`/port pool, guarded by a plain `threading.Lock`.
-
-**Port-collision safety at the the former framework layer, re-verified against the currently installed
-3.16.0 (this note originally flagged it as not live-verified against 3.15.1 -- since resolved).**
-Traced end to end through the ACTUAL installed source, not just `_start_server()` in isolation:
-`cli/run_bootstrap.py`'s `run()` (the real `legacy run` CLI command) receives `--port` and
-passes it as `bootstrap_from_seed(port=port)` -> `_start_spawner(workdir, port, ...)` /
-`_start_server(workdir, port, ...)` -> the actual `uvicorn legacy.core.server:app --port <port>`
-subprocess bind. `legacy_dispatch.py`'s own `stop_leftovers()` docstring used to claim `--port`
-gets silently dropped in favor of a hardcoded 8052 -- true of 3.15.1, confirmed NOT true of 3.16.0,
-and corrected there. PID files (`.sdd/runtime/server.pid`/`spawner.pid`) are workdir-relative, and
-`legacy stop` (`cli/commands/stop_cmd.py`) explicitly filters candidates by `process_cwd(pid) ==
-workdir` before touching anything -- a unit's own cleanup cannot reach a sibling's still-running
-server. This is a source-level trace, not a live concurrent dispatch (a real agent spawn is still
-out of scope for this kind of change; see the test suite's own "never let a test trigger a real
-`legacy run`" rule, §3.8.7's leftover-process incident) -- run the smallest real case (`--job 2`
-against a two-independent-unit plan) once before trusting a larger `--job` on a repo that matters,
-same as any newly-adopted default.
+own in-memory `by_index`, guarded by a plain `threading.Lock`.
 
 `--job K` (default 12, `config_file.RUN_PLAN_OPTIONS`) is the
 `run-plan` flag; `result.outcomes`' order always matches the plan's topological order regardless of
-which unit's `legacy run` actually finishes first. `--job 1` still runs one unit at a time (§3.108: on
+which unit actually finishes first. `--job 1` still runs one unit at a time (§3.108: on
 the same scheduler as any other `--job` value, since PR 2 of `docs/plans/05-scheduler-and-merge-readiness.md`).
 
 ### 3.14.4 Mechanical vs. substantive sync-conflict resolution
@@ -2170,9 +1428,9 @@ a KV shape that never carries evidence fields at all); reasona's own `rust-dev` 
 asks bugbot/compliance for the SAME `||` text contract as review, so it CAN produce an incomplete
 MUST_FIX there too — the correction round applies to the scan stage as well, the faithful
 adaptation rather than an extension beyond worker.md's intent. Since this project's dispatch layer
-has no session-continuation concept at all (`legacy_dispatch.py` — every `run_role()` call is an
-independent one-shot `legacy run`), the re-query is a FRESH dispatch on the same model, not a
-literal same-session resume dev-ralf's own wording implies.
+had no session-continuation concept at the time (every `run_role()` call was an independent
+one-shot dispatch; §3.39 records the later session reuse), the re-query is a FRESH dispatch on the
+same model, not a literal same-session resume dev-ralf's own wording implies.
 
 **3. Two of the three escalation triggers were missing.** worker.md's `RecurrenceTracker`-equivalent
 decides escalation from THREE independent signals: `observed_recurrence` (a key survived a prior
@@ -2721,89 +1979,30 @@ CI-fast gate, just via a different mechanism (`ci_gate.run_fast()`, called from
 `orchestrate._process_unit()`, not from this module at all). **Fixed**: reworded to point at the
 actual gate and its actual location.
 
-## 3.15 `legacy.yaml` became a derived artifact, regenerated from its template every run
-
-A real incident on a target repo (`target-repo`, plan 49's PR1 pilot) traced back to
-`legacy_config.ensure_legacy_yaml()`'s original design: it copied a template into
-`.legacy/legacy.yaml` only the FIRST time a repo had neither file, then left whatever existed
-there untouched forever afterward. That repo's file was bootstrapped before this project's `,ocr`
-co-reviewer support existed; the template later gained a `role_model_policy.ocr_reviewer` entry
-(§3.14, the OCR co-reviewer section), but the already-materialized file never did. `role_model_policy`
-doubles as the former framework's task-create ROLE ALLOWLIST (`POST /tasks` returns HTTP 400 for a role absent
-from it) -- so every `review: ...,ocr` run against that repo hard-blocked with "role/model unavailable
--- hard blocker, never swap" (`cycle_gate.py:448`), even though the primary reviewer PASSed, because
-`finding_adapter.merge()` makes any one reviewer's ERROR poison the whole merged verdict. Nothing told
-the operator to go hand-diff the repo's `legacy.yaml` against the current template; the gap was
-invisible until it hard-blocked a real run.
-
-**Fixed**: `ensure_legacy_yaml()` now treats `.legacy/legacy.yaml` as a DERIVED artifact,
-the same way `legacy_dispatch.write_role_plan()` already regenerates `plan.yaml` fresh on every
-role dispatch -- not a one-time seed. Whenever a template resolves (project-local `<workdir>/.reasona/
-legacy-template.yaml`, then global), the file is (re)written from it on EVERY call, whether or not
-one already sits there. `sync_role_model_policy()` (unchanged) then layers the current run's resolved
-adapters on top, so a freshly-regenerated file is never a step behind either the template's role list
-or `model_config`'s resolved providers. The one case still left alone on purpose: a real (non-symlink)
-root `legacy.yaml` with no `.legacy/legacy.yaml` yet -- a repo predating the `.legacy/`
-convention already satisfies the orchestrator, and letting a template silently spawn a NEW
-`.legacy/legacy.yaml` next to it would supersede that file without telling anyone
-(`find_seed_file()` checks `.legacy/` first).
-
-**Per-repo customization now has to live in the template, not in a hand-edit of the materialized
-file.** `worktree_setup.setup_command` (this project's own template comments already say "override
-per repo") would be silently discarded on the next regeneration if hand-edited directly in
-`.legacy/legacy.yaml` -- the fix is to give that repo its own `.reasona/legacy-template.yaml`
-(project-local beats global, same cascade `reasona.config_file` already uses for `reasona.yml`),
-not to edit the derived file. A repo that runs more than one reasona-* tool against it (e.g. both
-reasona and reasona-plan, as `target-repo` does) needs ONE project-local template
-declaring the UNION of every role either tool creates -- each tool's own template only lists its own
-roles, and regeneration replaces the role list outright rather than attempting to merge it with
-whatever the other tool last wrote (deciding which of two possibly-different `cli:`/`model_fallback:`
-sections should win isn't this function's call to make; the repo's own combined template is where
-that decision belongs). `reasona_plan.legacy_config` ports the identical function for reasona-plan's
-own role set (`dev`, `reviewer`) -- see reasona-plan's own `docs/ARCHITECTURE.md`.
-
 ## 3.16 Per-unit worktrees need their own copy of the project-local `.reasona/` config
 
-§3.15 made `.legacy/legacy.yaml` regenerate from a project-local template on every run --
-but that template still has to be FOUND relative to whatever `workdir` `ensure_legacy_yaml()` is
-called with, and `orchestrate._process_unit()` calls it with `workdir=<unit's own worktree>`, not
-the top-level repo (cycle-0 and every dispatch after it -- review, scan, final-audit, sync-fix --
-all run inside that worktree, `worktree.py` §3.11.1). `config_file.load_project()` and
-`prompt_profile.resolve_prompt()` have the identical shape: both resolve their project-local layer
-relative to whatever `workdir` they are handed, never automatically against the top-level repo.
+`orchestrate._process_unit()` runs every dispatch of a unit -- cycle-0, review, scan, final-audit,
+sync-fix -- inside that unit's own worktree (`worktree.py`, §3.11.1). `config_file.load_project()`
+and `prompt_profile.resolve_prompt()` resolve their project-local layer relative to whatever
+`workdir` they are handed, never automatically against the top-level repo.
 
 A real incident (`target-repo`, plan 49) found this the hard way: an operator's global
 `~/.reasona/` fallback (which happened to be visible identically from any worktree, since it lives
 outside any repo) was retired in favor of project-local config. The very next resumed PR unit's
 review dispatch ran inside a worktree with `.reasona/` gitignored and nothing to fall back to --
-`.reasona/legacy-template.yaml` existed only in the top-level checkout's untracked working tree,
-and a plain `git worktree add` (`ensure_unit_worktree()`'s own implementation, confirmed -- no
-custom copy step existed) only ever checks out git-TRACKED content. `legacy run` FATALs with "no
-adapter configured" the same way an entirely unbootstrapped repo does.
+the project-local config existed only in the top-level checkout's untracked working tree, and a
+plain `git worktree add` (`ensure_unit_worktree()`'s own implementation, confirmed -- no custom copy
+step existed) only ever checks out git-TRACKED content. The dispatch failed the same way an
+entirely unconfigured repo does.
 
-**Fixed**: `worktree.ensure_unit_worktree()` now copies `.reasona/legacy-template.yaml`,
-`.reasona/reasona.yml`, and `.reasona/prompts/` from the top-level `workdir` into the unit's own
-worktree (`_sync_reasona_config()`) -- on first creation AND on every resumed reuse of an
-already-existing worktree, so a config change at the top level (a new role added to the template,
-say) reaches an in-flight unit's worktree too, the same "derived, not hand-maintained" treatment
-§3.15 already gives `.legacy/legacy.yaml` itself. Silently skips any entry missing at the
-source -- an operator who still relies on the global `~/.reasona/` layer alone has nothing
-project-local to copy, and every one of `ensure_legacy_yaml()`/`config_file`/`prompt_profile`
-already falls back to that same global path regardless of which worktree it runs in, so nothing
-breaks for that configuration either.
-
-**Follow-up correction, same day: copying the template alone was not enough.** The first cut of
-`_sync_reasona_config()` copied `.reasona/legacy-template.yaml` into the worktree but stopped
-there, on the assumption that `ensure_legacy_yaml()` -- which actually regenerates `.legacy/
-legacy.yaml`, the file `legacy run` reads -- would get called from somewhere else. It does
-not: that call only happens from `plan_compile.write_plan_yaml()`, at cycle-0 dispatch, and a unit
-resuming past cycle-0 (`dev_already_dispatched()` already `True` -- true for review/scan/
-final-audit on every call after the first) never reaches it again. Caught immediately on the SAME
-`target-repo` PR units this section's fix was written for: their `.legacy/
-legacy.yaml` had been deleted by hand after cycle-0 already completed, and nothing in the resume
-path would have put it back. `_sync_reasona_config()` now also calls `ensure_legacy_yaml(path)`
-itself, right after copying the template, so the derived file is regenerated every call too --
-not only when cycle-0 happens to run again.
+**Fixed**: `worktree.ensure_unit_worktree()` now copies `.reasona/reasona.yml` and
+`.reasona/prompts/` from the top-level `workdir` into the unit's own worktree
+(`_sync_reasona_config()`) -- on first creation AND on every resumed reuse of an already-existing
+worktree, so a config change at the top level reaches an in-flight unit's worktree too. Silently
+skips any entry missing at the source -- an operator who still relies on the global `~/.reasona/`
+layer alone has nothing project-local to copy, and both `config_file` and `prompt_profile` already
+fall back to that same global path regardless of which worktree they run in, so nothing breaks for
+that configuration either.
 
 ## 3.17 `.reasona/model_config.json` removed -- `cycles.jsonl` already covered its ground, better
 
@@ -2812,7 +2011,7 @@ file's contents and asked what plan/PR/cycle it corresponded to -- there was no 
 `write_resolved_config()`'s own docstring claimed it "persists model + adapter + effort + source
 for every role," but its one real call site (`plan_compile.write_plan_yaml()`) only ever passed
 `{"dev": resolved_dev}` -- a single role, never the multi-role picture the docstring described.
-Worse, `compile_to_legacy_plan()` runs once per cycle-0 dispatch and overwrote the file whole
+Worse, the plan compiler ran once per cycle-0 dispatch and overwrote the file whole
 each time, with no `plan_name`/`stage_name`/`cycle` tag anywhere in it -- a moment after any second
 unit's cycle-0 ran, the file no longer reflected the first unit at all, and there was never a way
 to tell which unit/cycle a given snapshot even belonged to. Grepped the entire package: nothing
@@ -2827,8 +2026,7 @@ config layer produced a given model choice) lives on `ResolvedModel.source` itse
 whether anything persists it to disk -- removing the file loses no actual guard.
 
 **Fixed**: `model_config.write_resolved_config()` deleted outright (not deprecated -- nothing called
-it besides the one site being removed in the same change). `plan_compile.compile_to_legacy_plan()`
-lost its `write_audit_trail`/`audit_trail_path` parameters and the write call between them; every
+it besides the one site being removed in the same change). The plan compiler lost its `write_audit_trail`/`audit_trail_path` parameters and the write call between them; every
 test that passed `write_audit_trail=False` to suppress the old default had that argument dropped
 (the parameter no longer exists at all, not merely defaulted off).
 
@@ -2872,7 +2070,7 @@ SAME `ledger.json`, not two files that happened to share a relative path.
 `.reasona/plan/` -> `.reasona/log/plan/` the same way, see that project's own `docs/ARCHITECTURE.md`).
 `.reasona/log/` is now the single, named boundary for "everything that must be anchored to the
 top-level repo and must NEVER be copied into a unit's worktree" -- `worktree._sync_reasona_config()`
-(§3.16) already only ever copied `legacy-template.yaml`/`reasona.yml`/`prompts/` (an allowlist,
+(§3.16) already only ever copied `reasona.yml`/`prompts/` (an allowlist,
 never this directory), so the rename does not change what gets copied; it makes the boundary a name
 a reader can recognize on sight instead of a fact they have to already know.
 
@@ -2894,9 +2092,7 @@ independently re-verified against the actual repo/PR state before any fix here.
 `## Changes`, and "Why"/"Test" were fixed boilerplate — regardless of whether the unit's actual diff
 matched that original intent. dev-ralf's own worker used an agent to write this summary from the real
 diff/commits at PR-creation time; the static-template replacement never restored that. Fixed by
-`gh_pr.generate_pr_summary()` — dispatches the existing `"backend"` the former framework role (never a new role
-name: that would require every target repo's `legacy-template.yaml`, including a consumer's own
-hand-authored union template, to add an entry before task creation would even succeed) with a prompt
+`gh_pr.generate_pr_summary()` — dispatches the existing `"backend"` role with a prompt
 asking it to read `git log`/`git diff` against base and write `CHANGES:`/`WHY:`/`TEST:` sections
 describing what actually happened. `_parse_pr_summary()` splits on those labels (any order, tolerant
 of prose around them); `build_pr_body()` takes the parsed result as an optional `summary` argument and
@@ -2948,9 +2144,9 @@ with no ref reaching it, its parent the unit branch's HEAD from before the dev-f
 fix landed, cheap re-check) vs FULL (something changed outside the finding set, full re-review)
 from `fix_files <= finding_files` — `fix_files` being `git diff --name-only pre_fix_head..HEAD`.
 The empty set is trivially a subset of any set, so when the diff came back completely empty —
-because the dev-fix dispatch's own agent committed inside its the former framework-managed SUB-worktree, but
-the former framework's own "spawn, execute, merge" sequence (`legacy_dispatch.run_plan_file()`'s own
-docstring) never merged that commit back onto the unit branch this diff runs against — the
+because the dev-fix dispatch's own agent committed inside a SUB-worktree that the dispatch engine
+reasona used at the time managed, and the engine's own "spawn, execute, merge" sequence never
+merged that commit back onto the unit branch this diff runs against — the
 function still said BOUNDED, exactly as if a real, correctly-scoped fix had landed. The next
 dispatch was a bounded recheck confirming a fix that was never actually applied: the reviewer
 would re-find the same MUST_FIX on genuinely unchanged code, misreadable as a recurrence (an
@@ -2960,10 +2156,10 @@ be non-empty before BOUNDED is even considered — `_safe_recheck_route()` alrea
 an empty `finding_files`; this closes the exact same class of gap for an empty `fix_files`.
 
 **A second, independently-found gap in the same incident, one layer up.** `pr_cycle.run_role()`
-only ever inspected `legacy run`'s own exit code (`DispatchResult.returncode`) when the
+only ever inspected the dispatch's own exit code (`DispatchResult.returncode`) when the
 dispatched role's output file was MISSING — when the file existed (as it did here: the agent's
-own turn genuinely wrote `STATUS: DONE, COMMIT: <sha>`), a non-zero exit from the SAME `legacy
-run` invocation (plausibly its own merge-back step failing, a step that runs AFTER the agent's
+own turn genuinely wrote `STATUS: DONE, COMMIT: <sha>`), a non-zero exit from the SAME dispatch
+(plausibly the engine's own merge-back step failing, a step that runs AFTER the agent's
 turn per the "spawn, execute, merge" sequence) was silently discarded — the exact failure this
 incident hit left no trace anywhere reasona logs. Fixed by threading `dispatch.returncode`
 into `RoleRunResult.error_detail` whenever it is non-zero, regardless of whether the output file
@@ -2971,106 +2167,18 @@ exists — diagnostic only, never reclassifying `role_status` or discarding the 
 `review_result`, since a merge-back failure does not necessarily mean the agent's own output text
 is untrustworthy.
 
-**Not (yet) fixed here: why the former framework's own merge-back step didn't run.** That sequence is
-entirely internal to the `legacy run` subprocess reasona shells out to (`DispatchResult`'s
-own docstring: "The role's actual output is the artifact file, never this") — outside this
-repo's code, and the peer session's own local reproduction evidence (the dangling commit, the
-agent's raw output, the now-empty `.sdd/worktrees/` since the former framework's own cleanup already ran)
-was the basis for confirming the SYMPTOM here, not for diagnosing the former framework's own internal cause.
-
-## 3.21 The §3.20 incident's actual root cause -- the former framework's own janitor attributed zero work to the task and skipped the merge entirely
-
-§3.20 fixed `recheck_route()`'s symptom (an empty diff misrouted as BOUNDED) without explaining WHY
-`pre_fix_head..HEAD` came back empty in the first place. Traced to ground in the installed the former framework
-3.16.0 source (`core/quality/janitor.py`, `core/tasks/task_lifecycle.py`, `core/agents/
-spawner_merge.py`) against the real project-e repo's on-disk evidence (`.sdd/metrics/merge_result_*.jsonl`,
-`.sdd/runtime` -- no such directory in this version, `.sdd/runs/*/journal.jsonl`, the dangling commit
-`d2c0669` itself), not guessed.
-
-**The mechanism.** `task_lifecycle._evaluate_approval_gate()` returns `skip_merge=True` the instant
-`janitor_passed` is `False`, before ever consulting an approval-gate config (project-e's `legacy.yaml`
-has none). `skip_merge=True` means `spawner_merge._do_merge()` is never even called -- confirmed by
-the TOTAL ABSENCE of any entry for this session in both `.sdd/metrics/merge_result_2026-08-22.jsonl`
-(written unconditionally whenever a merge is actually attempted) and `.sdd/runtime/refused_merges.jsonl`
-(written by the three NAMED refusal gates -- protected-branch, blast-radius, signed-file-scope; none
-of those fired here). The merge was not refused, it was never attempted.
-
-`janitor_passed` came from the former framework's own "empty-diff guard" (`run_janitor()`,
-`_attribute_task_work()`), which tries to attribute the task's work to real changed files two ways:
-
-1. `git log --grep=<task_id>` (`--fixed-strings`) -- ANY commit whose message contains the former framework's
-   own task id, regardless of which files it touched.
-2. Fallback: `git diff HEAD~1 -- <owned_files>` -- but ONLY if the task declared `owned_files`
-   (the former framework's `Task.owned_files`, populated from a plan.yaml step's `files:` field). With no
-   `owned_files` at all, this fallback attributes nothing, by design (an unscoped last-commit diff
-   would misattribute a DIFFERENT task's landing commit to this one).
-
-`reasona.legacy_dispatch.write_role_plan()` set neither: no `completion_signals` (deliberate,
-its own docstring already explained why -- the driver checks the output artifact file itself) and no
-`files:` (never populated at all, until this fix). Attribution 1 failed because reasona's dev-fix
-commits use plain Conventional-Commits messages, this project's own convention, with no the former framework task
-id anywhere in them (confirmed: `git log -1 --format=%B d2c0669 | grep -c 8ef8580cabf1` -> `0`).
-Attribution 2 failed because `owned_files` was empty. With zero attributed files and zero
-`completion_signals` to fall back on as "nontrivial passing evidence" either
-(`_has_nontrivial_passing_signal()`), the guard could not downgrade to a warning -- it hard-rejected:
-`janitor REJECT (empty diff)`, `janitor_passed = False`.
-
-The agent's own commit was completely real (`STATUS: DONE`, `COMMIT: d2c0669` in its raw output,
-verified test/clippy runs) -- the former framework's janitor was not wrong to demand SOME evidence before
-merging an agent's worktree onto the unit branch; reasona simply never gave it any evidence in a
-form the janitor's attribution logic recognizes. And separately, `spawner_merge.
-merge_and_cleanup_worktree()`'s own cleanup step runs unconditionally once `skip_merge=True` short-
-circuits the merge (`_do_cleanup()`, not gated on `merge_result.success` at all unless the caller sets
-`defer_cleanup=True`, which the plain single-role dispatch path does not) -- so the agent's own
-worktree AND its branch were deleted regardless, and the one commit that held the real fix became a
-dangling, unreachable git object with no ref anywhere pointing at it. A legitimately-held "don't merge
-yet" verdict and a permanently-destroyed one are not the same outcome, and the former framework's own cleanup
-step does not distinguish them here.
-
-**Two closing fixes, deliberately complementary, neither alone sufficient.**
-
-1. **`write_role_plan(files=...)`** -- threaded from `run_pr_cycle(files=...)` (the unit's own
-   manifest `files:` list, already available) through `run_role()`/`_run_dev_fix()` down to the
-   plan.yaml step's `files:` field, landing on `Task.owned_files`. Closes attribution path 2 for any
-   fix that stays within the unit's declared manifest -- the common case, and (very likely) what this
-   specific incident's rayon-comment fix actually was.
-
-   **Does not close the gap alone.** Attribution path 2 is ITSELF scoped to `owned_files` (`git diff
-   -- owned_files`); an agent that edits a file OUTSIDE the unit's declared manifest -- exactly the
-   poc-scope violation §3.19 already found and closed with a compliance-role check -- defeats this
-   fallback the identical way the original incident happened, no matter how accurately `owned_files`
-   was populated. `files` is threaded into `_run_dev_fix()`'s two `pr_cycle.py` call sites (review-fix,
-   scan-fix -- where the incident actually happened) and `final_phase._run_conflict_fix()` (using the
-   sync conflict's own `conflicted_files`, a strictly more precise list than the whole manifest for
-   that dispatch). NOT threaded into `final_phase.py`'s other three dev-fix call sites
-   (the sync CI fix, `run_final_audit`'s fix, `_run_ship_fix`) -- doing so would need `unit.files`
-   plumbed through several more layers (`run_final_phase` -> `run_final_stage` -> `orchestrate.py`)
-   for a benefit fix 2 below already provides those call sites regardless of `files`.
-
-2. **`SINGLE_STEP_TASK_ID` commit-trailer stamp** (`legacy_dispatch.py`) -- every plan.yaml this
-   project writes has exactly one stage and one step, and the former framework's task id is a plain 0-based
-   `f"plan-{stage_index}-{step_index}"` (`core/planning/plan_loader.py`, verified against the
-   installed 3.16.0 source) -- so it is ALWAYS the literal string `"plan-0-0"`, knowable before the
-   run even starts, with no round trip to the former framework needed. `pr_cycle._build_role_description()` (the
-   shared instruction wrapper every `run_role()` dispatch already goes through) now tells the agent:
-   if this task involves a commit, add a `the former framework-Task: plan-0-0` trailer line to the commit
-   message. This closes attribution path 1 -- the PRIMARY path, matched before path 2 is ever
-   consulted -- and it works regardless of which files the agent actually touched, in or out of the
-   declared manifest. This is the fix that actually closes the gap fix 1 cannot; fix 1 remains valuable
-   because it does not depend on the agent correctly following a prompt instruction every time.
-
-Neither fix can be verified end-to-end without a real `legacy run` against a real agent (out of
-scope for this build's own test suite, same standing caveat as every other the former framework-integration
-behavior this project has -- see README's "Status" section); both are unit-tested at the boundary
-this project's own code controls: `write_role_plan()` emits the `files:` step field correctly, and
-`_build_role_description()` emits the trailer instruction with the correct, hardcoded task id.
+**Root cause.** The engine's own empty-diff guard attributed no changed files to the dispatch: the
+dev-fix commit carried no engine task id, and the dispatch declared no files. The guard rejected the
+task, so the engine never attempted the merge. Its cleanup step then deleted the agent's worktree
+and branch, and the commit that held the real fix became unreachable. The migration in §3.37
+removed the nested worktree: every role now runs directly in the unit's own worktree.
 
 ## 3.22 Timeout/cycle-cap parity survey against dev-ralf, and two closed gaps
 
 Triggered by a real question during the project-e plan 49 PR2 live run: whether `gh_review.py`'s
-900-second timeout (§3.20/§3.21's incident) matched dev-ralf's own design or was a reasona
+900-second timeout (§3.20's incident) matched dev-ralf's own design or was a reasona
 port artifact. Surveyed every cycle-count cap and wall-clock timeout across both projects'
-source (`reasona/cycle_gate.py`, `gh_review.py`, `legacy_dispatch.py`, `ci_gate.py` vs
+source (`reasona/cycle_gate.py`, `gh_review.py`, the role-dispatch module, `ci_gate.py` vs
 dev-ralf's `worker.md`, `reference/dispatch.md`, `tools/budget.py`, `tools/cycle_gate.py`).
 
 **Cycle-count caps -- confirmed identical.** `MAX_REVIEW_CYCLES`/`MAX_SCAN_CYCLES` (8/8),
@@ -3085,7 +2193,7 @@ re-review may repeat; this project added an explicit bound where dev-ralf left t
 open.
 
 **gh-review's 900s wall-clock budget -- confirmed identical, and confirmed to be the real
-mechanism behind §3.20/§3.21's incident.** `gh-review/SKILL.md` §3.4: "Track cumulative
+mechanism behind §3.20's incident.** `gh-review/SKILL.md` §3.4: "Track cumulative
 wall-clock across watcher calls + fix work; cap at `$max_wait`" -- ONE budget for the whole
 watch-then-fix loop, not reset per CI round. `worker.md:22` calls `/gh-review` exactly once
 per PR (`--max-wait 900 --max-cycle 3`), and `worker.md:240`: "Result is authoritative (no
@@ -3102,13 +2210,13 @@ even one real fix-and-reverify cycle is needed inside gh-review.
 1. **Per-role dispatch timeout was NOT split, unlike dev-ralf.** `dispatch.md`: "Timeouts: dev
    3600s (60 min, also applies to an escalated dev dispatch...); all other roles (review/
    recheck/bugbot/compliance/final_audit) 900s (15 min)". reasona's `run_role()` passed a
-   single flat `timeout=3600` to `run_plan_file()` for every role, review/compliance/bugbot
+   single flat `timeout=3600` to the dispatch call for every role, review/compliance/bugbot
    included -- a hung or slow review-shaped dispatch could run up to four times longer than
-   dev-ralf ever allowed before this fix. Closed by `legacy_dispatch.role_dispatch_timeout(role)`
+   dev-ralf ever allowed before this fix. Closed by `role_dispatch_timeout(role)`
    (`DEV_SHAPED_ROLES = {"backend"}` -> 3600s, everything else -> 900s -- reasona's dev/fix
    dispatches, including `gh_pr.generate_pr_summary()`'s PR-body summary and `gh_review.py`'s own
-   auto-fix, all go out under the the former framework role string `"backend"`), threaded into `run_role()`'s
-   `run_plan_file()` call.
+   auto-fix, all go out under the role string `"backend"`), threaded into `run_role()`'s
+   dispatch call. `reasona/agent/dispatch.py` owns it today (§3.37).
 
 2. **CI fast/full gate timeouts had no dev-ralf-numbered equivalent at all -- and, once a shared
    number was agreed, both projects' defaults changed together.** dev-ralf's `$CI_FAST`/full
@@ -3326,58 +2434,6 @@ replies in the same cycle share the same bullet list -- this pipeline dispatches
 every actionable signal in a cycle, not one per bot, so there is only one set of bullets to draw
 from.
 
-## 3.27 A role dispatch died on an OpenRouter key this project has never used -- the former framework's own auto-decompose, silently on
-
-Live incident, project-e plan 49 PR2: a "reviewer" role dispatch failed outright, `legacy run exit=1
-stderr="preflight: internal_llm_provider is set to 'openrouter_free' but neither
-OPENROUTER_API_KEY_FREE nor OPENROUTER_API_KEY_PAID is set..."` -- this project has never
-configured or used OpenRouter (every role in `role_model_policy` above pins `provider: claude`).
-Root-caused against the installed the former framework source, three facts compounding:
-
-1. `auto_decompose` defaults to `True` (`core/config/config_schema.py`'s own `Field` default) --
-   the former framework may spawn an internal Manager LLM call to split a task it judges "large" into
-   subtasks, entirely on its own, with no opt-in from this project.
-2. The seed file PARSER's own fallback for a missing `internal_llm_provider` key is
-   `"openrouter_free"` (`core/config/seed_parser.py`) -- NOT the dataclass field's own default of
-   `"none"` (`core/config/seed_config.py`), an inconsistency inside the former framework itself. This
-   project's `legacy-template.yaml` never mentioned the key, so it silently got
-   `"openrouter_free"`, not `"none"`.
-3. That auto-decompose call then tried OpenRouter -- credentials nothing in this project has ever
-   configured -- and the whole `legacy run` exited 1, taking down a dispatch that had nothing
-   to do with task size or OpenRouter from this project's own point of view.
-
-Fixed by adding `internal_llm_provider: none` to `legacy-template.yaml` explicitly.
-`config_schema.py`'s own `provider_disabled` branch then auto-disables `auto_decompose`/
-`evolution_enabled` too, since neither was ever explicitly set here (only an EXPLICIT
-`auto_decompose: true` alongside `internal_llm_provider: none` raises a hard config error --
-silently defaulted-true is auto-disabled instead). the former framework's internal auto-decompose was always
-redundant here anyway: `legacy_dispatch.write_role_plan()` already does this project's own
-single-step task decomposition (one stage, one step, one role) before a task ever reaches
-the former framework.
-
-## 3.28 `--auto-approve` alone still opened a throwaway PR for every dispatch -- `--merge direct` closes it
-
-Live incident, project-e plan 49: `legacy/task-56e29fcd85bc` and `reasona/49-plan-compile-scaling-plan/
-pr-3` were found still sitting on origin well after their owning PR fully shipped -- the former framework's own
-worktree-cleanup step never deletes a branch it pushed, and nothing downstream (reasona or
-otherwise) ever reads or closes them. Root-caused against the installed source
-(`core/orchestration/orchestrator.py`, the approval-gate construction just after WAL setup):
-`--auto-approve` only skips the CLI's own confirmation prompt -- the merge-back APPROVAL GATE is a
-completely separate concept, controlled by `--approval` (default `"auto"`) crossed with `--merge`
-(default `"pr"`, not `"direct"`). `legacy_dispatch.run_plan_file()` sent no `--merge` flag at all,
-so `_effective_approval` resolved to `"pr"` regardless of `--auto-approve`, activating
-`ApprovalGate(mode=PR)` (`core/security/approval.py`): every completed task's work gets pushed to a
-throwaway `legacy/task-<id>` branch AND a real GitHub PR opened for it, on top of (not instead of)
-the direct merge into the calling worktree.
-
-**Fix: `--merge direct` added to the `legacy run` command.** This forces `_effective_approval =
-"auto"`, so `self._approval_gate` is never constructed -- no push, no PR, ever. This closes the gap
-at its source (nothing is ever created to clean up) rather than adding a post-hoc branch-deletion
-step; the former framework exposes no cleanup command for its own already-pushed branches (checked `legacy
---help` -- no `clean`/`prune`/`gc` subcommand exists), so a reactive cleanup would have had to
-re-implement branch discovery+deletion here anyway, for a problem `--merge direct` prevents from
-ever occurring.
-
 ## 3.29 Ported dev-ralf's `omp` CLI support the same way `ocr` was ported
 
 dev-ralf reverted its general external-CLI choice from `kilo` back to `opencode` (`kilo`, adopted
@@ -3387,65 +2443,27 @@ silent-hang defect in production despite passing local verification before adopt
 (Oh My Pi) as a new supported CLI. Checked whether either half applies here:
 
 - **The `opencode`/`kilo` revert itself does not port.** dev-ralf's `reference/dispatch.md` documents
-  a raw external-CLI dispatch mechanism (its OWN warmup/session/Monitor management) this project
-  replaced entirely with `legacy run` batch calls (§3.10's own rationale) -- the former framework's own
-  adapter layer owns CLI invocation, not this project. The one place `"kilo"` appears in this
+  a raw external-CLI dispatch mechanism (its OWN warmup/session/Monitor management). At the time,
+  this project dispatched through an external engine whose own adapter layer owned CLI invocation
+  (§3.37 later moved it into `reasona/agent/`). The one place `"kilo"` appears in this
   project's own code, `model_config.py`'s hardcoded `bugbot` fallback
   (`("deepseek-v4-pro", "kilo", "high")`), predates and is unrelated to dev-ralf's kilo adoption
   (git blame: present since this module's very first commit) -- confirmed with the user and left
   as-is; this project's own `.reasona/reasona.yml` already overrides `bugbot` away from it to
   `claude:claude-opus-5:high` regardless.
-- **`omp` support DOES port, the same way `ocr` did.** Confirmed absent from the installed the former framework
-  3.15.1 adapter registry (`adapters/`, `adapters/registry.py` -- no `omp.py`, nothing else wires
-  `"omp"`; `amp.py` is a different, unrelated adapter). `reasona/adapters/omp.py` is a new
-  `CLIAdapter` subclass, registered under the `legacy.adapters` entry-point group in
-  `pyproject.toml`, the identical mechanism `adapters/ocr.py` already established -- a role whose
-  `role_model_policy.provider` is `omp` is spawned through here without any of this project's own
-  code touching the subprocess.
+- **`omp` support DOES port, the same way `ocr` did.** The engine's adapter registry had no `omp`
+  adapter, so this project added its own, the same way it added `ocr`. The provider is
+  `reasona/agent/providers/omp.py` today (§3.37).
 
 **Deliberately single-shot, never `--resume` -- see `omp.py`'s own module docstring for the full
 argument.** dev-ralf's own `omp` support is a two-phase design: warmup once (`--mode json`, capture
 the session id) then `--resume "$session_id"` on every subsequent fix cycle of the SAME PR, a
-session-reuse cost optimization. This project has nothing to reuse: every
-`legacy_dispatch.run_plan_file()` call is its own fresh `legacy run` subprocess that spawns,
-executes, and exits -- there is no live session anywhere in this architecture for `--resume` to
-attach to, on any adapter (the same reasoning `ocr.py`'s own `supports_session_continuation = False`
-already established). Each cycle's full context is already reassembled into the prompt text itself,
-so `omp.py` runs `omp` exactly once per spawn with the complete prompt and never sends `--mode json`
-or `--resume`.
-
-## 3.30 `.legacy/legacy.yaml` untracked — §3.15 made it derived, but it stayed committed
-
-§3.15 turned `legacy.yaml` into an artifact regenerated from `.reasona/legacy-template.yaml`
-on every call, precisely so a materialized file could never freeze at an older role list. This
-repository's own copy nevertheless stayed under version control, which reintroduced the same
-failure mode one level up: a committed derived artifact drifts from its source and nothing reports
-it.
-
-It had. By the time this was checked, the committed `.legacy/legacy.yaml` was missing both
-things the template had gained since:
-
-- the `internal_llm_provider: none` block from §3.27, the one that stops a dispatch dying on an
-  OpenRouter key this project never uses;
-- `refine-plan`'s `dev` and `plan_reviewer` entries in `role_model_policy`, without which
-  the former framework's task-create allowlist rejects those roles outright (`POST /tasks` → 400).
-
-Neither was a live defect, because `ensure_legacy_yaml()` overwrites the file before any
-dispatch reads it. That is the point: the committed copy had no reader, so nothing could notice it
-was wrong. What it did have was readers who were people — `legacy doctor` and bare `legacy`
-read whatever is on disk, and anyone opening the file in a fresh clone saw a config the tool would
-never actually use.
-
-`.legacy/` and the root `legacy.yaml` symlink are both gitignored now, and
-`.reasona/legacy-template.yaml` is the only committed half. `tests/
-test_legacy_yaml_consistency.py` was repointed at the template with the same move: it had been
-asserting the derived file's providers, which is why it passed throughout the drift above — the two
-roles absent from the file were also absent from the map it iterates, and
-`internal_llm_provider` was never in its scope at all.
-
-A fresh clone therefore has no `.legacy/legacy.yaml` until the first `compile-plan` /
-`run-plan` / `refine-plan` generates one. That is the intended state and costs nothing at runtime;
-for a bare `legacy doctor` before any run, copy the template into place by hand.
+session-reuse cost optimization. At the time this project had nothing to reuse: every role
+dispatch was its own fresh subprocess that spawned, executed, and exited -- there was no live
+session anywhere in this architecture for `--resume` to attach to, on any adapter. Each cycle's full
+context was reassembled into the prompt text itself, so `omp` ran exactly once per spawn with the
+complete prompt and never received `--mode json` or `--resume`. §3.39 records the later session
+reuse.
 
 ## 3.31 A GitHub-truncated commit subject reached the squash body as a bullet
 
@@ -3614,10 +2632,10 @@ the template reference is an explicit "do not follow this".
 
 `grep -rn "delegate\|subagent\|one-shot"` over `reasona/` and `.reasona/prompts/` returned only
 docstrings and comments -- not one prompt said any of it. Every dispatched role ran with the plan
-section (or the findings list) and nothing else, on the assumption that the former framework's role template
-covered the rest. It does not: `_default_templates/roles/backend/system_prompt.md` is about Python
-conventions and a task-server completion contract, and says nothing about delegation, waiting, or
-scope.
+section (or the findings list) and nothing else, on the assumption that the dispatch engine's role
+template covered the rest. It did not: the engine's backend-role system prompt was about Python
+conventions and the engine's own completion contract, and said nothing about delegation, waiting,
+or scope.
 
 That is the exact gap dev-ralf closed after a real failure -- 2026-08-23, plan 49-1 PR-2, where dev
 handed a 20+ file refactor to a background `Agent`, said it would review the diff once notified, and
@@ -3684,72 +2702,69 @@ structurally instructing the dev agent. The preamble says which one wins.
 by construction. Only `claude` documents one -- `codex`, `agy`, `cursor`, `opencode`, `omp` and
 `ocr` do not, and `.reasona/reasona.yml` already runs refine-plan's reviewer on `codex`. An invariant
 carried by one adapter only would weaken the moment a role moved tools, with nothing to say so.
-(Note also what the system channel actually carries today: the former framework's `system_addendum` is a
-response-style preamble that renders EMPTY for the default `balanced` style, so these agents have
-been running with no system prompt of their own at all.)
 
 `preamble()` raises on an unknown kind rather than falling back to the common block. A role
 dispatched with no extras is a role whose specific constraints nobody wrote down, and running it
 unconstrained is the failure this module exists to prevent. `role_kind()` splits on
-`legacy_dispatch.DEV_SHAPED_ROLES`, the same set the dispatch timeouts use -- one classification,
-two consumers -- and a test pins the two together.
+`role_preamble.DEV_ROLES`, the same set the dispatch timeouts use (`dispatch.DEV_SHAPED_ROLES`) --
+one classification, two consumers.
 
-## 3.37 The self-provider migration — `reasona/agent/`, and the former framework's removal
+## 3.37 The self-provider migration — `reasona/agent/`
 
-**This section is the current, single authority for how a role is actually dispatched.**
-Everything above it (§0-§3.36) documents the framework-based implementation this replaced;
-it is kept unedited as the recorded reasoning behind this decision, not as a description of
-current behavior. The migration itself is `docs/plans/01-native-agent-provider.md`, nine PRs,
-merged in full.
+**This section is the current, single authority for how a role is actually dispatched.** Each role
+dispatch runs the tool's own CLI as a direct child process through `reasona/agent/`. Before this
+migration, reasona dispatched every role through an external orchestration engine installed as a
+package dependency. A nine-PR migration plan replaced it, merged in full.
 
-**Why.** the former framework's actual footprint in this project had shrunk to one thing: starting a CLI
-agent process (§0's own opening line -- "as an opaque execution engine"). Everything else it
-offered either went unused (nested worktree isolation, its own retry-escalation ladder, its
-turn-budget formula) or actively caused a defect this document already recorded: §3.6
-(CREDIT-BURN, an unblockable model upgrade on retry), §3.20/§3.21 (a nested-worktree merge-back
-that silently dropped a completed dev commit), §3.27 (a dispatch that died on an API key this
-project never configured), §3.28 (a throwaway PR opened per dispatch until `--merge direct` was
-found). A prompt-assembly trace done while writing the plan also found the former framework's own
-`roles/backend/system_prompt.md` template was silently prepended to every dev/review prompt --
-written for a Python/FastAPI target this project never had (the plan's own background section,
-*Prompt pollution*).
+**Why.** The engine's actual footprint in this project had shrunk to one thing: starting a CLI
+agent process. Everything else it offered either went unused (nested worktree isolation, its own
+retry-escalation ladder, its turn-budget formula) or actively caused a defect:
+
+- CREDIT-BURN: the engine escalated a role's model to opus from the second retry on, and no
+  configuration could turn that off.
+- A nested-worktree merge step silently dropped a completed dev commit (§3.20).
+- A dispatch died on an API key this project never configured: the engine's own task
+  decomposition called a provider no role used.
+- The engine opened a throwaway PR for every dispatch until its direct-merge option was found.
+
+A prompt-assembly trace done while writing the plan also found the engine's own backend-role system
+prompt was silently prepended to every dev/review prompt -- written for a Python/FastAPI target
+this project never had (*Prompt pollution*).
 
 **What replaced it -- `reasona/agent/`:**
 
 | Module | Role |
 |---|---|
 | `runner.py` | Runs one external CLI process with a wall-clock timeout. In-process port of dev-ralf's `tools/run.py`; ports the same decode-per-chunk defect fix that port required (accumulate bytes, decode only at a line boundary -- 1642 `U+FFFD` per 340,000 Korean characters otherwise), plus an explicit PTY window size and process-group-scoped `killpg` on timeout and after a normal exit (§3.114). |
-| `providers/` | One module per CLI tool, each registered in `registry.py`; `Provider` in `base.py` lists the methods. No method spawns the CLI or writes -- the session probes (`session_exists()`, `session_gap()`) read the tool's on-disk store. `diagnostic_text()` is `dispatch.py`'s marker-scan target: the tool's own status chatter with the role's own words redacted out, JSON-line providers via `redact_json_lines()`, every other provider via its own untouched log; `claude` and `codex` keep only their CLI's named diagnostic keys (§3.162). `structured_marker()` is the other path, read before the scan: a verdict taken from a typed field of the CLI's own events (§3.161). `opencode` never receives `--format json` (a confirmed upstream hang); `ocr`/`omp`'s command construction was moved here unchanged from the adapter modules PR 9 later deleted. |
-| `dispatch.py` | The single entry point that replaced `legacy_dispatch.write_role_plan()` + `run_plan_file()` (and the one-step `plan.yaml` they wrote as a go-between) -- resolve a provider, build argv, run it, return exit code, a diagnostic tail, and a `DispatchClassification` (`COMPLETED`/`TRANSIENT`/`MODEL_UNAVAILABLE`) of the raw log. Owns the dev-vs-review dispatch timeout split (3600s / 900s, unchanged values, now sourced from `role_preamble.DEV_ROLES` directly instead of a the former framework-specific constant), and a per-role consecutive-empty streak (`DispatchTracker`). Owns no retry loop: retry policy lives at the call site that can read a classification and break out on a hard blocker (`plan.orchestrate`), since the dispatcher sees only an exit code. |
-| `role_prompt.py` | Builds the cycle-0 and fix-cycle task bodies for the dev role, replacing what the former framework's own role template used to fill in. Deliberately does NOT port dev-ralf's "your commit bodies ARE the squash message" line -- false here, where `gh_pr.generate_pr_summary()` builds the squash body from an LLM call over `git log`, not from commit bodies directly. |
-| `budget.py` | Declares each effort tier's turn budget as a literal (`low`=30 … `max`=200) instead of deriving it from `effort_base_turns[effort] * scope_multipliers[scope]` -- the same multiplication that produced the exact 23-turn review death §3.6-adjacent incidents trace to a missing `scope: large`. The literals equal what that formula already produced with `scope: large`, so this is a single-authority change, not a budget change. |
-| `env.py` | A denylist (not the former framework's from-scratch allowlist) of environment variables that would otherwise leak a PARENT agent session's identity into a spawned CHILD one -- `CLAUDE_CODE_SESSION_ID` and siblings, `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` (the same embedded-team spawning gate the former framework's own `env_isolation.py` denied, confirmed independently), and this project's own `DEV_RALF_*_MODEL`/`PLAN_RALF_*_MODEL` variables. |
+| `providers/` | One module per CLI tool, each registered in `registry.py`; `Provider` in `base.py` lists the methods. No method spawns the CLI or writes -- the session probes (`session_exists()`, `session_gap()`) read the tool's on-disk store. `diagnostic_text()` is `dispatch.py`'s marker-scan target: the tool's own status chatter with the role's own words redacted out, JSON-line providers via `redact_json_lines()`, every other provider via its own untouched log; `claude` and `codex` keep only their CLI's named diagnostic keys (§3.162). `structured_marker()` is the other path, read before the scan: a verdict taken from a typed field of the CLI's own events (§3.161). `opencode` never receives `--format json` (a confirmed upstream hang); `ocr`/`omp`'s command construction was moved here unchanged from the engine adapter modules PR 9 later deleted. |
+| `dispatch.py` | The single entry point that replaced the engine's two-step dispatch (write a one-step plan file, then run it) -- resolve a provider, build argv, run it, return exit code, a diagnostic tail, and a `DispatchClassification` (`COMPLETED`/`TRANSIENT`/`MODEL_UNAVAILABLE`) of the raw log. Owns the dev-vs-review dispatch timeout split (3600s / 900s, unchanged values, now sourced from `role_preamble.DEV_ROLES` directly), and a per-role consecutive-empty streak (`DispatchTracker`). Owns no retry loop: retry policy lives at the call site that can read a classification and break out on a hard blocker (`plan.orchestrate`), since the dispatcher sees only an exit code. |
+| `role_prompt.py` | Builds the cycle-0 and fix-cycle task bodies for the dev role, replacing what the engine's own role template used to fill in. Deliberately does NOT port dev-ralf's "your commit bodies ARE the squash message" line -- false here, where `gh_pr.generate_pr_summary()` builds the squash body from an LLM call over `git log`, not from commit bodies directly. |
+| `budget.py` | Declares each effort tier's turn budget as a literal (`low`=30 … `max`=200) instead of deriving it from `effort_base_turns[effort] * scope_multipliers[scope]` -- the same multiplication that produced the exact 23-turn review death traced to a missing `scope: large`. The literals equal what that formula already produced with `scope: large`, so this is a single-authority change, not a budget change. |
+| `env.py` | A denylist (not a from-scratch allowlist) of environment variables that would otherwise leak a PARENT agent session's identity into a spawned CHILD one -- `CLAUDE_CODE_SESSION_ID` and siblings, `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` (the embedded-team spawning gate), and this project's own `DEV_RALF_*_MODEL`/`PLAN_RALF_*_MODEL` variables. |
 | `worktree_guard.py` | Added because a layer of accidental isolation went away with the nested worktree: a review/scan/audit role now runs directly in the unit's own worktree, so nothing stops it from committing there the way a nested worktree with no merge-back wiring for that role used to. Captures `HEAD` + `git status --porcelain` once per STEP (a single dispatch, or a batch of dispatches sharing the worktree -- the initial reviewer batch, the recheck batch, the bugbot+compliance batch, `final_audit`; never `dev`/escalated-dev), and if either changed by the step's end, reverts with `git reset --hard` followed by `git clean -fd` (never `-x`/`-X`, so a `.gitignore`d path survives) and classifies every role the step ran `INCONCLUSIVE` rather than trusting any of their output, retried within the same `MAX_INCONCLUSIVE_ATTEMPTS` budget review/scan already carry (`## Open decisions (human)` → `guard-action`, revised by dev-ralf 0.25.0 -- docs/plans/01-1-model-spec-parser.md PR 10). |
 
 **Call-site conversions, one dispatcher for all three drivers.** `pr_cycle.run_role()`
 (reasona's own review/scan/fix loop), `orchestrate.dispatch_unit_cycle0()` (cycle-0), and
 `reasona/plan/orchestrate.py`'s `dispatch_role()` (`refine-plan`'s dev/review loop) all now
-call `reasona.agent.dispatch.run_role()` instead of the old plan.yaml-then-batch-run pair.
+call `reasona.agent.dispatch.run_role()` instead of the engine's plan-file-then-run pair.
 Each kept its own outward call signature during the conversion (`port`/`scope`/`title`/`files`
 accepted-and-ignored) specifically so the three conversions did not have to race on one shared
-signature; PR 9 dropped `port` everywhere once nothing needed it, and left the other three as
-documented dead parameters for a later cleanup.
+signature; PR 9 dropped `port` everywhere once nothing needed it, and a later cleanup dropped the
+other three.
 
-**What disappeared entirely, PR 9:** the `legacy` PyPI dependency and its two entry-point
-groups (`legacy.plugins`, `legacy.adapters`) from `pyproject.toml`; the modules
-`legacy_dispatch.py`, `legacy_config.py`, `plugin.py`, and `adapters/` (`ocr.py`/`omp.py` --
-their command-construction logic already lived on in `reasona/agent/providers/` from PR 2);
-`.reasona/legacy-template.yaml` and the `.gitignore` entries for it, `legacy.yaml`, and
-`.legacy/`; the `--port` CLI flag and every `port=` parameter it fed; and the per-unit-worktree
-`.legacy/legacy.yaml` reseeding `worktree.py`'s `_sync_reasona_config()` used to do on every
-call (nothing dispatched through `reasona.agent.dispatch` reads that file). `compile-plan`
-was narrowed rather than removed (`## Open decisions (human)` → `compile-plan-command`) -- it
-still parses, validates, and writes acceptance-criteria files, the parts of its old job every
-other stage of this pipeline still depends on; it no longer builds or writes a `plan.yaml`, and
-no longer touches `legacy.yaml` in any target repo.
+**What disappeared entirely, PR 9:** the engine's PyPI dependency and its two entry-point groups
+(plugins, adapters) from `pyproject.toml`; every module that called into the engine -- the
+dispatch wrapper, the engine-config writer, the hook plugin, and `adapters/` (`ocr.py`/`omp.py` --
+their command-construction logic already lived on in `reasona/agent/providers/` from PR 2); the
+engine's config template and seed files and their `.gitignore` entries; the `--port` CLI flag and
+every `port=` parameter it fed; and the per-unit-worktree reseeding of the engine's config that
+`worktree.py`'s `_sync_reasona_config()` used to do on every call. `compile-plan` was narrowed
+rather than removed (the migration plan's `compile-plan-command` decision) -- it still parses,
+validates, and writes acceptance-criteria files, the parts of its old job every other stage of this
+pipeline still depends on; it builds no dispatch plan file and writes no engine config.
 
 **What did NOT change.** `.reasona/reasona.yml` -- role-to-model resolution was always this
-project's own (`reasona/model_config.py`), and the former framework only ever received the resolved
+project's own (`reasona/model_config.py`), and the engine only ever received the resolved
 value. The RESULT-block parsing contract (`finding_adapter.py`), the file-handoff convention (a
 role's real output is the file its prompt names, never a return value), `cycle_gate`'s
 recheck/escalation/convergence logic, and every gate in `final_phase.py`/`ship_gate.py` are
@@ -3759,7 +2774,7 @@ role is asked to do or how its answer is judged.
 ## 3.38 The model-spec grammar had two divergent parsers -- a config-file spec silently laundered into an open decision
 
 **This section is the current, single authority for the `agent[:model[:effort]]` grammar and the
-dispatch failure contract.** The migration §3.37 records replaced the former framework's process-spawning
+dispatch failure contract.** The migration §3.37 records replaced the engine's process-spawning
 layer; it did not touch model resolution, which stayed this project's own
 (`reasona/model_config.py`, unchanged by that migration). This section records a defect found
 in that pre-existing layer, closed by `docs/plans/01-1-model-spec-parser.md` (ten PR units: PR 1-6,
@@ -3871,9 +2886,9 @@ boolean `,ocr` marker that bypassed the reviewer list entirely; an `ocr` element
 through the list and is merely *routed* under its own role name is the intended, still-current
 design.
 
-**CREDIT-BURN, closed by half.** §3.6 records CREDIT-BURN as the former framework's own defect: a role
-dispatch's model silently escalates on retry, with no way to turn it off from configuration. The
-self-provider migration (§3.37) removed the former framework's retry-escalation ladder entirely, and
+**CREDIT-BURN, closed by half.** CREDIT-BURN was the former dispatch engine's own defect (§3.37):
+a role dispatch's model silently escalated on retry, with no way to turn it off from configuration.
+The self-provider migration (§3.37) removed the engine's retry-escalation ladder entirely, and
 `reasona/plan/orchestrate.py`'s dispatch loop never changes the `model` value across
 attempts -- that half of CREDIT-BURN ("never silently swap the model") was closed by the
 migration itself, before this plan. But the migration also carried over nothing that watched for
@@ -3885,13 +2900,8 @@ budget was spent re-dispatching against it instead of halting. **PR 4 of this pl
 the second half landed** -- the exhaustion-marker scan and the 2nd-consecutive-empty streak
 described in `docs/INSTALL.md` §1.1.
 
-**Plan 01's decisions: which this plan superseded, which stand.**
-`docs/plans/01-native-agent-provider.md` is a completed, merged plan and, per this project's
-archive convention, nothing in it is edited once merged -- its own `## Open decisions (human)`
-section is left exactly as it was written, including entries this plan later answered
-differently. That means an operator who opens plan 01 and finds an entry answered there can be
-looking at a superseded answer without any signal inside plan 01 itself; this section is that
-signal, stated once, here:
+**The migration plan's decisions: which this plan superseded, which stand.** The migration plan
+(§3.37, "plan 01") settled six open decisions. This plan answered some of them differently:
 
 | Entry | Plan 01's answer | This plan's answer |
 |---|---|---|
@@ -3899,14 +2909,12 @@ signal, stated once, here:
 | `retry-policy` | left open, defaulted to no retry | resolved to a fourth shape neither of plan 01's own options named: the global default stays 0, but a call site that has classified a dispatch INCONCLUSIVE retries up to 3 attempts with a short backoff, and an exhaustion marker or 2nd-consecutive-empty is a hard blocker that never enters that loop -- see `docs/INSTALL.md` §1.1 |
 | `session-reuse` | (i) single-shot, no warmup | superseded to (iii), warm-once-and-resume -- implementation deferred to the sibling plan `docs/plans/01-2-session-reuse.md`, not this one |
 | `provider-scope` | (i) all seven providers | unchanged -- shipped on plan 01's own answer, not revisited here |
-| `compile-plan-command` | printed default-if-unresolved was (i); the answer plan 01 actually decided and shipped was **(iii)** -- name and CLI surface stayed `compile-plan`, only the internals became validation (`docs/plans/01-1-model-spec-parser.md:317`, and §3.37's own "What disappeared entirely, PR 9" paragraph above) | unchanged -- this plan only verified (iii) against the code, it did not decide it |
+| `compile-plan-command` | printed default-if-unresolved was (i); the answer plan 01 actually decided and shipped was **(iii)** -- name and CLI surface stayed `compile-plan`, only the internals became validation (§3.37's own "What disappeared entirely, PR 9" paragraph above) | unchanged -- this plan only verified (iii) against the code, it did not decide it |
 | `guard-action` | (i) revert, then classify the dispatch `ERROR` | **revised, and now landed**: PR 10 (`docs/plans/01-1-model-spec-parser.md`, merged into `origin/main`) reclassifies a tripped STEP `INCONCLUSIVE` instead of `ERROR`, scopes `worktree_guard.capture()`/`enforce()` to the whole step (one review/recheck/scan batch, or the single-role `final_audit` step; never `dev`/escalated-dev) rather than one dispatch, and retries every role the step ran under the SAME shared `MAX_INCONCLUSIVE_ATTEMPTS` budget `docs/INSTALL.md` §1.1 describes -- `reasona/agent/worktree_guard.py` ships exactly this today, still reverting via `git reset --hard` to the captured `HEAD` followed by `git clean -fd` |
 
 Every other divergence this plan found and did not change (e.g. sequential-vs-concurrent
 dispatch, now closed: `docs/plans/01-1-model-spec-parser.md` PR 9 landed the concurrent
-reviewer/recheck fan-out -- see §3.14.1) is recorded in that plan document itself, which -- unlike
-plan 01 -- is still open for its own PR units to edit until it, too, is fully merged and becomes
-an archive under this same convention.
+reviewer/recheck fan-out -- see §3.14.1) is recorded in that plan document itself.
 
 **Verified against a live CLI, not assumed.** `ocr review --help`, run directly in the session that
 wrote this section, lists `--model` and `--provider` among its flags and no
@@ -3920,8 +2928,8 @@ transcription of it.
 the plan that implemented it asked for, since the outcome alone loses the reasoning that made it
 worth doing and the reasoning behind the one thing that visibly did NOT change.
 
-**Decision history.** Plan 01 (`docs/plans/01-native-agent-provider.md`, `## Open decisions (human)`,
-`session-reuse`) originally answered (i) — "leave it out of this scope and keep single-shot", on the
+**Decision history.** Plan 01, the migration plan §3.37 records (its `session-reuse` open
+decision), originally answered (i) — "leave it out of this scope and keep single-shot", on the
 grounds that this project reassembles the whole context into the prompt on every cycle, so (its own
 words) "there is no live session to reuse". `docs/plans/01-1-model-spec-parser.md` (§*Plan 01's
 decisions*) is where that answer was revised: "**`session-reuse`: (i) → (iii).**" — plan 01's own
@@ -3934,11 +2942,10 @@ per-tool table), `reasona/agent/warmup.py`, `reasona/session_store.py`, and
 
 **The evidence.** Appendix A.1.1 above cites plan-ralf's own measurement of the cost of NOT reusing a
 session, back when this project's plan half (`reasona/plan/`) was still `reasona-plan`, running
-on the former framework's batch dispatch: "a fresh final review timed out; the same final **resumed** returned
-PASS in 213s." At the
-time, the fix was to restate context as prompt text instead of resuming a session, because the former framework's
-`legacy run` had no session to resume at all. Once this project's own provider layer replaced
-the former framework (§3.37) and each provider could carry a real `--resume`/`--conversation`/`exec resume`
+on the former dispatch engine's batch dispatch: "a fresh final review timed out; the same final
+**resumed** returned PASS in 213s." At the time, the fix was to restate context as prompt text
+instead of resuming a session, because the engine's batch run had no session to resume at all. Once
+this project's own provider layer replaced the engine (§3.37) and each provider could carry a real `--resume`/`--conversation`/`exec resume`
 flag, that same measurement became the argument FOR paying the warmup cost rather than continuing to
 restate context every cycle — the 213s-vs-timeout gap is the same gap `docs/plans/01-2-session-reuse.md`
 cites as its own motivating evidence.
@@ -4029,54 +3036,77 @@ any markdown-only PR touched a file near one, rather than on anything the PR its
 ```
 reasona/
 ├── docs/ARCHITECTURE.md      this document
-├── .legacy/legacy.yaml project config (model_fallback deliberately constrained, role_model_policy) — UNTRACKED, generated from
-│                             .reasona/legacy-template.yaml on every run (§3.15); placed here because it's the spot
-│                             find_seed_file() checks first (§3.5.3)
-├── .reasona/legacy-template.yaml  the committed half of the pair above — hand-maintained source, and the example an operator
-│                             copies to ~/.reasona/legacy-template.yaml
-├── .reasona/reasona.yml     model_config layer, `dev-models:` key -- `reasona/plan/` uses the SAME file's `plan-models:` key (Appendix A)
+├── docs/INSTALL.md
+├── reasona.yml.example
 ├── reasona/
 │   ├── cli.py                the actual `reasona` executable entry point ([project.scripts]) — the only place flags are actually entered
-│   ├── plan_compile.py       plan document → legacy plan.yaml compiler (dev's cycle-0 step, `only_index` for a single unit, workdir anchoring) (§3.11.2)
+│   ├── plan_compile.py       parses and validates a plan document into PR units (`only_index` for a single unit) (§3.11.2)
 │   ├── orchestrate.py        plan-unit execution — worktree creation, per-unit cycle-0 dispatch, dependency order, per-unit profiles (§3.11, §3.11.1)
 │   ├── worktree.py           one git worktree per PR unit, from before cycle-0 through squash-merge/cleanup (§3.11.1)
 │   ├── pr_cycle.py           reproduces worker.md — deterministic develop → review → bug+compliance scan driver (§3.5.4)
-│   ├── legacy_dispatch.py 1-step plan.yaml + `legacy run` — one synchronous role dispatch (§3.10)
 │   ├── acceptance.py         executable acceptance criteria — runs the manifest's acceptance: deterministically right before merge (§3.7.3)
-│   ├── structure_gate.py     structural judgment — file size, duplication, dependency direction, public-API growth (§3.7.2)
 │   ├── ship_gate.py          the single pre-merge verdict — review AND acceptance, logical AND; called FROM final_phase, with its own bounded dev-fix loop (§3.7.8, §3.9.4, §3.9.5)
 │   ├── final_phase.py        gh check → final phase (sync ↔ conflict-fix → final_audit passes → ship_gate ↔ acceptance-fix, re-verified as a round) → gh-pr → gh-review → squash-merge (§3.9, §3.12, §3.13)
-│   ├── gh_pr.py               `/gh-pr` port — issue → branch rename → push+create PR → structural validate/repair (§3.12)
-│   ├── gh_review_watch.py     `/gh-review`'s watcher ported near-verbatim — CI/compliance/bugbot GraphQL snapshot + classify (§3.13)
-│   ├── gh_review.py           `/gh-review`'s auto-fix loop — dispatch dev against actionable signals, one push per cycle, budget-bounded (§3.13)
+│   ├── gh_pr.py              `/gh-pr` port — issue → branch rename → push+create PR → structural validate/repair (§3.12)
+│   ├── gh_review_watch.py    `/gh-review`'s watcher ported near-verbatim — CI/compliance/bugbot GraphQL snapshot + classify (§3.13)
+│   ├── gh_review.py          `/gh-review`'s auto-fix loop — dispatch dev against actionable signals, one push per cycle, budget-bounded (§3.13)
 │   ├── cycles_log.py         per-cycle finding measurement (.reasona/log/cycles.jsonl) — the basis for attribution measurement (§3.7.6)
 │   ├── cycles_query.py       attribution/budget/AC-coverage queries — turns the log into judgment (§3.7.9)
 │   ├── memory.py             per-repo prior-observation notes generated from cycles.jsonl, file-scoped retrieval (§3.7.7)
 │   ├── prompt_profile.py     per-unit profile resolution + three-layer prompt lookup (§3.5.4, §3.7.10)
 │   ├── model_config.py       the per-role model priority chain (flag > env > project cfg > global cfg > fallback > default), CONDUCTOR-COLLAPSE audit trail
+│   ├── model_spec.py         the single authority for the `agent[:model[:effort]]` grammar (§3.38)
 │   ├── config_file.py        reasona's own two-layer cfg (~/.reasona → <workdir>/.reasona, reasona.yml)
-│   ├── ci_gate.py             local CI gate (ci.fast after every dev fix, ci.full before /gh-pr, ci.doc replaces either for markdown-only units) — B-5, §3.14.10, §3.40
-│   ├── open_decisions.py      the Open Decisions Gate — refuses an undecided plan entry before dispatch — B-1, §3.14.10
-│   ├── legacy_config.py   regenerates the target repo's .legacy/legacy.yaml from its template every run + role_model_policy sync (§3.5.3, §3.15)
+│   ├── ci_gate.py            local CI gate (ci.fast after every dev fix, ci.full before /gh-pr, ci.doc replaces either for markdown-only units) — B-5, §3.14.10, §3.40
+│   ├── ci_fix.py             bounded CI-fix rounds — hand dev a failing gate's output, re-run the gate
+│   ├── base_ci.py            whether a CI failure is the base's own rather than the unit's
+│   ├── merge_ci.py           post-merge CI verdicts for a finished `run-plan`
+│   ├── open_decisions.py     the Open Decisions Gate — refuses an undecided plan entry before dispatch — B-1, §3.14.10
 │   ├── finding_adapter.py    parser for the `||` text contract + the external-skill KV contract (`parse_kv_contract`)
+│   ├── fix_account.py        reads dev's own `fixed:` / `not fixed:` account of a fix cycle
 │   ├── cycle_gate.py         result-invariant verification (inherited from dev-ralf's cycle_gate.py)
 │   ├── recurrence_judge.py   prompt and answer parsing for pairing restated MUST_FIX with the previous cycle's (§3.275)
-│   ├── gate_check.py         the completion_signals(test_passes) entry point — merge/no-merge decision
+│   ├── role_preamble.py      the invariant preamble every dispatched role prompt opens with (§3.36)
+│   ├── session_store.py      per-plan, per-unit, per-role session-id store for resumed provider sessions (§3.39)
 │   ├── squash.py             squash-message builder + guard
 │   ├── ledger.py             per-plan, per-unit resume state (§3.11.3)
+│   ├── run_artifacts.py      moves a dispatch's previous artifacts aside; phase-first artifact names (§3.93)
+│   ├── run_lock.py           cross-process guard against two invocations racing on the same plan document
+│   ├── plan_doc.py / plan_doc_body.py / ship_plan.py   `reasona ship-plan` — plan-document preflight, PR/issue text, the ship path
+│   ├── plan_contract.py      the plan-contract check that holds a unit's merge when its branch rewrote a human decision
+│   ├── plan_history.py       every version of one plan document its stages saw, by who wrote it
+│   ├── plan_report.py        plan-level teardown reporting
+│   ├── plan_complete.py      `run_plan.plan_complete` — the operator's command once a plan has landed
+│   ├── report_calibration.py `reasona calibrate-report`
+│   ├── lifecycle.py          the operator's own commands at five points of a `run-plan`
+│   ├── env_section.py        `reasona.yml`'s `env:`
+│   ├── live_setting.py       a `reasona.yml` value read at start and again at each use
+│   ├── file_kind.py          what kind of file a path names, read from its extension
+│   ├── console.py            console progress reporting
+│   ├── build_info.py         which build of reasona is running
+│   ├── dashboard_server.py / dashboard_state.py / dashboard/index.html   `reasona dashboard` — local read-only snapshot server
 │   ├── _shell.py             the one subprocess-run helper every git/gh-calling module shares
-│   ├── plugin.py             pluggy hookimpl (on_pre_task_create, on_agent_spawned)
-│   ├── adapters/
-│   │   ├── ocr.py            OcrAdapter — registered via the legacy.adapters entry point
-│   │   └── omp.py            OmpAdapter — registered via the legacy.adapters entry point (shared by run-plan AND refine-plan)
-│   └── plan/                 the former standalone reasona-plan, merged in whole (Appendix A) — `reasona refine-plan`
+│   ├── agent/                role dispatch — one CLI process per role call (§3.37)
+│   │   ├── dispatch.py       the single entry point for one role dispatch
+│   │   ├── runner.py         runs one external CLI process with a wall-clock timeout
+│   │   ├── role_prompt.py    task bodies for the dev role — cycle-0 and fix cycles
+│   │   ├── warmup.py         warms one role's session on its resolved tool (§3.39)
+│   │   ├── env.py            environment-variable filtering for a spawned CLI process
+│   │   ├── exhaustion.py     waits out a dispatch that failed on something time clears
+│   │   ├── worktree_guard.py detects and reverts a change a read-only role left in its worktree
+│   │   └── providers/        one module per CLI (agy, claude, codex, cursor, muse, ocr, omp, opencode), base.py, registry.py
+│   ├── reference/            packaged prompts/<profile>/ (go-dev, python-dev, rust-dev) + templates/<role>.md
+│   └── plan/                 the former standalone reasona-plan, merged in whole (Appendix A) — `reasona refine-plan`, `reasona make-prd`
 │       ├── orchestrate.py    dev↔review(s)↔final-audit convergence loop over ONE plan document (no PR units, no worktrees per unit)
 │       ├── roles.py          prompt builders (file-based templates) + RESULT-block parsers
-│       ├── report.py / state.py / parse_plan.py / check_plan.py / finding_key.py / format_gate.py
+│       ├── make_prd.py       `reasona make-prd`
+│       ├── report.py / state.py / parse_plan.py / check_plan.py / finding_key.py / format_gate.py / doc_move_check.py
+│       ├── prompt_profile.py plan's own three-layer prompt lookup
 │       ├── model_config.py   plan's own 3-role resolver (dev/review/final_audit), separate defaults/env namespace from reasona/model_config.py
 │       └── reference/        packaged plan-format.md + prompts/default-plan/*.md (force-included in the wheel)
 ├── pyproject.toml
 └── tests/
+    ├── agent/                tests for reasona/agent/
     └── plan/                 tests for reasona/plan/ — mirrors its module layout 1:1
 ```
 
@@ -4084,42 +3114,34 @@ reasona/
 
 `reasona-plan` (the `plan-ralf` successor, the upstream PRD/plan-authoring layer this project
 consumes) started as a separate installable package/repository because it could not import this
-one. Both projects' own `config_file.py`/`legacy_config.py` were designed from day one to share
+one. Both projects' own `config_file.py` was designed from day one to share
 `~/.reasona/reasona.yml` (`dev-models:`/`plan-models:` namespaced siblings, same file) and
 `.reasona/log/{dev,plan}/` (same top-level boundary, tool-name-segmented). Merged into this package
 so `reasona run-plan` and `reasona refine-plan` (the former `reasona-plan run`) are one
 installed CLI, one test suite, one architecture doc.
 
 **What changed mechanically**: `reasona_plan/`'s 17 modules moved under `reasona/plan/`
-(import paths rewritten `reasona_plan.*` → `reasona.plan.*`). `config_file.py`,
-`legacy_dispatch.py`, and `legacy_config.py` were genuinely unified (deleted from
-`reasona/plan/`, not duplicated) rather than moved, since reading them side by side confirmed
-they were functionally identical modulo one role-name mapping:
+(import paths rewritten `reasona_plan.*` → `reasona.plan.*`). `config_file.py` and the
+role-dispatch modules were genuinely unified (deleted from `reasona/plan/`, not duplicated) rather
+than moved, since reading them side by side confirmed they were functionally identical modulo one
+role-name mapping:
 
 - `config_file.model_for(role, cfg, *, models_key="dev-models")` gained the `models_key` parameter;
   `reasona.plan.model_config` passes `models_key="plan-models"` explicitly, every dev call site
   keeps the default and is unaffected.
-- `legacy_config.sync_role_model_policy(legacy_yaml_path, resolved, *, role_map=
-  LEGACY_ROLE_TO_PRIMARY_CONFIG_ROLE)` gained the `role_map` parameter for the same reason:
-  it previously hardcoded dev's own the former framework-role→config-role translation internally, which could
-  not represent plan's disjoint role set. `reasona.plan.orchestrate` now passes its own
-  `PLAN_LEGACY_ROLE_TO_CONFIG_ROLE = {"dev": "dev", "plan_reviewer": "review"}`.
-- **`reasona-plan`'s own the former framework review role was renamed `reviewer` → `plan_reviewer`.**
-  `role_model_policy` maps ONE the former framework role name to ONE YAML block; reasona's own `review`
-  role already occupies the `reviewer` key. Sharing it between two tools that could resolve to
-  different adapters would make each tool's own sync silently clobber the other's the moment they
-  ever diverged (they happened to already agree, `claude` both places, which is exactly the kind of
-  coincidence that hides a real design bug until it doesn't). `plan_reviewer` is a new, disjoint
-  the former framework role name — reasona-plan's own `orchestrate.dispatch_role()` calls now dispatch
-  `role="plan_reviewer"` instead of `role="reviewer"`, and the committed `.reasona/
-  legacy-template.yaml`'s `role_model_policy` carries both `reviewer:` (reasona's own) and
-  `plan_reviewer:` (this) as separate blocks.
-- `model_config.py` (7 dev roles vs. 3 plan roles, different env-var namespaces,
-  `LEGACY_ROLE_TO_PRIMARY_CONFIG_ROLE` vs. `PLAN_LEGACY_ROLE_TO_CONFIG_ROLE`) and
+- **`reasona-plan`'s own review role was renamed `reviewer` → `plan_reviewer`.** reasona's own
+  `review` role already used the dispatch role name `reviewer`, and the dispatch engine reasona
+  used at the time keyed its per-role provider policy by that name. Sharing it between two tools
+  that could resolve to different adapters would make each tool's own sync silently clobber the
+  other's the moment they ever diverged (they happened to already agree, `claude` both places,
+  which is exactly the kind of coincidence that hides a real design bug until it doesn't).
+  `plan_reviewer` is a new, disjoint role name — `reasona.plan.orchestrate`'s dispatch calls use
+  `role="plan_reviewer"` instead of `role="reviewer"`.
+- `model_config.py` (7 dev roles vs. 3 plan roles, different env-var namespaces) and
   `prompt_profile.py` (different default profile, `rust-dev` vs. `default-plan`) stayed genuinely
   separate — different role vocabularies, no shared behavior to unify.
-- `adapters/omp.py` unified the same way `config_file.py` did — the two `OmpAdapter` classes were
-  byte-identical except docstring project-name text.
+- The `omp` adapter unified the same way `config_file.py` did — the two `OmpAdapter` classes were
+  byte-identical except docstring project-name text (`reasona/agent/providers/omp.py` today).
 - `cli.py` was NOT moved. `reasona/cli.py` gained a `refine-plan` subparser
   (`_cmd_refine_plan()`) mirroring the former standalone `reasona-plan run` subcommand's arguments
   one-for-one; the standalone `reasona_plan.cli` module (and its own `main()`/`build_parser()`)
@@ -4145,22 +3167,19 @@ than independent design.
 
 ### A.1 Bootstrap: reuse reasona's simplifications, don't re-derive them
 
-`reasona` already ported `dev-ralf`'s raw external-CLI dispatch (`run.py` + Monitor + PTY +
-session `--resume`) into a batch `legacy run <one-step-plan.yaml>` call
-(`reasona/legacy_dispatch.py`). That module's own docstring documents the measurement that
-justified it: bootstrap is ~1% of a role's runtime, and the raw-CLI machinery it replaced carried
-three real defects (a spawner that never came up, an orchestrator that self-stopped on quiescence, a
-completion-detection path that raised on a non-serializable field). This project reused that same
-module structure near-verbatim (`reasona_plan/legacy_dispatch.py`) rather than re-evaluating
-raw-CLI dispatch from scratch — the tradeoff already proved out for one product in this family, and
-plan-ralf's roles (dev/review/final_audit) are the same shape of "one role, one prompt, one
-artifact" as dev-ralf's.
+`reasona` had already replaced `dev-ralf`'s raw external-CLI dispatch (`run.py` + Monitor + PTY +
+session `--resume`) with a batch call into the dispatch engine it used at the time. This project
+reused that same dispatch module structure near-verbatim rather than re-evaluating raw-CLI dispatch
+from scratch — the tradeoff already proved out for one product in this family, and plan-ralf's
+roles (dev/review/final_audit) are the same shape of "one role, one prompt, one artifact" as
+dev-ralf's. Both halves now dispatch through `reasona/agent/` (§3.37).
 
 #### A.1.1 What batch dispatch costs plan-ralf specifically: session reuse
 
 dev-ralf/plan-ralf's own dispatch design relies on `--resume`/session ids so a role can be
-re-dispatched cheaply on a later cycle, remembering its own prior turns. `legacy run` has no
-session to resume — every dispatch is a fresh process (same as reasona's own role dispatch).
+re-dispatched cheaply on a later cycle, remembering its own prior turns. The batch dispatch had no
+session to resume — every dispatch was a fresh process (same as reasona's own role dispatch at the
+time; §3.39 records the later session reuse).
 This matters more for plan-ralf than for dev-ralf, because plan-ralf's **confirm+regression mode**
 (roles.md) explicitly depends on a reviewer/final-audit role "remembering" its own prior findings so
 it does not re-scan a whole plan from scratch every cycle (measured in plan-ralf's own
@@ -4183,9 +3202,9 @@ reasona's `pr_cycle.py` convention: "the role's actual output is the artifact fi
 dispatch return value" — for a dev-ralf role, that artifact is a code diff on disk. plan-ralf's
 `dev`/`consolidate` roles have the same shape (the plan file, edited in place, is the artifact). Its
 `review`/`final_audit` roles have **no file edit at all** — their entire output is the
-machine-parseable RESULT block (`VERDICT: PASS|FAIL` + BLOCKING/NON_BLOCKING). Trusting `legacy
-run`'s own summarised return text for that block is not safe (the former framework's own summarisation is not
-guaranteed to preserve an exact multi-line block verbatim), so every prompt in `roles.py` explicitly
+machine-parseable RESULT block (`VERDICT: PASS|FAIL` + BLOCKING/NON_BLOCKING). Trusting the batch
+dispatch's own summarised return text for that block is not safe (nothing guaranteed the summary
+preserves an exact multi-line block verbatim), so every prompt in `roles.py` explicitly
 instructs the role to **write its RESULT to a named file**, and `orchestrate.dispatch_role()` reads
 that file back after the dispatch returns — the same "artifact is truth, not the return value"
 principle, just applied to a text block instead of a diff.
@@ -4252,18 +3271,17 @@ docstring table for the summary — this section adds the "why" for two non-obvi
 ### A.6 What was deliberately NOT ported
 
 - `tools/run.py`'s PTY/pgid/process-tree/leaked-fd-drain machinery — pure dispatch plumbing that
-  `legacy_dispatch.py`'s `subprocess.run(..., timeout=...)` call already subsumes (a `legacy
-  run` invocation is not a long-lived TUI process the way a raw `claude -p --output-format
-  stream-json` session is).
+  the batch dispatch call already subsumed at the time. §3.37 later ported `run.py` as
+  `reasona/agent/runner.py`.
 - `tools/render_claude.jq` — live stream-json rendering for a Monitor watching a raw CLI's stdout.
-  There is no raw per-event stream to render once `legacy run` owns the dispatch; the role's
-  result is read back from the artifact file after the dispatch completes, not observed live.
+  There was no raw per-event stream to render under the batch dispatch; the role's result was read
+  back from the artifact file after the dispatch completed, not observed live.
 - Per-role CREDIT-BURN / rate-limit-object detection (dispatch.md's `"status":"allowed"` vs.
   `overageStatus` telemetry parsing) — that detection reads raw stream-json events a specific CLI
-  tool emits, which `legacy run` does not surface at this layer. reasona's own
-  `legacy_dispatch.py` does not replicate this either; a dispatch failure here surfaces as a
-  non-zero `legacy run` exit code or a missing/unparseable result artifact, handled generically
-  rather than classified into "real exhaustion" vs. "healthy telemetry".
+  tool emits, which the batch dispatch did not surface at this layer. A dispatch failure surfaced as
+  a non-zero exit code or a missing/unparseable result artifact, handled generically rather than
+  classified into "real exhaustion" vs. "healthy telemetry". §3.38 records the exhaustion
+  classification added later (`DispatchKind.MODEL_UNAVAILABLE`).
 
 ### A.8 Source-level review — confirmed gaps closed
 
@@ -4320,15 +3338,13 @@ escalation-drop or recurrence check.
   `_drive_format_gate`, didn't check `dr.result` at all and just kept re-running the gate against an
   unfixed plan). Both now retry once before raising `AbortRun`, same as the main blocking-fix path
   already did.
-- **B-4 (concurrent reviewers could race each other's teardown).** See
-  `orchestrate._make_reviewer_worktree()`'s own docstring for the full mechanism -- summary:
-  `legacy run` doesn't propagate `--port` to its own subprocess and leaves its server detached, so
-  `legacy stop` in one reviewer's `finally` clause could reap a still-running sibling's server
-  when N>1 reviewers shared one `cwd`. Concurrent `review_all()` dispatch now gives each reviewer its
+- **B-4 (concurrent reviewers could race each other's teardown).** The batch dispatch at the time
+  left a detached server per `cwd`, so one reviewer's teardown could stop a still-running sibling's
+  server when N>1 reviewers shared one `cwd`. Concurrent `review_all()` dispatch now gives each reviewer its
   own throwaway `git worktree` (git repos only; a non-git `--workdir` falls back to sequential
   dispatch rather than trusting an unisolated race).
 - **B-5 (a dispatch failure was indistinguishable from "wrote nothing").** `dispatch_role()`
-  discarded `run_plan_file()`'s `DispatchResult` entirely. It now retries once on a non-zero exit
+  discarded the dispatch's `DispatchResult` entirely. It now retries once on a non-zero exit
   with no artifact, and if the artifact still doesn't exist, returns `[dispatch failed] exit=<n>
   stderr_tail=<...>` instead of an empty string -- `parse_review_result`'s unparseable fallback still
   fires (correctly), but the reason is now visible in logs/reports instead of silently absent.
@@ -4429,57 +3445,11 @@ Real-world collision risk was low (a human-written slug rarely takes the literal
 `escalated:` matched), and `_plan_escalated_keys()` reads that field instead of the unfiltered
 `keys`.
 
-### A.10 `legacy_config.py` — a new port, not present in the initial build
-
-The initial build had no `legacy.yaml` handling at all: `orchestrate.run()` dispatched straight
-into `legacy_dispatch`, silently depending on whatever `legacy.yaml` already sat in `--workdir`
-(placed there by reasona, or by an operator) already declaring `role_model_policy` entries for
-reasona-plan's own two the former framework roles (`dev`, `reviewer` at the time -- renamed `plan_reviewer`
-during the reasona merge, see the merge summary above). `role_model_policy` doubles as
-the former framework's task-create ROLE ALLOWLIST (`POST /tasks` returns HTTP 400 for any role absent from it)
--- a repo that only ever ran reasona before (roles `backend`/`reviewer`/`bugbot`/`compliance`/
-`final_audit`/`ocr_reviewer`) already covers `reviewer` but NOT `dev`, so the first reasona-plan run
-against such a repo would hard-block on `dev`'s very first dispatch (the consolidation pass), with no
-clearer signal than a generic role-unavailable error.
-
-This was found while tracing the real incident that produced `reasona.legacy_config`'s own
-regeneration fix (this document's own §3.15): the SAME class of staleness applies here, just crossing
-between the two sibling tools instead of across a version boundary of one of them. **Fixed** by
-porting `reasona.legacy_config` near-verbatim as `reasona_plan/legacy_config.py` (later
-unified back into the single `reasona/legacy_config.py` during the merge): `ensure_legacy_
-yaml()` regenerates a target repo's `.legacy/legacy.yaml` from its resolved template
-(project-local `<workdir>/.reasona/legacy-template.yaml`, then global) on every `run()` call, and
-`sync_role_model_policy()` then patches the `dev`/`reviewer` `provider:` values to match what
-`model_config.resolve_all()` just resolved. Wired at the top of `orchestrate.run()`, right after
-model resolution, before any role is dispatched.
-
-**Role-set difference from reasona's port.** `--review` allows more than one independent
-reviewer with potentially different adapters (cross-vendor independence, §A.4); `role_model_policy.
-reviewer.provider` can only hold one value, so `sync_role_model_policy()` here takes a `resolved`
-dict keyed directly by the former framework role name (`"dev"`, `"reviewer"`) rather than by a config-role
-indirection, and `orchestrate.run()` passes `resolved["review_all"][0]` (the first resolved
-reviewer) as the `"reviewer"` entry -- correct for the allowlist-membership purpose this incident
-depended on (the role's mere presence, not its declared provider), secondary for the
-retry-escalation purpose the field otherwise serves. (Post-merge: `sync_role_model_policy()` now
-takes an explicit `role_map` parameter instead of a hardcoded translation, and this project's own
-`resolved` dict is keyed by CONFIG role name — `"dev"`/`"review"` — same as reasona's own,
-translated to `"dev"`/`"plan_reviewer"` via `PLAN_LEGACY_ROLE_TO_CONFIG_ROLE`. See the merge
-summary at the top of this appendix.)
-
-**A repo running both reasona and reasona-plan needs ONE project-local `.reasona/
-legacy-template.yaml` declaring the union of both role sets** -- each tool's own template only
-lists its own roles, and regeneration replaces the file's role list outright rather than merging it
-with whatever the other tool last wrote. Post-merge, this is no longer two separate templates an
-operator has to reconcile by hand — `reasona`'s own committed `.reasona/legacy-template.yaml`
-already carries the union (§4's directory tree above).
-
 ### A.11 Runtime state moved from `.tmp/plan-ralf/` to `.reasona/plan/`
 
 `orchestrate.paths_for()` used to root every runtime artifact (`state.json`, `cycles.jsonl`,
-`draft.orig.md`, per-role logs) at `<workdir>/.tmp/plan-ralf/<plan_name>/`. Once §A.10's
-`legacy_config` port made this project share `<workdir>/.reasona/` with reasona (both tools
-now regenerate the SAME `.legacy/legacy.yaml` from a project-local `.reasona/
-legacy-template.yaml`), keeping runtime state under a completely different root (`.tmp/` here,
+`draft.orig.md`, per-role logs) at `<workdir>/.tmp/plan-ralf/<plan_name>/`. Once this project
+shared `<workdir>/.reasona/` with reasona (§A.3), keeping runtime state under a completely different root (`.tmp/` here,
 `.reasona/log/` -- now `.reasona/dev/`, see this document's own §3.11.3 -- there) was an unnecessary
 second convention for an operator working across both tools to keep straight, on a repo
 (`target-repo`) that runs both against the same `--workdir`.
@@ -4490,28 +3460,6 @@ reasona) is what keeps the two tools' state from ever colliding, not a different
 directory. This project's own state has no PR-unit sublevel to begin with (the whole plan document is
 one dev<->review unit, not decomposed per PR the way reasona's execution is), so it stops one
 level shallower than reasona's own layout.
-
-### A.12 Per-reviewer worktrees need their own copy of the the former framework template too
-
-`_make_reviewer_worktree()` (§A.5, B-4) creates a throwaway `git worktree` per
-concurrently-dispatched reviewer purely for `legacy run`/`legacy stop` isolation.
-`dispatch_role()` runs `legacy run` with `cwd=wt`, not `paths.repo_root` -- the former framework's own
-seed-file lookup resolves relative to THAT directory. `.reasona/` is gitignored in every target
-repo, so the plain `git worktree add` that creates `wt` never carries `paths.repo_root`'s
-`.legacy/legacy.yaml` (or the `.reasona/legacy-template.yaml` it was regenerated from)
-across on its own -- the identical class of gap `reasona.worktree._sync_reasona_config()` closes
-for reasona's own per-PR-unit worktrees (this document's own §3.16, found via a real incident on
-`target-repo`).
-
-**Fixed**: `_make_reviewer_worktree()` now copies `.reasona/legacy-template.yaml` from
-`paths.repo_root` into `wt` and calls `legacy_config.ensure_legacy_yaml(wt)` to regenerate
-`.legacy/legacy.yaml` + the root symlink there, right after the worktree is created. Narrower
-than reasona's fix -- only the template needs copying, not `reasona.yml`/`prompts/` -- because
-`review_prompt()`'s own `prompt_profile.resolve()` call always resolves against `paths.workdir`,
-never `wt`; prompt/model config resolution never touches the throwaway directory, only the actual
-`legacy run` dispatch does. `final_review()` needs none of this: it never passes `cwd=`, so its
-dispatch always runs against `paths.repo_root` directly, which already carries its own regenerated
-`.legacy/legacy.yaml` from `orchestrate.run()`'s own top-of-function call.
 
 ### A.13 `model_config.write_resolved_config()` removed -- dead code, no caller ever existed
 
@@ -4530,7 +3478,7 @@ into a worktree" -- `.reasona/dev/` became `.reasona/log/dev/`.
 
 This project has no per-PR-unit worktrees and no `cycles.jsonl`/memory equivalent, so the data-loss
 bug itself does not apply here -- `_make_reviewer_worktree()`'s throwaway per-reviewer worktrees
-(§A.12) are removed right after each dispatch, never holding anything of this project's own that
+(§A.8.2, B-4) are removed right after each dispatch, never holding anything of this project's own that
 needs to survive past that. Renamed `.reasona/plan/` to `.reasona/log/plan/` anyway, purely so the
 two sibling tools share the same boundary NAME on a repo that runs both (`target-repo`) --
 an operator reading this document for what `.reasona/log/` means gets the same answer regardless of
@@ -4544,19 +3492,16 @@ production despite passing local verification before adoption) and, in the same 
 (Oh My Pi) as a new supported CLI, in both `dev-ralf` and `plan-ralf`'s own `reference/dispatch.md`.
 
 The `opencode`/`kilo` revert itself does not port -- dev-ralf's `reference/dispatch.md` documents a
-raw external-CLI dispatch mechanism (its own warmup/session/Monitor management) `legacy_dispatch.
-py` replaces entirely with `legacy run` batch calls; the former framework's own adapter layer owns CLI
-invocation, not this project. Neither `opencode` nor `kilo` appears anywhere in this project's own
-code.
+raw external-CLI dispatch mechanism (its own warmup/session/Monitor management). At the time, the
+dispatch engine's own adapter layer owned CLI invocation, not this project. Neither `opencode` nor
+`kilo` appeared anywhere in this project's own code.
 
-`omp` support DOES port, the same mechanism reasona's own `adapters/ocr.py` already established
-(this document's own §3.29 for the full rationale): confirmed absent from the installed the former framework
-3.15.1 adapter registry, `reasona_plan/adapters/omp.py` was a new `CLIAdapter` subclass registered
-under the `legacy.adapters` entry-point group (unified into `reasona/adapters/omp.py` during
-the merge, since the two classes were byte-identical). Deliberately single-shot, never `--resume` --
-this project's own dispatch design already establishes that no cross-call session exists here for
-ANY adapter to reuse (§A.1.1), so `omp.py` runs `omp` exactly once per spawn with the complete
-prompt and never sends `--mode json` or `--resume`.
+`omp` support DOES port, the same way reasona's own `ocr` adapter did (§3.29 for the full
+rationale): `reasona_plan`'s new `omp` adapter was byte-identical to reasona's and was unified into
+one during the merge (`reasona/agent/providers/omp.py` today). It was deliberately single-shot,
+never `--resume` -- no cross-call session existed then for ANY adapter to reuse (§A.1.1), so `omp`
+ran exactly once per spawn with the complete prompt and never received `--mode json` or `--resume`.
+§3.39 records the later session reuse.
 
 ### A.16 The plan half gets a worktree and a guard -- the reviewer-worktree docstring's retired premise
 
@@ -6174,15 +5119,16 @@ by §3.95: `ocr` is now written too; only the argv pointer stays conditional on 
 once; §3.64/§3.65 kept chasing consequences of the same underlying design (a role's account living
 in a separate, re-writable artifact). Asked directly what the actual fix would look like, tracing
 the file-handoff convention's own history settled it: `2f804b5` (this project's founding commit)
-introduced it explicitly to work around `legacy run`'s own subprocess boundary -- "the agent is
-made to write its result to a file, and that file is read back as the result" -- because the former framework,
-a third-party task runner, gave the caller no other way to retrieve an agent's final answer.
-`docs/plans/01-native-agent-provider.md` (the plan that later replaced the former framework with this project's
-own direct CLI dispatch) inherited the convention as a given premise rather than re-examining it --
-even though native dispatch, unlike the former framework, captures the agent's own log directly and already had
+introduced it explicitly to work around the subprocess boundary of the third-party task runner
+reasona dispatched through at the time -- "the agent is made to write its result to a file, and
+that file is read back as the result" -- because that runner gave the caller no other way to
+retrieve an agent's final answer. The migration plan that later replaced the runner with this
+project's own direct CLI dispatch (§3.37) inherited the convention as a given premise rather than
+re-examining it -- even though native dispatch, unlike the runner, captures the agent's own log
+directly and already had
 `provider.extract_result()` implemented for every provider, proven working end-to-end for `ocr`
 (a tool with no write access at all) since the day that path was added. The file-write was never
-reconsidered once its original reason (the former framework) was gone.
+reconsidered once its original reason (the runner) was gone.
 
 **Verified empirically before touching anything.** Two live `claude -p --output-format stream-json`
 dispatches, run directly against the real CLI: a 60-item (~12KB) and a 240-item (~100KB) synthetic
@@ -7362,7 +6308,7 @@ reading as review's fix history. `gh_pr.generate_pr_summary()` and
 scope, since it runs after the last round has finished and has no round of its own.
 
 `_run_dev_fix()` gains `phase`/`name_scope` parameters (`name_scope` to avoid colliding with `run_role()`'s
-own dead earlier-architecture `scope` parameter, still accepted and still immediately discarded) and computes its
+own `scope` parameter at the time, a dead one that a later cleanup removed) and computes its
 own escalation suffix — `("escalate",)` when `escalated_model is not None` — rather than encoding it in the
 identity `label` alone, which already distinguished `"backend"`/`"backend-escalated"` before this PR.
 `_correct_incomplete_evidence()` carries the correction ordinal `idx` it already assigned into an
@@ -7798,9 +6744,9 @@ one live `gh pr view` call it costs only happens on the rare path every other ch
 
 §3.5.0's "Actual rollout" account already found, once, that `bugbot`'s measured dev-ralf value is
 `claude:opus:high`, not `model_config.py`'s own hardcoded `("deepseek-v4-pro", "kilo", "high")` --
-and corrected `legacy.yaml`'s static `role_model_policy.bugbot.provider` to match. That fix
-targeted the wrong file: `legacy.yaml` was a generated artifact of a dependency this project has
-since removed outright (PR 9, `docs/plans/01-native-agent-provider.md`); `model_config._DEFAULTS`
+and corrected the dispatch engine's static per-role provider entry for `bugbot` to match. That fix
+targeted the wrong file: the engine's config was a generated artifact of a dependency this project
+has since removed outright (§3.37); `model_config._DEFAULTS`
 itself, the actual source `resolve()` reads a role's fallback from, kept the old value the whole
 time. `docs/INSTALL.md`'s own defaults table said as much in plain language: `bugbot |
 kilo:deepseek-v4-pro:high | kilo is not a registered provider -- set this explicitly` --
@@ -17009,8 +15955,8 @@ Each was deleted or replaced:
 - A behavior a check stood for is now run instead: the issue and the PR carry one title, and ship-plan's
   `--gh-unresolved` beats `ship_plan.gh_unresolved` in the file read beside it. The decision-names case is
   an inline section.
-- A check that only guarded a removal (`_split_composite`, `turn_budget`, `--port`, `legacy.yaml`, the
-  `the former framework-Task` trailer) is deleted. Nothing in the code produces the removed thing.
+- A check that only guarded a removal (`_split_composite`, `turn_budget`, `--port`, the former dispatch
+  engine's config file and its task-id commit trailer) is deleted. Nothing in the code produces the removed thing.
 - `NOT_ON_DOCUMENT_PATH` and the two tests that walked `run_gh_pr()`'s source against it are deleted
   (§3.57 recorded them). Nothing but those tests read the mapping. What this gives up: a step added to
   `run_gh_pr()` no longer fails a test until someone decides whether ship-plan needs it.
@@ -17026,3 +15972,35 @@ excerpt and raises nothing.
 Tests: `tests/test_gh_pr.py` (the issue and the PR carry one title), `tests/test_cli.py` (ship-plan's
 `--gh-unresolved` wins over the file), `tests/plan/test_report.py` and `tests/plan/test_check_plan.py` (an
 entry that names the tag in prose is not an escalation).
+
+## 3.383 The last traces of the former dispatch engine are removed
+
+§3.37 replaced the external dispatch engine, but its interface stayed behind. Parameters that fed it were
+still accepted and then ignored, comments explained the code through it, and this document described it
+as the execution substrate.
+
+What changed:
+
+- `plan_compile.compile_plan_units()` takes no `description`, `dev_role`, `dev_model`, `dev_flag`,
+  `policy_flags` or the switch that wrote the engine's config file. `policy_flags` is gone from `run_plan()`, `complete_plan()`,
+  the unit scheduler and `dispatch_unit_cycle0()` too. `plan_name` stays: it names the acceptance-file
+  directory.
+- `pr_cycle.run_role()` takes no `title`, `scope` or `files`, and neither do its callers and the
+  parameters that only fed them. `_dispatch_reviewer_set()`'s `title_suffix` is now `fan_out`; it picks
+  the recheck file-name suffix.
+- **Behavior change:** `compile-plan` no longer accepts `--plan-name`, `--description` or the role flags
+  (`--dev`, `--review`, `--recheck`, `--bugbot`, `--compliance`, `--final-audit`). It ignored all of them;
+  passing one is now an argparse error. `run-plan` keeps its role flags.
+- The backlog-only prompt's opening sentence lives once, as `gh_review.BACKLOG_ONLY_PROMPT_PREFIX`, and
+  `ship_plan` reads it from there. The ast test §3.382 kept for it is deleted.
+- Comments and docstrings state the current reason alone. In this document, §0–§2 and §4 describe the
+  current structure, and the sections whose whole subject was the engine are deleted: §3.1, §3.2, §3.3,
+  §3.5.2, §3.5.3, §3.6, §3.7.5, §3.8.1, §3.8.4–§3.8.7, §3.10, §3.14.2, §3.15, §3.21, §3.27, §3.28,
+  §3.30, A.10 and A.12. Decision records that still hold keep their incident and measurement, with the
+  engine unnamed; §3.20 now carries the root cause §3.21 held. `docs/plans/01-native-agent-provider.md`,
+  the plan of the §3.37 migration, is deleted. This is the one time earlier §3 sections were rewritten.
+
+Tests: `tests/test_ship_plan.py` (the fix-role adapter accepts an unchanged file on a backlog-only
+cycle), `tests/test_gh_review.py` (the backlog-only prompt opens with `BACKLOG_ONLY_PROMPT_PREFIX`),
+`tests/test_cli.py` (`--dev` still reaches `run_plan()`), and the `run_role` fakes across the suite,
+which now take no `title`, `scope`, `files` or `port`.

@@ -186,21 +186,6 @@ def test_write_acceptance_can_be_disabled(tmp_path):
     assert not plan_compile.acceptance_path(tmp_path, "pr-1", plan_name="s").exists()
 
 
-def test_legacy_legacy_kwargs_are_accepted_and_ignored(tmp_path):
-    """`plan_name`/`description`/`dev_role`/`dev_model`/`dev_flag`/
-    `write_legacy_yaml`/`policy_flags` are call-site compatibility only
-    (PR 6, docs/plans/01-native-agent-provider.md) -- passing them must not
-    raise, and must not write a `legacy.yaml` anywhere."""
-    units = compile_plan_units(
-        PLAN, plan_name="sample", description="test plan", dev_role="backend",
-        dev_flag="opus", write_legacy_yaml=True, policy_flags={"bugbot": "codex:o1:max"},
-        workdir=tmp_path,
-    )
-    assert len(units) == 2
-    assert not (tmp_path / "legacy.yaml").exists()
-    assert not (tmp_path / ".legacy").exists()
-
-
 @pytest.mark.parametrize("path", [
     "crates/x/src/lib.rs",       # the entry itself
     "crates/x/src/deep/mod.rs",  # below a directory entry

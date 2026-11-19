@@ -3059,7 +3059,7 @@ def test_a_remediation_unit_hands_its_own_unit_to_cycle0(tmp_path):
     _run_units_concurrently(
         units=[up], job=1, workdir=_repo(tmp_path), plan_name="testplan", plan_text="",
         resolved=_RESOLVED, log_base=tmp_path / "run", base="origin/main", ship=False, merge=False,
-        skip_dev=False, dev_flag=None, policy_flags=None, gh_review_max_wait_seconds=None,
+        skip_dev=False, dev_flag=None, gh_review_max_wait_seconds=None,
         ensure_worktree_fn=_fake_ensure_worktree, remove_worktree_fn=_fake_remove_worktree,
         dispatch_cycle0_fn=cycle0, run_pr_cycle_fn=cycle_fn, ship_gate_fn=ship_fn,
         final_stage_fn=None, sync_cycle_fn=None, warm_sessions_fn=_fake_warm_sessions,
@@ -5374,7 +5374,7 @@ def _run_one(tmp_path, workdir, cycle_fn, *, base="origin/main", command_scan=No
     return _run_units_concurrently(
         units=[_up("complete-1")], job=1, workdir=workdir, plan_name="testplan", plan_text="",
         resolved=_RESOLVED, log_base=tmp_path / "run", base=base, ship=False, merge=False,
-        skip_dev=False, dev_flag=None, policy_flags=None, gh_review_max_wait_seconds=None,
+        skip_dev=False, dev_flag=None, gh_review_max_wait_seconds=None,
         ensure_worktree_fn=_fake_ensure_worktree, remove_worktree_fn=_fake_remove_worktree,
         dispatch_cycle0_fn=_fake_dispatch_cycle0, run_pr_cycle_fn=cycle_fn, ship_gate_fn=ship_fn,
         final_stage_fn=None, sync_cycle_fn=None, warm_sessions_fn=_fake_warm_sessions,

@@ -654,7 +654,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             "workdir": workdir, "plan_name": plan_name, "plan_text": plan_text, "resolved": resolved,
             "rundir": rundir, "base": opts["base"], "ship": not opts["no_ship"],
             "merge": not opts["no_ship"] and not opts["no_merge"], "skip_dev": args.skip_dev,
-            "dev_flag": flags.get("dev"), "policy_flags": flags,
+            "dev_flag": flags.get("dev"),
             "gh_review_max_wait_seconds": args.gh_review_max_wait, "resolve_models_fn": _resolve_models_fn,
         }
         try:

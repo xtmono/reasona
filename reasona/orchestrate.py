@@ -1122,7 +1122,6 @@ def dispatch_unit_cycle0(
     plan_text: str,
     only_index: str,
     dev_flag: str | None = None,
-    policy_flags: dict[str, str] | None = None,
     plan_path: str | None = None,
     unit: PRUnit | None = None,
 ) -> tuple[bool, str]:
@@ -1136,11 +1135,6 @@ def dispatch_unit_cycle0(
     does for every other role -- so cycle-0 ends up with the same
     prompt/answer/log triple every other dispatch has, instead of a
     prompt and a log only.
-
-    `policy_flags` is accepted for call-site compatibility and unused --
-    it only ever fed the `legacy.yaml` `role_model_policy` sync this PR
-    removes (`plan_compile.compile_plan_units()`'s own docstring covers the
-    same point for its former callers).
 
     `plan_path`, when given, is the plan document's real filesystem path
     (`cli.py`'s `args.plan_file`) -- used only to name it accurately in the
@@ -1177,8 +1171,6 @@ def dispatch_unit_cycle0(
     Returns `(ok, text)`: the block reason, or dev's own report on success
     -- what the cycle-0 CI-fix rounds are handed (`cycle0_fix_lead()`).
     """
-    del policy_flags
-
     try:
         # `profile_cfg_workdir=workdir`: profile validation reads
         # `dev-profile`/`dev-profile-map` from the TOP-LEVEL repo, not this
@@ -1326,7 +1318,6 @@ def _process_unit(
     merge: bool,
     skip_dev: bool,
     dev_flag: str | None,
-    policy_flags: dict[str, str] | None,
     gh_review_max_wait_seconds: int,
     ensure_worktree_fn,
     remove_worktree_fn,
@@ -1584,7 +1575,7 @@ def _process_unit(
         ok, cycle0_said = dispatch_cycle0_fn(
             workdir=workdir, worktree_path=unit_workdir, plan_name=plan_name,
             stage_name=up.stage_name, plan_text=plan_text, only_index=up.index,
-            dev_flag=dev_flag, policy_flags=policy_flags,
+            dev_flag=dev_flag,
             plan_path=plan_path,
             # A remediation unit (the one with a command scanner) is not in
             # the plan document.
@@ -2085,7 +2076,6 @@ def _run_units_concurrently(
     merge: bool,
     skip_dev: bool,
     dev_flag: str | None,
-    policy_flags: dict[str, str] | None,
     gh_review_max_wait_seconds: int,
     ensure_worktree_fn,
     remove_worktree_fn,
@@ -2363,7 +2353,7 @@ def _run_units_concurrently(
                         _process_unit, up=up, workdir=workdir, plan_name=plan_name,
                         plan_text=plan_text, resolved=resolved, log_base=log_base,
                         base=base, ship=ship, merge=merge,
-                        skip_dev=skip_dev, dev_flag=dev_flag, policy_flags=policy_flags,
+                        skip_dev=skip_dev, dev_flag=dev_flag,
                         gh_review_max_wait_seconds=gh_review_max_wait_seconds,
                         ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
                         dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
@@ -2425,7 +2415,6 @@ def run_plan(
     reject_plan_change: list[str] | None = None,
     skip_dev: bool = False,
     dev_flag: str | None = None,
-    policy_flags: dict[str, str] | None = None,
     gh_review_max_wait_seconds: int | None = None,
     ensure_worktree_fn=worktree.ensure_unit_worktree,
     remove_worktree_fn=worktree.remove_unit_worktree,
@@ -2473,9 +2462,7 @@ def run_plan(
     the ledger -- for the rare case a unit's worktree/cycle-0 was set up by
     hand. `dev_flag` is the raw CLI flag layer (`cli.py`'s
     `_collect_flags()`), threaded through to `dispatch_unit_cycle0()`'s
-    model resolution. `policy_flags` is accepted for call-site
-    compatibility only -- it only ever fed the `legacy.yaml` sync PR 6
-    removes.
+    model resolution.
 
     **Automatic resume -- every run, not a mode.** Before dispatching a
     unit, its ledger (`reasona.ledger`) is checked -- a unit already
@@ -2652,7 +2639,7 @@ def run_plan(
     result.outcomes = _run_units_concurrently(
         units=units, job=job, workdir=workdir, plan_name=plan_name, plan_text=plan_text,
         resolved=resolved, log_base=log_base, base=base, ship=ship, merge=merge,
-        skip_dev=skip_dev, dev_flag=dev_flag, policy_flags=policy_flags,
+        skip_dev=skip_dev, dev_flag=dev_flag,
         gh_review_max_wait_seconds=gh_review_max_wait_seconds,
         ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
         dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
@@ -2698,7 +2685,6 @@ def complete_plan(
     merge: bool = False,
     skip_dev: bool = False,
     dev_flag: str | None = None,
-    policy_flags: dict[str, str] | None = None,
     gh_review_max_wait_seconds: int | None = None,
     resolve_models_fn=None,
     stopped: bool = False,
@@ -2743,7 +2729,7 @@ def complete_plan(
     run_units = run_units_fn or partial(
         _run_units_concurrently, job=1, workdir=workdir, plan_name=plan_name, plan_text=plan_text,
         resolved=resolved, log_base=log_base, base=base, ship=ship, merge=merge,
-        skip_dev=skip_dev, dev_flag=dev_flag, policy_flags=policy_flags,
+        skip_dev=skip_dev, dev_flag=dev_flag,
         gh_review_max_wait_seconds=gh_review_max_wait_seconds,
         ensure_worktree_fn=worktree.ensure_unit_worktree, remove_worktree_fn=worktree.remove_unit_worktree,
         dispatch_cycle0_fn=dispatch_unit_cycle0, run_pr_cycle_fn=run_pr_cycle,

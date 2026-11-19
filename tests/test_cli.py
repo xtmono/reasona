@@ -702,7 +702,7 @@ def test_run_plan_skip_dev_reaches_orchestrate(tmp_path, monkeypatch):
     assert seen == {"skip_dev": True}
 
 
-def test_run_plan_dev_flag_and_policy_flags_reach_orchestrate(tmp_path, monkeypatch):
+def test_run_plan_dev_flag_reaches_orchestrate(tmp_path, monkeypatch):
     from reasona import orchestrate
 
     plan, workdir = _plan(tmp_path)
@@ -710,15 +710,13 @@ def test_run_plan_dev_flag_and_policy_flags_reach_orchestrate(tmp_path, monkeypa
 
     def _fake_run_plan(**kw):
         seen["dev_flag"] = kw["dev_flag"]
-        seen["policy_flags"] = kw["policy_flags"]
         return _shipped_result()
 
     monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
 
-    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--dev", "claude:opus", "--bugbot", "codex:o1:max"])
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--dev", "claude:opus"])
     assert rc == 0
     assert seen["dev_flag"] == "claude:opus"
-    assert seen["policy_flags"] == {"dev": "claude:opus", "bugbot": "codex:o1:max"}
 
 
 # --- ledger-based resume ------------------------------------------------------

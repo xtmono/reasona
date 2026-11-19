@@ -31,7 +31,6 @@ import yaml
 from reasona import ledger
 from reasona.acceptance import AcceptanceCriterion, parse_criteria
 from reasona.file_kind import FileKind, kind
-from reasona.model_config import ResolvedModel
 
 _PR_HEADING_RE = re.compile(r"^## PR (?P<index>[\w.]+):\s*(?P<title>.+)$", re.MULTILINE)
 _DEPENDS_RE = re.compile(r"^depends_on:\s*(.+)$", re.MULTILINE)
@@ -474,22 +473,8 @@ def _write_acceptance_file(
 def compile_plan_units(
     plan_text: str,
     *,
-    # Accepted for call-site compatibility with the pre-PR-6 signature
-    # (`compile_to_legacy_plan`) and otherwise unused: `plan_name`/
-    # `description` named the compiled plan.yaml's own top-level fields,
-    # which no longer exist; `dev_role`/`dev_model`/`dev_flag`/
-    # `write_legacy_yaml`/`policy_flags` drove the stage/step/`cli:`
-    # construction and the `legacy.yaml` bootstrap+sync, both removed by
-    # this PR (docs/plans/01-native-agent-provider.md PR 6). PR 9 drops
-    # these once every caller has stopped passing them.
     plan_name: str | None = None,
-    description: str | None = None,
-    dev_role: str | None = None,
-    dev_model: ResolvedModel | None = None,
-    dev_flag: str | None = None,
     workdir: str | Path | None = None,
-    write_legacy_yaml: bool = False,
-    policy_flags: dict[str, str] | None = None,
     write_acceptance: bool = True,
     strict_plan: bool = True,
     validate_profiles: bool = True,
@@ -498,21 +483,9 @@ def compile_plan_units(
 ) -> list[PRUnit]:
     """Parse, filter, and validate a plan document -- return its PR units.
 
-    This is what remains of `compile_to_legacy_plan()` once the
-    responsibilities that produced a `plan.yaml` are gone (PR 6): stage/step
-    construction, the plan-wide `cli:` adapter field, and the
-    `legacy.yaml` bootstrap/sync. What is left is manifest parsing, unit
-    filtering (`only_index`), profile-conflict validation, and acceptance-
-    file writing -- the parts every other stage of this pipeline still
-    depends on. `del dev_role, dev_model, dev_flag, write_legacy_yaml,
-    policy_flags, plan_name, description` would be accurate but these stay
-    as accepted-and-ignored parameters rather than being removed outright,
-    for the same reason `pr_cycle.run_role()`'s now-dead `scope` stayed
-    (PR 9 already dropped that function's `port` the same way it drops
-    these): multiple call sites across this migration pass the old kwargs,
-    and forcing every one to drop them in the same change that also swaps
-    what this function returns would make unrelated PRs race on one shared
-    signature.
+    Manifest parsing, unit filtering (`only_index`), profile-conflict
+    validation, and acceptance-file writing. `plan_name` names the
+    directory the acceptance files go under; without it none is written.
 
     `only_index`, when given, returns ONLY that one PR unit (as a
     single-element list). `reasona.orchestrate` uses this to validate

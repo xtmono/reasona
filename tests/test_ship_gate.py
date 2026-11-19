@@ -158,8 +158,8 @@ def _compile_timeout_plan(repo, declared=""):
     from reasona.plan_compile import compile_plan_units
 
     compile_plan_units(
-        _TIMEOUT_PLAN.format(declared=declared), plan_name=PLAN_NAME, description="d",
-        workdir=repo, write_legacy_yaml=False,
+        _TIMEOUT_PLAN.format(declared=declared), plan_name=PLAN_NAME,
+        workdir=repo,
     )
 
 

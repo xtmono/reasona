@@ -147,8 +147,7 @@ def test_compile_refuses_a_unit_spanning_two_profiles(tmp_path):
     repo = _repo_with_map(tmp_path)
     with pytest.raises(PlanError) as exc:
         compile_plan_units(
-            _MIXED_PLAN, plan_name="s", description="d", workdir=repo,
-            write_legacy_yaml=False,
+            _MIXED_PLAN, plan_name="s", workdir=repo,
         )
     assert "spans 2 profiles" in str(exc.value)
 
@@ -158,8 +157,7 @@ def test_compile_accepts_the_same_unit_once_profile_is_stated(tmp_path):
 
     repo = _repo_with_map(tmp_path)
     plan = compile_plan_units(
-        _RESOLVED_PLAN, plan_name="s", description="d", workdir=repo,
-        write_legacy_yaml=False,
+        _RESOLVED_PLAN, plan_name="s", workdir=repo,
     )
     assert len(plan) == 1
 
@@ -176,7 +174,7 @@ def test_validation_can_be_disabled_deliberately(tmp_path):
 
     repo = _repo_with_map(tmp_path)
     plan = compile_plan_units(
-        _MIXED_PLAN, plan_name="s", description="d", workdir=repo,
-        write_legacy_yaml=False, validate_profiles=False,
+        _MIXED_PLAN, plan_name="s", workdir=repo,
+        validate_profiles=False,
     )
     assert len(plan) == 1

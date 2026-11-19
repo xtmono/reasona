@@ -176,8 +176,7 @@ def test_compile_writes_acceptance_file_only_for_units_that_declare_criteria(tmp
     repo = tmp_path / "repo"
     repo.mkdir()
     compile_plan_units(
-        MANIFEST_PLAN, plan_name="s", description="d", workdir=repo,
-        write_legacy_yaml=False,
+        MANIFEST_PLAN, plan_name="s", workdir=repo,
     )
     written = plan_compile.acceptance_path(repo, "pr-1", plan_name="s")
     assert json.loads(written.read_text())["criteria"][0]["id"] == "AC-1-1"
@@ -188,8 +187,7 @@ def test_removing_criteria_from_a_plan_removes_the_stale_gate_file(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     compile_plan_units(
-        MANIFEST_PLAN, plan_name="s", description="d", workdir=repo,
-        write_legacy_yaml=False,
+        MANIFEST_PLAN, plan_name="s", workdir=repo,
     )
     assert plan_compile.acceptance_path(repo, "pr-1", plan_name="s").exists()
 
@@ -205,8 +203,7 @@ def test_removing_criteria_from_a_plan_removes_the_stale_gate_file(tmp_path):
         "",
     )
     compile_plan_units(
-        stripped, plan_name="s", description="d", workdir=repo,
-        write_legacy_yaml=False,
+        stripped, plan_name="s", workdir=repo,
     )
     assert not plan_compile.acceptance_path(repo, "pr-1", plan_name="s").exists()
 
@@ -215,8 +212,7 @@ def test_strict_plan_refuses_a_manifest_with_defects(tmp_path):
     bad = MANIFEST_PLAN.replace("id: AC-1-1", "id: ")
     with pytest.raises(PlanError, match="defect"):
         compile_plan_units(
-            bad, plan_name="s", description="d", workdir=tmp_path,
-            write_legacy_yaml=False,
+            bad, plan_name="s", workdir=tmp_path,
         )
 
 
@@ -250,8 +246,7 @@ def test_the_criteria_file_lives_in_the_units_run_directory(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     compile_plan_units(
-        MANIFEST_PLAN, plan_name="s", description="d", workdir=repo,
-        write_legacy_yaml=False,
+        MANIFEST_PLAN, plan_name="s", workdir=repo,
     )
     written = plan_compile.acceptance_path(repo, "pr-1", plan_name="s")
     assert written.parent == ledger.unit_dir(repo, "s", "pr-1")
@@ -264,8 +259,7 @@ def test_the_gate_reads_the_run_directory_not_the_unit_worktree(tmp_path):
     (worktree / ".reasona").mkdir(parents=True)
     repo.mkdir()
     compile_plan_units(
-        MANIFEST_PLAN, plan_name="s", description="d", workdir=repo,
-        write_legacy_yaml=False,
+        MANIFEST_PLAN, plan_name="s", workdir=repo,
     )
     # The pre-move location, written by an agent that can reach its own
     # worktree: a criterion the gate must not read, and one that would fail
@@ -285,8 +279,7 @@ def test_the_gate_without_a_plan_name_declares_nothing(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     compile_plan_units(
-        MANIFEST_PLAN, plan_name="s", description="d", workdir=repo,
-        write_legacy_yaml=False,
+        MANIFEST_PLAN, plan_name="s", workdir=repo,
     )
     decision = ship_gate.evaluate(repo, "pr-1", cycle_verdict="PASS", record=False)
     acceptance_outcome = next(o for o in decision.outcomes if o.name == "acceptance")

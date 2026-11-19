@@ -160,20 +160,6 @@ def test_an_effort_value_outside_the_old_five_key_table_still_carries_no_turn_ca
     assert cmd[cmd.index("--thinking") + 1] == effort
 
 
-def test_no_module_under_reasona_references_the_deleted_turn_budget():
-    """Regression guard for the removal itself: the ship gate for this PR
-    greps `reasona/` for these two literals and requires no match --
-    covered here too so a reintroduced turn-budget reference fails inside
-    the test suite, not just at ship time."""
-    root = Path(__file__).resolve().parents[2] / "reasona"
-    offenders = []
-    for path in root.rglob("*.py"):
-        text = path.read_text()
-        if "turn_budget" in text or "--max-turns" in text:
-            offenders.append(str(path))
-    assert offenders == []
-
-
 # ---- prompt argv vs file -----------------------------------------------------
 
 

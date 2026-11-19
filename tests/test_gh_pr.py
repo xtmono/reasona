@@ -3403,14 +3403,25 @@ def test_repair_issue_reports_gh_failure(tmp_path, monkeypatch):
     assert "not authenticated" in reason
 
 
-def test_issue_and_pr_carry_the_same_title():
-    """One change gets one title. reasona already passes the sanitized PR
-    title straight to `create_issue`; this pins it so a later edit cannot let
-    the issue mint its own (dev-ralf /gh-pr `[ISSUE_TITLE]`)."""
-    import inspect
-    from reasona import gh_pr
-    src = inspect.getsource(gh_pr.run_gh_pr)
-    assert "issue_title = title" in src
+def test_issue_and_pr_carry_the_same_title(tmp_path, monkeypatch):
+    """One change gets one title (dev-ralf /gh-pr `[ISSUE_TITLE]`)."""
+    _stub_shell(monkeypatch)
+    seen = {}
+    real_create_issue = gh_pr.create_issue
+
+    def _create_issue(workdir, *, title, body):
+        seen["issue"] = title
+        return real_create_issue(workdir, title=title, body=body)
+
+    def _create_pr(workdir, *, title, **kw):
+        seen["pr"] = title
+        return "https://github.com/o/r/pull/7", "PR created"
+
+    monkeypatch.setattr(gh_pr, "create_issue", _create_issue)
+    monkeypatch.setattr(final_phase, "create_pr", _create_pr)
+
+    assert gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None).passed
+    assert seen["issue"] == seen["pr"] == "feat: add subtract()"
 
 
 _EM_DASH_REFERENCE = "plan `myplan` — PR 1"  # target-dev-plugins' gh-pr SKILL.md:191

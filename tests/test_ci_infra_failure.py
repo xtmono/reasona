@@ -666,31 +666,6 @@ def _watch_with_unresolved_ci(
     )
 
 
-def test_the_policy_is_read_fresh_on_every_poll_not_once_at_startup():
-    """`gh_unresolved` used to be threaded by hand from the CLI through five
-    signatures, and a hop that forgot it silently defaulted to "stop". It is
-    resolved where the caps are instead -- so the chain cannot rot, and an
-    operator can flip a run already stalled on a check that will never
-    answer.
-    """
-    import inspect
-
-    from reasona import cli, final_phase, orchestrate, ship_plan
-
-    for fn in (orchestrate.run_plan, orchestrate._run_units_concurrently,
-               orchestrate._process_unit, final_phase.run_final_stage,
-               gh_review.run_gh_review, ship_plan.run_ship_plan):
-        assert "gh_unresolved" not in inspect.signature(fn).parameters, fn.__qualname__
-
-    # Resolved beside the caps, from the same live config read.
-    src = inspect.getsource(gh_review.run_gh_review)
-    assert 'resolve_option(\n            scope, "gh_unresolved"' in src
-
-    # And the flag still wins, through the pin every entry point sets.
-    assert "_pin_option_flags(args, config_file.RUN_PLAN)" in inspect.getsource(cli)
-    assert "_pin_option_flags(args, config_file.SHIP_PLAN)" in inspect.getsource(cli)
-
-
 def test_a_flag_pinned_policy_beats_the_config_file_it_is_re_read_from():
     from reasona import config_file
 

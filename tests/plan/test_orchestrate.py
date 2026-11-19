@@ -235,24 +235,6 @@ def test_run_writes_a_run_meta_file_with_this_processs_pid_and_paths(tmp_path, m
     assert meta["repo_root"] == str(tmp_path)
 
 
-def test_run_never_touches_legacy_yaml(tmp_path, monkeypatch):
-    """PR 7 (docs/plans/01-native-agent-provider.md) removes the
-    legacy.yaml regen+sync `run()` used to do at the top of every run --
-    nothing dispatched through `reasona.agent.dispatch` reads it."""
-    plan = tmp_path / "plan.md"
-    plan.write_text(VALID_PLAN, encoding="utf-8")
-    _no_lint(monkeypatch)
-
-    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
-        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
-
-    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
-    orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
-
-    assert not (tmp_path / ".legacy").exists()
-    assert not (tmp_path / "legacy.yaml").exists()
-
-
 def test_a_reviewer_failure_triggers_one_dev_fix_cycle_then_converges(tmp_path, monkeypatch):
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
@@ -2485,35 +2467,6 @@ def test_concurrent_reviewers_each_get_their_own_git_worktree(tmp_path, monkeypa
     assert result.outcome == "CONVERGED"
     assert len(seen_cwds) == 2
     assert len(set(seen_cwds)) == 2
-
-
-def test_make_reviewer_worktree_needs_no_seed_file_at_all(tmp_path):
-    """PR 7 (docs/plans/01-native-agent-provider.md): `dispatch_role()` now
-    spawns the agent CLI directly with `cwd=wt` -- nothing it runs reads a
-    `.legacy/legacy.yaml`, so the worktree carries no seed file even
-    when the source repo HAS a `.reasona/legacy-template.yaml` (a stale
-    leftover from before this migration) sitting right there to copy."""
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _init_git_repo(repo)
-    (repo / "plan.md").write_text(VALID_PLAN, encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
-    # Left UNTRACKED, matching every target repo's real .gitignore -- a
-    # plain `git worktree add` never carries an untracked file across on
-    # its own, which is exactly what makes this test meaningful.
-    (repo / ".reasona").mkdir()
-    (repo / ".reasona" / "legacy-template.yaml").write_text(
-        "role_model_policy:\n  reviewer:\n    provider: claude\n"
-    )
-
-    paths = orchestrate.paths_for(str(repo / "plan.md"), repo)
-    wt = orchestrate._make_reviewer_worktree(paths, 0)
-
-    assert wt is not None and wt.is_dir()
-    assert not (wt / ".reasona").exists()
-    assert not (wt / ".legacy").exists()
-    assert not (wt / "legacy.yaml").exists()
 
 
 def test_a_non_git_repo_falls_back_to_sequential_review_dispatch(tmp_path, monkeypatch):

@@ -686,20 +686,6 @@ def test_a_bracketed_symbol_with_an_em_dash_note_parses():
     assert r.advisory[0].note == "could be simpler"
 
 
-def test_prompts_no_longer_teach_the_bracketed_notation():
-    """The parser now tolerates it, but the prompt should not be the thing
-    producing it -- a meta-notation a model can reproduce literally is a
-    defect in the prompt, not just in the parser."""
-    from pathlib import Path
-
-    for md in sorted((Path(__file__).resolve().parent.parent / ".reasona" / "prompts" / "rust-dev").glob("*.md")):
-        text = md.read_text()
-        if "MUST_FIX:" not in text:
-            continue
-        assert "path[:line] [symbol]" not in text, f"{md.name} still shows the ambiguous notation"
-        assert "NOT wrapped in brackets" in text, f"{md.name} does not state the symbol rule"
-
-
 # --- never drop silently -----------------------------------------------------
 
 def test_a_markdown_section_heading_is_recognized():

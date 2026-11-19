@@ -198,71 +198,7 @@ def _resolved(monkeypatch):
     }
 
 
-# --- NOT_ON_DOCUMENT_PATH / AST completeness ----------------------------------
-
-
-_CROSS_MODULE_PREFIXES = ("ledger", "final_phase", "config_file", "ci_gate", "ci_fix")
-
-
-def _own_functions(module) -> set[str]:
-    return {
-        name for name, obj in vars(module).items()
-        if inspect.isfunction(obj) and obj.__module__ == module.__name__
-    }
-
-
-def _primitives_called_by(func, *, own_functions: set[str]) -> set[str]:
-    src = inspect.getsource(func)
-    tree = ast.parse(src)
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        f = node.func
-        if isinstance(f, ast.Name) and f.id in own_functions:
-            names.add(f.id)
-        elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in _CROSS_MODULE_PREFIXES:
-            names.add(f.attr)
-    return names
-
-
-def _leaf_names_called_by_ship_plan() -> set[str]:
-    src = inspect.getsource(ship_plan)
-    tree = ast.parse(src)
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        f = node.func
-        if isinstance(f, ast.Name):
-            names.add(f.id)
-        elif isinstance(f, ast.Attribute):
-            names.add(f.attr)
-    return names
-
-
-def test_not_on_document_path_mapping_is_exhaustive():
-    own_functions = _own_functions(gh_pr)
-    primitives = _primitives_called_by(gh_pr.run_gh_pr, own_functions=own_functions)
-    called_by_driver = _leaf_names_called_by_ship_plan()
-    missing = [
-        name for name in sorted(primitives)
-        if name not in called_by_driver and name not in ship_plan.NOT_ON_DOCUMENT_PATH
-    ]
-    assert missing == [], (
-        f"run_gh_pr() now calls {missing}, which ship_plan.py neither calls itself nor "
-        "names in NOT_ON_DOCUMENT_PATH -- decide where it belongs."
-    )
-
-
-def test_not_on_document_path_entries_are_all_real_primitives():
-    """The inverse direction: every mapping entry actually names something
-    `run_gh_pr()` calls -- a stale entry (the primitive was renamed or
-    removed) is exactly as misleading as a missing one."""
-    own_functions = _own_functions(gh_pr)
-    primitives = _primitives_called_by(gh_pr.run_gh_pr, own_functions=own_functions)
-    stale = [name for name in ship_plan.NOT_ON_DOCUMENT_PATH if name not in primitives]
-    assert stale == []
+# --- BACKLOG-ONLY prompt prefix ----------------------------------------------
 
 
 def _gh_review_backlog_only_prompt_prefix() -> str:

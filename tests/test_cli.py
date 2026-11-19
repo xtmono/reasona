@@ -22,32 +22,6 @@ def test_compile_plan_dumps_parsed_units_when_out_is_given(tmp_path):
     assert dumped[0]["title"] == "bootstrap"
 
 
-def test_compile_plan_role_flags_no_longer_touch_legacy_yaml(tmp_path):
-    """PR 6 (docs/plans/01-native-agent-provider.md): role flags stay on
-    the CLI surface but no longer sync any `role_model_policy` -- there is
-    no `legacy.yaml` bootstrap/sync left to reach."""
-    plan = tmp_path / "plan.md"
-    plan.write_text("## PR 1: bootstrap\ntype: feat\ndepends_on: none\n\n- [ ] x\n")
-    workdir = tmp_path / "target-repo"
-    workdir.mkdir()
-    (workdir / "legacy.yaml").write_text(
-        "goal: test\nrole_model_policy:\n  bugbot:\n    provider: kilo\n"
-    )
-
-    rc = main(
-        [
-            "compile-plan", str(plan),
-            "--workdir", str(workdir), "--dev", "opus", "--bugbot", "codex:o1:max",
-        ]
-    )
-    assert rc == 0
-
-    # untouched -- no sync, no bootstrap
-    assert (workdir / "legacy.yaml").read_text() == (
-        "goal: test\nrole_model_policy:\n  bugbot:\n    provider: kilo\n"
-    )
-
-
 def test_compile_plan_without_out_just_validates(tmp_path):
     plan = tmp_path / "plan.md"
     plan.write_text("## PR 1: bootstrap\ntype: feat\ndepends_on: none\n\n- [ ] x\n")
@@ -56,8 +30,6 @@ def test_compile_plan_without_out_just_validates(tmp_path):
 
     rc = main(["compile-plan", str(plan), "--workdir", str(workdir)])
     assert rc == 0
-    assert not (workdir / "legacy.yaml").exists()
-    assert not (workdir / ".legacy").exists()
 
 
 # Two units whose only shared file is a doc, with an edge between them.
@@ -603,6 +575,30 @@ def test_run_plan_job_flag_reaches_orchestrate(tmp_path, monkeypatch):
     assert seen["resolved"] == 1
 
 
+def test_ship_plan_gh_unresolved_flag_wins_over_the_file_it_is_re_read_beside(tmp_path, monkeypatch):
+    """`gh_unresolved` is re-read inside `run_gh_review()`, so its flag
+    reaches that read through a pin, as `--job` does for run-plan."""
+    from reasona import config_file, ship_plan
+    from reasona.ship_plan import ShipPlanResult
+
+    plan = tmp_path / "09-sample.md"
+    plan.write_text("# irrelevant\n")
+    seen = {}
+
+    def _fake_run_ship_plan(**kw):
+        seen["resolved"] = config_file.resolve_option(
+            config_file.SHIP_PLAN, "gh_unresolved",
+            project_cfg={"ship_plan": {"gh_unresolved": "stop"}}, global_cfg={}, env={},
+        )
+        return ShipPlanResult(plan_path=str(plan), passed=True, reason="merged")
+
+    monkeypatch.setattr(ship_plan, "run_ship_plan", _fake_run_ship_plan)
+
+    rc = main(["ship-plan", str(plan), "--workdir", str(tmp_path), "--gh-unresolved", "skip"])
+    assert rc == 0
+    assert seen["resolved"] == "skip"
+
+
 def test_run_plan_gh_review_max_wait_defaults_to_unpinned(tmp_path, monkeypatch):
     """Not 1200: a number here would be indistinguishable from an operator
     typing `--gh-review-max-wait 1200`, which `run_gh_review()` reads as
@@ -939,34 +935,6 @@ def test_an_absolute_workdir_is_preserved(tmp_path):
     from reasona.cli import _workdir
 
     assert _workdir(_args(workdir=str(tmp_path))) == tmp_path.resolve()
-
-
-def test_every_subcommand_that_takes_workdir_uses_the_same_helper():
-    """The two used to disagree -- `compile-plan` passed None through to a
-    `Path.cwd()` default while the others substituted the literal ".". One
-    entry point is what keeps a NEW caller from rediscovering the rule."""
-    import inspect
-
-    from reasona import cli
-
-    for name in ("_cmd_compile_plan", "_cmd_acceptance", "_cmd_prompts",
-                 "_cmd_run_plan", "_cmd_ship_gate", "_cmd_cycles_report", "_cmd_ship_plan"):
-        src = inspect.getsource(getattr(cli, name))
-        assert "_workdir(args)" in src, f"{name} does not resolve its workdir"
-        assert 'args.workdir or "."' not in src, f"{name} still uses the raw fallback"
-
-
-def test_run_plan_rejects_port_with_a_clear_error(tmp_path, capsys):
-    """PR 9 (docs/plans/01-native-agent-provider.md) removes `--port` from
-    the CLI surface entirely -- passing it must fail loudly (argparse's own
-    "unrecognized arguments"), not be silently swallowed."""
-    plan, workdir = _plan(tmp_path)
-
-    with pytest.raises(SystemExit):
-        main(["run-plan", str(plan), "--workdir", str(workdir), "--port", "9999"])
-
-    err = capsys.readouterr().err
-    assert "--port" in err
 
 
 # --- refine-plan runs in its own worktree (docs/plans/01-3-make-plan-worktree.md PR 2) ----

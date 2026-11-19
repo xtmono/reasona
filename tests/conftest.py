@@ -27,6 +27,18 @@ _drop_repo_git_env()
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+#: An open-decisions section whose entry names the `escalated:` tag in its
+#: prose only. Neither reader of the tag may count it as an escalation.
+ESCALATED_IN_PROSE_SECTION = """## Open decisions (human)
+
+- [key: legacy-signature-keys] What happens to an entry whose name is already a signature?
+  - Options: (i) read `[sig: ...]` when present and fall back to `[key: ...]` · (ii) require
+    `[sig: ...]` on every `escalated:` entry and report a missing one as a plan-format defect
+  - Default if unresolved: (ii)
+  - decided: (ii), and the report WARNS rather than blocks.
+"""
+
+
 def out_for_log(log_path: Path) -> Path:
     """The `.out` path belonging to the SAME dispatch as `log_path`, under
     the phase-first scheme's own `<prefix>-log_<model>.log` /

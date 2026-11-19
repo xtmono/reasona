@@ -1,13 +1,9 @@
-from pathlib import Path
-
 import pytest
 
 from reasona.plan.check_plan import check
 from reasona.plan.finding_key import stamp_key
 
-#: The plan whose own `[key: legacy-signature-keys]` entry quotes `escalated:`
-#: in prose -- the case that exposed the unanchored match.
-_DECISION_NAMES_PLAN = Path(__file__).resolve().parents[2] / "docs" / "plans" / "08-decision-names.md"
+from tests.conftest import ESCALATED_IN_PROSE_SECTION
 
 
 def _plan(pr_units_yaml: str, sections: str, open_decisions: str = "") -> str:
@@ -706,14 +702,10 @@ def test_an_escalated_entry_missing_its_signature_is_an_advisory_not_a_violation
 
 
 def test_an_entry_that_only_quotes_escalated_in_prose_is_not_an_escalation(tmp_path):
-    """This plan's own `[key: legacy-signature-keys]` entry names the tag
-    twice while deciding what happens to a legacy name -- that must not be
-    read as an escalation by either reader (`report.py`'s own test asserts
-    the same against `_open_decision_entries()`)."""
-    plan_text = _DECISION_NAMES_PLAN.read_text(encoding="utf-8")
-    section = plan_text[plan_text.index("## Open decisions (human)"):]
-    assert "`escalated:` entry" in section  # the entry still quotes the tag
-    text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), "\n" + section)
+    """An entry that names the tag in prose is not an escalation, to either
+    reader (`report.py`'s own test asserts the same against
+    `_open_decision_entries()`)."""
+    text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), "\n" + ESCALATED_IN_PROSE_SECTION)
     p = tmp_path / "plan.md"
     p.write_text(text, encoding="utf-8")
     r = check(str(p))

@@ -1,13 +1,10 @@
 import argparse
-from pathlib import Path
 
 import pytest
 
 from reasona.plan import orchestrate, report
 
-#: The plan whose own `[key: legacy-signature-keys]` entry quotes `escalated:`
-#: in prose -- the case that exposed the unanchored match.
-_DECISION_NAMES_PLAN = Path(__file__).resolve().parents[2] / "docs" / "plans" / "08-decision-names.md"
+from tests.conftest import ESCALATED_IN_PROSE_SECTION
 
 VALID_PLAN = """---
 plan: sample
@@ -313,13 +310,9 @@ def test_reach_only_counts_actual_pr_numbers_not_trailing_korean_particles():
 
 def test_an_entry_that_only_quotes_escalated_in_prose_is_not_an_escalation():
     """The SECOND reader of the `escalated:` tag agrees with `check_plan`'s:
-    this plan's own `[key: legacy-signature-keys]` entry names the tag
-    twice while deciding what happens to a legacy name, and must not be
-    classified as an escalation on that account."""
-    plan_text = _DECISION_NAMES_PLAN.read_text(encoding="utf-8")
-    entries = report._open_decision_entries(plan_text)
+    an entry that names the tag in prose is not an escalation."""
+    entries = report._open_decision_entries(VALID_PLAN + "\n" + ESCALATED_IN_PROSE_SECTION)
     legacy = next(e for e in entries if e["key"] == "legacy-signature-keys")
-    assert "`escalated:` entry" in legacy["body"]  # the entry still quotes the tag
     assert legacy["escalated"] is False
 
 

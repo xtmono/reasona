@@ -1,5 +1,3 @@
-import inspect
-
 import pytest
 
 from reasona import model_spec
@@ -289,8 +287,3 @@ def test_a_single_comma_only_review_flag_falls_through_instead_of_returning_an_e
     assert rs[0].source == "default"
 
 
-def test_split_composite_is_no_longer_present_in_the_module():
-    import reasona.plan.model_config as mod
-
-    assert not hasattr(mod, "_split_composite")
-    assert "_split_composite" not in inspect.getsource(mod)

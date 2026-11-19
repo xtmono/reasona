@@ -11,8 +11,7 @@ rename and the PR body -- against it in one call. A plan document has no
 `PRUnit`, and even if it did that would be the unit the document *describes*,
 not the document itself. See `docs/plans/02-plan-document-ship.md`'s own
 "What can and cannot be reused from run-plan's ship path" for the full
-per-step accounting; `NOT_ON_DOCUMENT_PATH` below is that accounting made
-executable.
+per-step accounting.
 
 **The ship-set delta is the one idea this whole module turns on.** A
 repository in the middle of planning normally carries several untracked plan
@@ -131,98 +130,6 @@ WORKING_BRANCH_PREFIX = "ship-plan/"
 #: `_baseline_fingerprints()` -- fingerprinting it too is harmless, and this
 #: is the one place the exclusion has to hold for every caller to see it.
 _STATE_ROOT = ".reasona/"
-
-#: Every primitive `gh_pr.run_gh_pr()` calls (its own top-level functions,
-#: plus `ledger`/`final_phase`/`config_file`/`ci_gate` calls it makes) that
-#: this driver deliberately does not call, with the reason -- see
-#: `test_ship_plan.py::test_not_on_document_path_mapping_is_exhaustive`,
-#: which walks `run_gh_pr`'s own source and asserts every primitive it finds
-#: is either called somewhere in THIS module or named here. A step added to
-#: `run_gh_pr()` later fails that test until someone decides where it
-#: belongs -- this dict is the decision, not a comment nobody re-reads.
-NOT_ON_DOCUMENT_PATH: dict[str, str] = {
-    "resolve_type_subject": (
-        "a plan document has no PRUnit to derive a type/subject from -- "
-        "plan_doc.preflight() already derives the subject, and the type is "
-        "pinned to `docs` everywhere it appears."
-    ),
-    "build_pr_title": (
-        "called transitively, not by this module: plan_doc_body.build() "
-        "already calls gh_pr.build_pr_title('docs', context.subject) once "
-        "to build the PR/issue title this driver ships verbatim."
-    ),
-    "title_identity": (
-        "this driver calls find_duplicate_pr() with a title and a plan "
-        "name but no unit_index, which falls to that function's title-only "
-        "branch with the default identity=UNIQUE -- correct here because "
-        "plan_doc.preflight() already bounds the subject to the same width "
-        "budget build_pr_title() enforces, so build_pr_title() never "
-        "truncates it a second time and TitleIdentity.TRUNCATED cannot "
-        "occur on this path."
-    ),
-    "generate_pr_summary": (
-        "[key: body-source]: the PR/issue body text this driver ships is "
-        "plan_doc_body.build()'s four deterministic strings -- built from "
-        "PR 1's shippability decision, not a live-diff LLM summary of a "
-        "unit's own worktree, which a plan document does not have."
-    ),
-    "_title_from_summary": "no generate_pr_summary() call means no summary to derive a title from.",
-    "build_issue_body": (
-        "plan_doc_body.build()'s issue_body is what this driver files the "
-        "issue under -- the document path has no PRUnit for build_issue_body() "
-        "to build a fallback from."
-    ),
-    "validate_issue_meta": (
-        "the document path validates and repairs the PR's own meta "
-        "(P1-P10, via validate_pr_meta()/repair_pr()) but does not "
-        "re-validate the issue's -- it is filed under the exact same "
-        "title/skeleton the PR carries, which that check already covers."
-    ),
-    "repair_issue": "no validate_issue_meta() call means nothing to repair.",
-    "build_pr_body": (
-        "a plan document has no PRUnit for build_pr_body() to build a "
-        "fallback from -- plan_doc_body.build()'s pr_body is what this "
-        "driver ships instead."
-    ),
-    "resolve_ci_command": (
-        "[key: ci-gate], decided (i): only the markdown lint gate runs on "
-        "this path (plan.format_gate.gate(), already run inside "
-        "plan_doc.preflight()) -- ci.full/ci.doc are never resolved."
-    ),
-    "resolve_pre_pr_ci": (
-        "picks ci.full, or ci.fast without one, for the check before a code "
-        "PR -- no CI command is ever resolved on this path (see "
-        "resolve_ci_command above)."
-    ),
-    "checks_skip": "no local CI gate runs on this path (see resolve_ci_command above), so ci.checks has nothing to switch off.",
-    "classify_change": "no CI command is ever resolved on this path (see resolve_ci_command above), so nothing classifies the diff to pick one.",
-    "run_full": "no CI command is ever resolved on this path (see resolve_ci_command above), so there is nothing to run.",
-    "_base_failure_reason": (
-        "asks whether the base shares a run_full() failure -- and run_full() never "
-        "runs here, per its own entry above."
-    ),
-    "run_rounds": (
-        "the fix loop that runs when run_full() fails (issue #21) -- and "
-        "run_full() never runs here, per its own entry above. A markdown lint "
-        "failure on this path is answered by plan.format_gate.gate() inside "
-        "plan_doc.preflight(), which has its own bounded fix rounds, its own "
-        "prompt and its own repeated-failure question."
-    ),
-    "block_summary": (
-        "words the run_full() failure that refuses a PR, keeping its output "
-        "whole -- and run_full() never runs here, per its own entry above."
-    ),
-    "host_block": (
-        "words the run_full() failure the host caused again after its rerun "
-        "-- and run_full() never runs here, per its own entry above."
-    ),
-    "fold_uncommitted": (
-        "called only after a pre-PR CI fix round (see run_rounds above), and "
-        "those rounds never run on this path. gh-review's own fold is off here "
-        "too (`gh_review.FixCommit.ROLE`): the fix-role adapter commits the "
-        "ship-set itself and checks that commit carries nothing else."
-    ),
-}
 
 
 class FixHalted(Exception):

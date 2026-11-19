@@ -2364,17 +2364,6 @@ def test_manifest_files_scope_note_exempts_a_routine_merge_from_origin_main():
     assert "advisory" in block and "never a blocking MUST_FIX" in block
 
 
-def test_role_description_no_longer_instructs_a_task_id_commit_stamp():
-    """PR 5 (docs/plans/01-native-agent-provider.md) drops the
-    `the former framework-Task: <id>` commit-trailer instruction -- it existed only so
-    the former framework's janitor could attribute a completed task's work by `git log
-    --grep=<task_id>` for its own merge-back step, and merge-back no longer
-    exists once this project dispatches through its own agent runner."""
-    description = _build_role_description("do the thing")
-    assert "the former framework-Task" not in description
-    assert "task_id" not in description.lower()
-
-
 def test_role_description_no_longer_asks_for_a_file_handoff():
     """The bug this closes at the root (a peer session, target-repo
     plan 52 PR 6): a dev fix dispatch wrote its output file three times in

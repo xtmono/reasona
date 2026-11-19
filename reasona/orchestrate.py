@@ -10,22 +10,14 @@ a plan meant invoking three modules by hand, once per unit, with the right
 arguments derived by the operator. That is the same "available, if you
 remember" state `ship_gate` was built to remove -- one level up.
 
-**Where the dev step is: HERE now, per unit, in that unit's own worktree.**
-This used to be different -- `cli.py` compiled the WHOLE plan into one
-the former framework plan.yaml (one stage per unit, wired with `depends_on`) and
-dispatched it as a single `legacy run`, entirely before this module ever
-started. That put every unit's cycle-0 commits on the SAME shared
-`workdir` checkout, sequentially, before any unit-level isolation could
-exist -- so a real per-unit branch/PR was structurally impossible without
-commit surgery (`docs/ARCHITECTURE.md` §3.11 has the full account). Fixed
-by moving cycle-0 in here: each unit gets its own worktree
+**Where the dev step is: HERE, per unit, in that unit's own worktree.**
+Each unit gets its own worktree
 (`reasona.worktree.ensure_unit_worktree()`) before its cycle-0 is
 dispatched (`plan_compile.compile_plan_units(..., only_index=...)`,
 one unit at a time), and every later stage for that unit -- review, scan,
 the final phase, gh-pr, gh-review, squash-merge -- runs against that same
-worktree. Dependency ordering no longer needs to be expressed as a
-the former framework DAG at all: this module's own unit scheduler already
-enforces it.
+worktree (`docs/ARCHITECTURE.md` §3.11). This module's own unit scheduler
+enforces dependency order.
 
 **Dependency order, and what a failure does to dependents.** Units run in
 topological order of their declared `depends_on`. A unit whose dependency
@@ -1129,12 +1121,11 @@ def dispatch_unit_cycle0(
     dispatch its cycle-0 into `worktree_path` -- this unit's own worktree,
     not the top-level repo -- via `pr_cycle.run_role()`, the same dispatcher
     every LATER dispatch on this unit (a review/scan fix cycle) goes
-    through. No more compiled `plan.yaml`: the cycle-0 prompt built by
+    through. The cycle-0 prompt built by
     `reasona.agent.role_prompt.dev_task()` is dispatched directly, and
     `run_role()` extracts its answer from the dispatch log the same way it
-    does for every other role -- so cycle-0 ends up with the same
-    prompt/answer/log triple every other dispatch has, instead of a
-    prompt and a log only.
+    does for every other role -- so cycle-0 has the same prompt/answer/log
+    triple every other dispatch has.
 
     `plan_path`, when given, is the plan document's real filesystem path
     (`cli.py`'s `args.plan_file`) -- used only to name it accurately in the
@@ -2116,12 +2107,6 @@ def _run_units_concurrently(
     pool sized to the starting `job` would silently cap what a raised `job`
     could reach. No unit ever runs twice, so the unit count is the true
     ceiling and threads above the live cap simply sit idle.
-
-    (Until PR 9, docs/plans/01-native-agent-provider.md, capacity was a
-    pool of slot ids where each slot was a distinct TCP port, needed so two
-    concurrent dispatches never collided on the same the former framework task server.
-    Nothing dispatched through `reasona.agent.dispatch` listens on a port
-    at all, which is what left the slots as bare counting.)
 
     A unit is submitted the moment its dependencies
     are known (shipped or outside this run's `known` set) -- not in a

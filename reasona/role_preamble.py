@@ -42,9 +42,9 @@ from string import Template
 from reasona import config_file
 from reasona.live_setting import LiveSetting
 
-#: Roles that write code and commit it. Mirrors
-#: `legacy_dispatch.DEV_SHAPED_ROLES`, which classifies the same set for
-#: dispatch timeouts -- one classification, two consumers.
+#: Roles that write code and commit it. `agent.dispatch.DEV_SHAPED_ROLES`
+#: reads the same set for dispatch timeouts -- one classification, two
+#: consumers.
 DEV_ROLES = frozenset({"backend"})
 
 _COMMON = """\
@@ -146,7 +146,7 @@ _EXTRAS = {"dev": _DEV_EXTRA, "review": _REVIEW_EXTRA, "doc": _DOC_EXTRA}
 def role_kind(role: str) -> str:
     """`"dev"` for a code-writing role, `"review"` for everything else.
 
-    Only the dev/review split is derivable from a the former framework role name; `"doc"`
+    Only the dev/review split is derivable from a role name; `"doc"`
     has no role name of its own (refine-plan's document roles are dispatched under
     the same `dev` name reasona uses for code) and is always passed
     explicitly by `reasona.plan`.

@@ -1,13 +1,10 @@
 """Deterministic cycle control: recheck routing, escalation, budget, fingerprints.
 
 Zero-LLM logic. `reasona.pr_cycle` calls `evaluate()` before deciding
-whether to dispatch a fix or recheck. It ran inside a `on_pre_task_create`
-pluggy hook in an earlier design, where fix cycles were separate `legacy
-run` invocations the driver could not see coming; the driver now owns the
-loop, so the decision happens where the budget and trackers already live
-(see `reasona.plugin` on why the hook half was removed rather than kept
-alongside). Ports dev-ralf's `cycle_gate.py` + the renewal contract
-(dev-ralf-renewal-claude.md §3.5, §3.8, §3.9) onto the former framework's task model.
+whether to dispatch a fix or recheck; the driver owns the loop, so the
+decision happens where the budget and trackers already live. Ports
+dev-ralf's `cycle_gate.py` + the renewal contract
+(dev-ralf-renewal-claude.md §3.5, §3.8, §3.9).
 """
 
 from __future__ import annotations
@@ -190,11 +187,8 @@ GH_REVIEW_MAX_CYCLE = RUN_PLAN_DEFAULTS["gh_review_max_cycle"]
 
 # The rule this section states: a MUST_FIX key surviving one completed fix
 # earns exactly one bounded escalation of the dev role to a stronger model
-# before the PR is declared FAIL. This is NOT the same mechanism as
-# the former framework's `model_fallback` (exhaustion/429/503/529) or `cascade_router`
-# (confidence-based auto-escalation) -- those stay constrained per
-# CREDIT-BURN; this is our own hook logic, gated on non-convergence, bounded
-# to one attempt, and always logged.
+# before the PR is declared FAIL. It is gated on non-convergence, bounded
+# to one attempt, and always logged -- not a fallback on a provider error.
 #
 # There is no constant for the bound. An `ESCALATION_ATTEMPTS_ALLOWED = 1`
 # sat here, referenced by nothing -- a leftover of an earlier count-the-
@@ -606,15 +600,11 @@ def recheck_route(repo: str, pre_fix_head: str, finding_files: set[str]) -> str:
 
     **An EMPTY `fix_files` is never BOUNDED, even though the empty set is
     trivially a subset of `finding_files`.** A real incident (project-e plan 49
-    PR2, 2026-08-22) hit exactly this: the dev-fix dispatch's own agent
-    committed inside its OWN the former framework-managed sub-worktree, but that
-    commit never landed on the unit branch `pre_fix_head..HEAD` is
-    diffed against (the former framework's own "spawn, execute, merge" sequence --
-    `legacy_dispatch.run_plan_file()`'s docstring -- did not merge it
-    back; the commit was later found dangling via `git fsck
-    --unreachable`, unreachable from any ref). `fix_files <= finding_files`
-    is `True` for `fix_files = set()` regardless of WHY the diff is empty,
-    so this silently routed a completely unfixed PR to `"BOUNDED"` --
+    PR2, 2026-08-22) hit exactly this: the dev-fix dispatch's commit never
+    landed on the unit branch `pre_fix_head..HEAD` is diffed against.
+    `fix_files <= finding_files` is `True` for `fix_files = set()`
+    regardless of WHY the diff is empty, so this silently routed a
+    completely unfixed PR to `"BOUNDED"` --
     "confirm the narrow fix landed" on code that never changed at all,
     which would have had the SAME reviewer re-confirm a finding that was
     never addressed, misread as recurrence rather than as an infra failure

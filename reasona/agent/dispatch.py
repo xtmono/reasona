@@ -1,20 +1,12 @@
-"""Single entry point for one role dispatch, replacing the old
-write-a-plan.yaml-then-batch-run pair this project used against the former framework.
+"""Single entry point for one role dispatch.
 
-The one-step `plan.yaml` that pair wrote as a middle artifact is gone --
-there is no batch engine here to feed a plan file to. `port` is gone too
-(it existed only to keep the old batch engine's own task server from
-colliding with a previous dispatch's leftover one); PR 9
-(docs/plans/01-native-agent-provider.md) removed it from every caller once
-none of them needed it anymore.
-
-The role's real output is still a file, exactly as before -- this module's
-own `DispatchResult` carries only the process's exit code, a diagnostic
-tail, and a `DispatchClassification` of the raw log, never the role's
-answer. What a dispatched role WRITES as its actual output continues to be
-whatever the caller's prompt (built by `reasona.agent.role_prompt`,
-PR 3) asked it to write; this module has no opinion on that file's location
-or contents, and its classification never reads it either.
+The role's real output is a file -- this module's own `DispatchResult`
+carries only the process's exit code, a diagnostic tail, and a
+`DispatchClassification` of the raw log, never the role's answer. What a
+dispatched role WRITES as its actual output is whatever the caller's
+prompt (built by `reasona.agent.role_prompt`) asked it to write; this
+module has no opinion on that file's location or contents, and its
+classification never reads it either.
 """
 from __future__ import annotations
 
@@ -43,9 +35,7 @@ from reasona.model_config import ResolvedModel
 PROMPT_ARGV_THRESHOLD = 8_000
 
 #: Same set `role_preamble` already classifies as code-writing -- one
-#: authority, two consumers (that module's own module-level comment makes
-#: the same point about `legacy_dispatch.DEV_SHAPED_ROLES`, which this
-#: replaces).
+#: authority, two consumers.
 DEV_SHAPED_ROLES = role_preamble.DEV_ROLES
 
 #: `resolve_session()`'s one role-level exemption (`docs/plans/
@@ -62,11 +52,9 @@ FINAL_AUDIT_ROLE = "final_audit"
 
 # dev-ralf's own per-role dispatch timeouts (`reference/dispatch.md`): dev
 # 3600s (60 min, including an escalated dev-shaped fix cycle), every other
-# role (review/recheck/bugbot/compliance/final_audit) 1800s (30 min), ported
-# from `legacy_dispatch.ROLE_DISPATCH_TIMEOUT_SECONDS` /
-# `DEV_ROLE_DISPATCH_TIMEOUT_SECONDS` unchanged. Review-shaped roles were
-# raised from 900s to 1200s here first, on observed review dispatches
-# timing out under 900s; dev-ralf made the same change upstream the same
+# role (review/recheck/bugbot/compliance/final_audit) 1800s (30 min).
+# Review-shaped roles were raised from 900s to 1200s here first, on
+# observed review dispatches timing out under 900s; dev-ralf made the same change upstream the same
 # day (`1edd066`), so the two agreed again rather than this being a local
 # divergence -- dev-ralf then raised it again, 1200s -> 1800s (`fc8b4f1`),
 # ported here unchanged for the same reason.
@@ -409,10 +397,9 @@ def classify_dispatch(
 
 @dataclass
 class DispatchResult:
-    """What the dispatch did, for diagnostics only -- mirrors
-    `legacy_dispatch.DispatchResult`'s own shape and its own reason for
-    being this small: the role's actual output is a file the caller already
-    knows the path to, never this object.
+    """What the dispatch did, for diagnostics only -- small because the
+    role's actual output is a file the caller already knows the path to,
+    never this object.
 
     `classification` defaults to `None`, not a required field, so the
     handful of call sites elsewhere in this project that already construct

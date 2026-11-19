@@ -5,7 +5,7 @@ Durable truth, in priority order (SKILL.md): ① the plan file itself
 `cycles.jsonl` (finding_key's convergence substrate) ④ `draft.orig.md`.
 This module owns only ②: `cycle`/`phase`/`verdict`/`consolidated`, plus
 per-role PRIOR RESULT text (SKILL.md's session reuse is replaced by
-threading that text into the next prompt -- see `legacy_dispatch.py`),
+threading that text into the next prompt),
 and `escalated_keys` (the set the escalation-drop string-matches against).
 
 A corrupt/missing file is treated as "no state yet" -- reasona's own

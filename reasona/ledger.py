@@ -46,8 +46,8 @@ shared bucket a second plan can stomp on).
 
 **Cycle-0 is dispatched per unit, not once for the whole plan.** Each PR
 unit gets its own git worktree (`reasona.worktree`) and its cycle-0
-implementation is dispatched into that worktree as its own single-stage
-`legacy run`, immediately before that unit's own review/scan starts --
+implementation is dispatched into that worktree, immediately before that
+unit's own review/scan starts --
 not batched across the whole plan up front. `dev_already_dispatched()`/
 `mark_dev_dispatched()` are therefore keyed by `(plan_name, stage_name)`,
 not `plan_name` alone; there is no more plan-wide `ledger-plan.json`.

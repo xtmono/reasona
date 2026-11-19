@@ -44,8 +44,8 @@ def _git_repo(tmp_path):
 
 def test_recheck_route_empty_diff_is_full_not_bounded(tmp_path):
     """Real incident (project-e plan 49 PR2, 2026-08-22): a dev-fix dispatch's
-    commit never landed on the unit branch (the former framework's own merge-back
-    step did not run), so `pre_fix_head..HEAD` diffed completely empty.
+    commit never landed on the unit branch, so `pre_fix_head..HEAD`
+    diffed completely empty.
     The empty set is trivially a subset of any `finding_files`, so the old
     `fix_files <= finding_files` check misrouted this as BOUNDED -- as if
     a real, narrowly-scoped fix had landed. Must be FULL: there was no fix

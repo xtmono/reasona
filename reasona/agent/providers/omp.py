@@ -1,8 +1,6 @@
 """omp (Oh My Pi) CLI provider.
 
-Command construction ported unchanged from `reasona/adapters/omp.py`'s
-`build_omp_command` (that module is left in place for PR 9 to remove -- see
-the plan's PR 2 items). PIPE mode -- dispatch.md flags `--pty` as untested
+PIPE mode -- dispatch.md flags `--pty` as untested
 and treats omp as carrying the same TUI-hang risk as `opencode`/`kilo` until
 proven otherwise. No `--merge-logs`: omp writes nothing to stderr.
 

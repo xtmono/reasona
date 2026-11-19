@@ -7,9 +7,8 @@ events instead, which is why this project reads it over PIPE rather than PTY:
 the streaming problem stream-json exists to solve is a terminal-buffering
 problem, and PIPE never buffers on a terminal.
 
-dev-ralf and the former framework both extract the final answer with an external wrapper
-(`render_claude.jq`, `claude_wrapper_script.py`) because neither of their
-orchestrators can parse JSON directly. reasona's driver is Python, so
+dev-ralf extracts the final answer with an external wrapper
+(`render_claude.jq`) because its orchestrator cannot parse JSON directly. reasona's driver is Python, so
 `extract_result` does the same `type == "result"` -> `result` lookup in
 plain `json.loads`, with no subprocess or `jq` dependency added for it.
 

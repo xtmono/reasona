@@ -1,14 +1,8 @@
 """Parse and validate a reasona-plan/dev-ralf-style plan document into PR units.
 
-Ports `dev-ralf/tools/parse_plan.py`'s PR-unit extraction. Until PR 6
-(docs/plans/01-native-agent-provider.md) this module also compiled a
-the former framework-schema `plan.yaml` (one stage per PR unit, a plan-wide `cli:`
-adapter, no per-step override) -- that responsibility is gone along with
-the dispatcher that consumed it (`reasona.agent.dispatch` reads a
-`ResolvedModel` and a prompt string directly; there is no intermediate file
-format for it to read). What remains here -- manifest parsing, unit
-filtering, profile-conflict validation, acceptance-file writing -- is what
-every other stage of this pipeline still depends on.
+Ports `dev-ralf/tools/parse_plan.py`'s PR-unit extraction: manifest
+parsing, unit filtering, profile-conflict validation, acceptance-file
+writing.
 
 The develop -> review -> fix -> recheck loop was never pre-declared here
 either way -- it is driven at runtime by `reasona.cycle_gate.evaluate()`
@@ -143,8 +137,7 @@ class PlanError(ValueError):
 
     Raised only for conditions a human must fix in the plan document
     (malformed acceptance criteria, a manifest/prose mismatch). Anything
-    recoverable is a warning instead -- see `compile_to_legacy_plan`'s
-    `warnings` return path.
+    recoverable is a warning instead.
     """
 
 
@@ -548,10 +541,9 @@ def compile_plan_units(
         if conflicts:
             raise PlanError("\n\n".join(conflicts))
 
-    # Acceptance criteria are consumed by the DRIVER before merge, not by
-    # any orchestration engine's janitor (see reasona/acceptance.py on
-    # why), so they are written beside the other `.reasona/` runtime
-    # artifacts rather than embedded in a plan step.
+    # Acceptance criteria are consumed by the DRIVER before merge
+    # (reasona/acceptance.py), so they are written beside the other
+    # `.reasona/` runtime artifacts.
     # No plan name, no run directory to write into: the caller is parsing
     # the document rather than preparing a run (the gate then reports "no
     # criteria declared", the same as for a plan that declares none).

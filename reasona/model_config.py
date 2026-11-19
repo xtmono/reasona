@@ -36,13 +36,10 @@ may resolve to MORE than one spec for (`resolve_spec_list`/
 -- every other role's raw string is rejected outright if it contains a
 comma, named by role (see `resolve()`).
 
-This module never applies LEGACY_ROUTING (bandit) logic -- it is the
-single source of truth for the `model:`/adapter/`effort:` values written
-onto every generated plan.yaml step and review.yaml agent, and BanditRouter
-treats an explicit `model:` as authoritative regardless of routing mode
-(docs/ARCHITECTURE.md §3.1). Resolving everything here IS what keeps the
-run "dev-ralf-faithful": whatever this module picks is exactly what
-executes, nothing adaptive, nothing hardcoded downstream.
+This module is the single source of truth for every dispatch's
+adapter/model/effort. Resolving everything here IS what keeps the run
+"dev-ralf-faithful": whatever this module picks is exactly what executes,
+nothing adaptive, nothing hardcoded downstream.
 
 CONDUCTOR-COLLAPSE guard: every resolution records not just the value but
 WHERE it came from (flag/env/config/default) so a wrong model is
@@ -70,10 +67,7 @@ _DEFAULTS: dict[str, tuple[str, str, str]] = {
     "dev": ("sonnet", "claude", "high"),
     "review": ("opus", "claude", "high"),
     "recheck": ("sonnet", "claude", "high"),
-    # Was ("deepseek-v4-pro", "kilo", "high") -- docs/ARCHITECTURE.md §3.5.0
-    # already found this diverged from SKILL.md's own measured default
-    # (`claude:opus:high`) and corrected `legacy.yaml`'s static copy to
-    # match, but never this dict -- the actual drift outlived the former framework.
+    # SKILL.md's own measured default (docs/ARCHITECTURE.md §3.5.0).
     "bugbot": ("opus", "claude", "high"),
     "compliance": ("sonnet", "claude", "high"),
     "final_audit": ("opus", "claude", "high"),
@@ -285,22 +279,18 @@ def resolve_all(
 
     When `load_config_files` is True (default), actually reads
     `~/.reasona/reasona.yml` and `<workdir>/.reasona/reasona.yml` from disk
-    (`workdir` defaults to `Path.cwd()`, matching
-    `plan_compile.compile_to_legacy_plan()`'s own convention -- see
-    docs/ARCHITECTURE.md §0.1). Pass `load_config_files=False` (or explicit
+    (`workdir` defaults to `Path.cwd()`). Pass `load_config_files=False` (or explicit
     empty dicts via `resolve()` directly) to keep resolution
     filesystem-free, e.g. in tests.
 
     `review_flags` is the full repeatable `--review` list (see
     `resolve_spec_list`); `flags["review"]` (if present) is still used as a
     single-value fallback when `review_flags` is empty, so a caller that
-    only has the single-value `flags` dict (e.g. `compile-plan`, which never
-    dispatches multiple reviewers) keeps working unchanged. `flags["recheck"]`
+    only has the single-value `flags` dict keeps working unchanged. `flags["recheck"]`
     and `flags["bugbot"]` get the same treatment for their own lists. The
     result's `"review"`/`"recheck"`/`"bugbot"` keys are always the FIRST
     resolved spec -- the one every other call site in this project already
-    reads (`pr_cycle.py`'s non-review roles, `legacy_config.py`'s
-    role_model_policy sync) -- and `"review_all"`/`"recheck_all"`/
+    reads (`pr_cycle.py`'s non-review roles) -- and `"review_all"`/`"recheck_all"`/
     `"bugbot_all"` are the full ordered lists (always >= 1 element each).
     """
     flags = flags or {}

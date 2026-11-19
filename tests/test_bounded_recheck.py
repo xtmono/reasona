@@ -169,7 +169,7 @@ def test_the_path_given_to_the_agent_is_absolute(tmp_path, monkeypatch):
 
     seen = {}
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         seen["log_path"] = log_path
         write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
@@ -198,7 +198,7 @@ def test_re_dispatching_one_cycle_keeps_the_previous_attempt_instead_of_deleting
 
     answers = iter(["first answer\n\nRESULT\nVERDICT: PASS\n", PASS_TEXT])
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         prompt_path.write_text(prompt, encoding="utf-8")
         write_result_log(log_path, next(answers))
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
@@ -233,7 +233,7 @@ def test_run_role_forwards_the_role_name_to_the_dispatcher(tmp_path, monkeypatch
 
     seen = {}
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         seen["role"] = role
         return agent_dispatch.DispatchResult(returncode=1, stderr_tail="no output")
 
@@ -567,9 +567,9 @@ def test_a_marker_inside_the_dispatched_prompt_is_ignored_before_output_exists(t
 
 
 def test_a_nonzero_exit_with_real_output_is_recorded_but_not_reclassified(tmp_path, monkeypatch):
-    """Real incident (project-e plan 49 PR2, 2026-08-22): the old `legacy run`'s
-    post-agent merge-back step could fail AFTER the agent already wrote a
-    legitimate output file -- `run_role()` used to only ever look at
+    """Real incident (project-e plan 49 PR2, 2026-08-22): a dispatch can exit
+    nonzero AFTER the agent already wrote a legitimate output file --
+    `run_role()` used to only ever look at
     `dispatch.returncode` when the output file was MISSING, so this kind
     of failure left no trace at all. The parsed result must still be
     returned as-is (the output text itself may be perfectly trustworthy);
@@ -577,9 +577,9 @@ def test_a_nonzero_exit_with_real_output_is_recorded_but_not_reclassified(tmp_pa
     from reasona.agent import dispatch as agent_dispatch
     from reasona import pr_cycle as pc
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         write_result_log(log_path, PASS_TEXT)
-        return agent_dispatch.DispatchResult(returncode=1, stderr_tail="merge-back to unit branch failed")
+        return agent_dispatch.DispatchResult(returncode=1, stderr_tail="post-run step failed")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
     monkeypatch.chdir(tmp_path)
@@ -591,14 +591,14 @@ def test_a_nonzero_exit_with_real_output_is_recorded_but_not_reclassified(tmp_pa
 
     assert r.review_result.gate() == "PASS"  # the parsed output is untouched
     assert "exit=1" in r.error_detail
-    assert "merge-back" in r.error_detail
+    assert "post-run step failed" in r.error_detail
 
 
 def test_a_zero_exit_with_output_has_no_error_detail(tmp_path, monkeypatch):
     from reasona.agent import dispatch as agent_dispatch
     from reasona import pr_cycle as pc
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         log_path.parent.mkdir(parents=True, exist_ok=True)
         write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
@@ -622,7 +622,7 @@ def test_run_role_carries_returncode_duration_and_timed_out_into_the_result(tmp_
     from reasona.agent import dispatch as agent_dispatch
     from reasona import pr_cycle as pc
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(
             returncode=124, stderr_tail="", duration_seconds=3600.0, started_at=1790917391.0, timed_out=True,
@@ -674,7 +674,7 @@ def test_run_role_no_longer_guards_the_worktree_itself(tmp_path):
     repo = tmp_path / "repo"
     _init_git_repo(repo)
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         (workdir / "a.txt").write_text("mutated by a reviewer\n")
         write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
@@ -698,7 +698,7 @@ def test_a_read_only_role_that_leaves_the_worktree_untouched_is_not_flagged(tmp_
     repo = tmp_path / "repo"
     _init_git_repo(repo)
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
@@ -720,7 +720,7 @@ def test_a_dev_role_commit_is_never_reverted_by_the_guard(tmp_path):
     repo = tmp_path / "repo"
     _init_git_repo(repo)
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         import subprocess
 
         (workdir / "b.txt").write_text("added by dev\n")

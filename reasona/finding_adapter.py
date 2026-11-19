@@ -710,12 +710,8 @@ def convergent_keys(*results: ReviewResult) -> set[str]:
 def merge(*results: ReviewResult) -> ReviewResult:
     """Merge across reviewers.
 
-    Any MUST_FIX from ANY reviewer blocks -- equivalent to the former framework's
-    ``review --pipeline`` ``strategy: all`` aggregator (verified against
-    installed 3.15.1 source: ``core/quality/review_pipeline/verdict.py``).
-    This function exists for the case where the pipeline's own aggregator
-    cannot be used (e.g. merging OCR's JSON output with a text-contract
-    reviewer's output ahead of a single ``strategy: all`` stage).
+    Any MUST_FIX from ANY reviewer blocks, whatever shape each reviewer
+    answered in (OCR's JSON output beside a text-contract reviewer's).
     """
     inconclusive = [r for r in results if r.role_status is RoleStatus.INCONCLUSIVE]
     if inconclusive:

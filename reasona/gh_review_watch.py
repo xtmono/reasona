@@ -13,7 +13,7 @@ script's own `--max-wait`/`--interval` bookkeeping.
 
 **Why this exists as a separate module from `pr_cycle`'s own bugbot/
 compliance dispatch.** `pr_cycle.py`'s scan cycle runs bugbot/compliance as
-LOCAL the former framework dispatches, before a PR ever exists. The signals this module
+LOCAL dispatches, before a PR ever exists. The signals this module
 watches -- `statusCheckRollup`, a `claude[bot]`-family PR comment, a
 `github-actions[bot]`-family PR review -- are produced by the TARGET repo's
 own GitHub Actions, running against the pushed commit on GitHub's

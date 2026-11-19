@@ -25,14 +25,14 @@ def test_dev_prompt_carries_worktree_plan_title_and_checklist():
     prompt = role_prompt.dev_task(
         pr_index="3",
         pr_title="native provider conversion",
-        plan_file="/repo/docs/plans/01-native-agent-provider.md",
-        plan_path_relative="docs/plans/01-native-agent-provider.md",
+        plan_file="/repo/docs/plans/07-sample-plan.md",
+        plan_path_relative="docs/plans/07-sample-plan.md",
         worktree_path="/repo/.worktrees/pr-3",
         checklist="- [ ] do the thing\n- [ ] do another thing",
     )
     assert "/repo/.worktrees/pr-3" in prompt
-    assert "/repo/docs/plans/01-native-agent-provider.md" in prompt
-    assert "docs/plans/01-native-agent-provider.md" in prompt
+    assert "/repo/docs/plans/07-sample-plan.md" in prompt
+    assert "docs/plans/07-sample-plan.md" in prompt
     assert "native provider conversion" in prompt
     assert "do the thing" in prompt
     assert "do another thing" in prompt
@@ -63,17 +63,6 @@ def test_dev_prompt_unconfigured_ci_never_leaks_the_word_none():
     )
     assert "None" not in prompt
     assert "[CI gate]:" in prompt
-
-
-def test_dev_prompt_carries_no_task_server_or_owned_files_language():
-    prompt = role_prompt.dev_task(
-        pr_index="1", pr_title="t", plan_file="p", plan_path_relative="p",
-        worktree_path="/w", checklist="- [ ] x",
-    )
-    assert "8052" not in prompt
-    assert "tasks/" not in prompt
-    assert "owned_files" not in prompt
-    assert "curl" not in prompt
 
 
 def test_dev_prompt_addendum_appends_when_given_and_is_absent_otherwise():

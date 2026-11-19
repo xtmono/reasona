@@ -122,11 +122,9 @@ _PARTIAL_ESC_RE = re.compile(r"\x1b(?:\[[0-9;]*|\][^\x07]*|[()][A-Z0-9]?)?$")
 class Mode(str, enum.Enum):
     """Which channel the child's output is captured through.
 
-    the former framework's own adapters never open a PTY (`openpty`/`import pty` appear
-    zero times across its installed adapter set) -- every one of them redirects
-    stdout to a log file. PTY exists only for tools that buffer everything
-    until they detect a terminal; providers request it explicitly (PR 2), the
-    runner never chooses on its own.
+    PTY exists only for tools that buffer everything until they detect a
+    terminal; providers request it explicitly, the runner never chooses on
+    its own.
     """
 
     PIPE = "pipe"

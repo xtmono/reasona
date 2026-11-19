@@ -1,8 +1,6 @@
-"""ocr CLI provider -- the one reviewer genuinely absent from the former framework.
+"""ocr CLI provider.
 
-Command construction ported unchanged from `reasona/adapters/ocr.py`'s
-`build_ocr_command` (that module is left in place for PR 9 to remove -- see
-the plan's PR 2 items). Stateless: `ocr` re-diffs `origin/main..HEAD` itself,
+Stateless: `ocr` re-diffs `origin/main..HEAD` itself,
 so `prompt` never steers it turn by turn the way it steers a session-based
 provider -- there is no conversation for it to have.
 

@@ -406,12 +406,10 @@ def generate_pr_summary(
     Reuses the `"backend"` role name (`role_preamble.DEV_ROLES`, same
     classification `reasona.agent.dispatch` uses for its dev-vs-review
     timeout split) rather than a new role of its own, for what is a
-    text-summarization task well within `"backend"`'s existing remit --
-    before PR 9 (docs/plans/01-native-agent-provider.md) this also avoided
-    every target repo's `legacy.yaml` needing a new role-whitelist
-    entry, though that reason no longer applies. `label="pr_body"` still
-    keeps this dispatch's raw-output filename and `cycles_log` entry
-    distinct from any other `"backend"` dispatch in the same cycle.
+    text-summarization task well within `"backend"`'s existing remit.
+    `label="pr_body"` keeps this dispatch's raw-output filename and
+    `cycles_log` entry distinct from any other `"backend"` dispatch in the
+    same cycle.
 
     Returns `None` -- never raises -- on any ORDINARY dispatch failure or
     unparsable output; `run_gh_pr()` falls back to `build_pr_body()`'s

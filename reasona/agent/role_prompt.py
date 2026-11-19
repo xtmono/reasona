@@ -2,13 +2,8 @@
 cycles. The invariant preamble (one-shot, no delegation, worktree-only,
 commit shape, ...) is NOT re-derived here: `role_preamble.py` already owns
 it and `pr_cycle`/`plan_compile`/`plan/roles` already pass every dev
-dispatch through it (docs/plans/01-native-agent-provider.md's background
-section -- *What this plan does not adopt* is the earlier state; §"After this
-plan was written..." records that this part is already done). What is still
-missing is the TASK ITSELF -- which plan, which PR, which findings -- and that
-gap is currently filled by the former framework's `roles/backend/system_prompt.md`, a
-template written for a Python/FastAPI target this project never had (plan
-background, *Prompt pollution*). This module is the replacement.
+dispatch through it. This module writes the TASK ITSELF -- which plan,
+which PR, which findings.
 
 **One sentence dev-ralf's own `$DEV_PROMPT` carries is deliberately NOT
 ported**: "Your commit bodies ARE the squash message." True for dev-ralf,

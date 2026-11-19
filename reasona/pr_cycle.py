@@ -3,20 +3,15 @@
 scan (parallel, max 8 cycles)``. `reasona.ship_gate` and
 `reasona.final_phase` pick up after this returns.
 
-**Why this exists instead of a bigger `plan.yaml`.** The number of review
-cycles, whether bugbot+compliance even run, and whether a MUST_FIX
-recurrence earns a bounded model escalation are all facts only known AFTER a
-role's actual output is parsed -- this cannot be predeclared as a fixed
-`plan.yaml` DAG (docs/ARCHITECTURE.md §1). the former framework can create follow-up
-tasks from inside a run (`POST /tasks/self-create`), but that puts the
-decision in the AGENT, which is the one thing this project exists to avoid:
-disposition comes from section membership, and budget/recurrence/convergence
-from `cycle_gate`, with no model in the loop.
+**Why the driver owns the loop.** The number of review cycles, whether
+bugbot+compliance even run, and whether a MUST_FIX recurrence earns a
+bounded model escalation are all facts only known AFTER a role's actual
+output is parsed, so they cannot be predeclared. Nor are they left to the
+AGENT: disposition comes from section membership, and
+budget/recurrence/convergence from `cycle_gate`, with no model in the loop.
 
 So the driver runs OUTSIDE the agent, one level up. Each role dispatch runs
-the tool's own CLI directly through `reasona.agent.dispatch` (PR 5,
-docs/plans/01-native-agent-provider.md), and the agent's structured output
-comes back through a file the prompt tells it to write.
+the tool's own CLI directly through `reasona.agent.dispatch`.
 
 **Two budget mechanisms, two different failure modes.** The 8/8/16 cycle
 caps inherited from dev-ralf are a ceiling, not a cost; what actually spends
@@ -340,13 +335,6 @@ def _build_role_description(prompt: str, role: str = "reviewer") -> str:
     wrap exactly once regardless of whether its own prompt text came from
     `reasona.agent.role_prompt`'s unwrapped task builders or was built
     by hand.
-
-    **The commit-message task-id stamp this used to add is gone.** It
-    existed only so the former framework's janitor could attribute a completed task's
-    work by `git log --grep=<task_id>` when merge-back needed to find it
-    (`docs/ARCHITECTURE.md` §3.21). PR 5 (docs/plans/01-native-agent-
-    provider.md) removes the dispatcher that did the merge-back; nothing
-    reads this stamp anymore, so it is no longer written.
 
     **No file-handoff instruction anymore -- give the answer directly.**
     Every role used to be told to write its ENTIRE output to a dedicated
@@ -995,8 +983,7 @@ def run_role(
     resolve_session_fn=agent_dispatch.resolve_session,
 ) -> RoleRunResult:
     """Dispatch one role once via this project's own agent dispatcher
-    (`reasona.agent.dispatch`), replacing `legacy run` on a one-step
-    plan.
+    (`reasona.agent.dispatch`).
 
     Synchronous: the run drives the agent to completion and exits, so there
     is no polling and no server lifetime to own.
@@ -3162,12 +3149,8 @@ def run_pr_cycle(
 
     Assumes `dev`'s cycle-0 implementation already happened (this driver
     picks up at *Review cycles* -- `orchestrate.py`'s `_process_unit()`
-    covers cycle-0 development and its own `$CI_FAST` gate before this
-    driver is ever called, not the `completion_signals` mechanism worker.md
-    used -- that mechanism was never ported, and was removed for good from
-    `plan_compile.py` in an earlier parity pass; see `ci_gate.run_fast()`
-    called from `orchestrate.py` for the real gate this docstring used to
-    describe inaccurately).
+    covers cycle-0 development and its own `$CI_FAST` gate,
+    `ci_gate.run_fast()`, before this driver is ever called).
 
     Each role dispatch is its own `reasona.agent.dispatch.run_role`
     call, so there is no server lifetime to manage here and no cleanup path

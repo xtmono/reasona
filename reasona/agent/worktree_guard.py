@@ -2,17 +2,10 @@
 worktree, for one STEP -- one dispatch, or one batch of dispatches sharing
 the same worktree -- rather than for one dispatch alone.
 
-**Why this is needed now, and was not before.** A review/scan/audit agent
-used to run inside a nested worktree the former framework created for that one task,
-with merge-back wired only for the dev role's work -- so a reviewer that
-touched a file had no path back to the unit branch even if it tried.
-Nested worktrees are gone (docs/plans/01-native-agent-provider.md's background
-section, *Defect classes that disappear with the removal* -- §3.20/§3.21 trace
-the merge-back failure that nested layer itself caused), and this project's own
-dispatcher now runs every role directly in the unit's own worktree. That
-removes a layer of accidental isolation along with the defects it caused;
-this module is the deliberate replacement for the one property worth
-keeping -- a role with no business writing code cannot leave code behind.
+**Why this is needed.** The dispatcher runs every role directly in the
+unit's own worktree, so nothing else stops a review/scan/audit agent from
+committing there. This module keeps one property: a role with no business
+writing code cannot leave code behind.
 
 **What "changed" means, and what reverting does.** State is `HEAD` plus
 `git status --porcelain` -- a new commit moves `HEAD`; a dirty tracked file

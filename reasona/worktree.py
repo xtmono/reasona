@@ -2,15 +2,12 @@
 reused through review -> scan -> final phase -> gh-pr -> gh-review ->
 squash-merge.
 
-**Why this exists.** Cycle-0 used to be dispatched for a WHOLE plan in one
-`legacy run` call (`cli.py`, before this module), and the former framework's own
-merge-back landed every unit's commits on the SAME branch, sequentially, in
-`workdir`. By the time unit 2's review started, unit 1's (and unit 3's)
-commits were already mixed into that one branch's history -- there was no
-way to open a unit-scoped PR without commit surgery. `docs/ARCHITECTURE.md`
-§3.11 has the full account of how this was found.
+**Why this exists.** A unit-scoped PR needs that unit's commits alone on
+its branch. If units shared one checkout, unit 1's commits would already
+be in unit 2's history when unit 2's review started
+(`docs/ARCHITECTURE.md` §3.11).
 
-**Fix: each unit gets its own worktree, from before cycle-0 even runs.**
+**Each unit gets its own worktree, from before cycle-0 even runs.**
 `orchestrate.py` calls `ensure_unit_worktree()` once per unit, dispatches
 that unit's cycle-0 into it (`plan_compile.compile_plan_units(...,
 only_index=...)`, then `reasona.agent.dispatch` runs it directly), then

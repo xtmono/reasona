@@ -1,10 +1,7 @@
 """Environment variable filtering for a spawned agent CLI process.
 
-**Denylist, not allowlist** -- unlike the former framework's own `build_filtered_env()`
-(`legacy/adapters/env_isolation.py`), which starts from an empty dict and
-adds back a ~40-variable allowlist including a Windows-specific half this
-project has never needed. The actual failure mode this module guards
-against is narrower: reasona's own driver commonly runs AS A CHILD of an
+**Denylist, not allowlist.** The failure mode this module guards against
+is narrow: reasona's own driver commonly runs AS A CHILD of an
 already-running `claude` (or another agent CLI's) session -- this very
 development session is one -- and a handful of session-identity variables
 from that PARENT would otherwise pass straight through `os.environ` into
@@ -15,7 +12,7 @@ plan does not adopt* -- every dispatch here is meant to be independent).
 Stripping a small, named set of variables is enough to fix that; discarding
 everything and re-deriving PATH/HOME/locale/SSH-agent/etc. from scratch is
 not needed to fix it and risks dropping something a target CLI legitimately
-needs that the former framework's list never anticipated.
+needs that such a list never anticipated.
 
 Surveyed against a live reasona development session (2026-08-24):
 
@@ -30,9 +27,7 @@ Surveyed against a live reasona development session (2026-08-24):
         Opts a spawned Claude Code session into launching its OWN teammate
         sessions -- exactly the delegation `role_preamble`'s `DO IT
         YOURSELF` clause exists to forbid (the 2026-08-23 plan-49 PR-2
-        incident it documents). the former framework's own `env_isolation.py` denies
-        this unconditionally for the identical reason -- confirmed here,
-        not assumed, since the variable is independently well-known.
+        incident it documents).
     CLAUDE_CODE_ENTRYPOINT, CLAUDE_CODE_EXECPATH, CLAUDECODE
         Identify the PARENT invocation's entry point and binary path; a
         nested child reading these can misdetect its own launch context.

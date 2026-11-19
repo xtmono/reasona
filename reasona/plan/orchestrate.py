@@ -494,9 +494,8 @@ def dispatch_role(
     cwd: Path | None = None, session_role: str = "", session_index: int = 1,
     stage_name: str = CYCLES_LOG_STAGE_NAME,
 ) -> str:
-    """Real dispatch via `reasona.agent.dispatch` (PR 7,
-    docs/plans/01-native-agent-provider.md), then read the artifact file the
-    prompt told the role to write -- see that module's own docstring for
+    """Real dispatch via `reasona.agent.dispatch`, then read the artifact
+    file the prompt told the role to write -- see that module's own docstring for
     why the artifact file, not the dispatch return value, is the role's
     real output.
 
@@ -992,22 +991,15 @@ def _make_reviewer_worktree(paths: RunPaths, index: int) -> Path | None:
 
     Reviewers here are read-only, so a worktree is not needed for content
     safety -- only to give each concurrent dispatch its own directory to
-    run in (`reasona.agent.runner` spawns the CLI with `cwd=wt`
-    directly; nothing detached is left behind to reap the way the former framework's
-    server/watchdog pair used to require, so this is no longer required
-    for that reason either -- kept anyway because concurrent reviewers
-    still ought not share a working directory).
+    run in (`reasona.agent.runner` spawns the CLI with `cwd=wt`), since
+    concurrent reviewers ought not share a working directory.
 
     Returns `None` on any failure (not a git repo, `git worktree` refuses,
     etc.) -- the caller falls back to running reviewers sequentially rather
     than trusting an un-isolated concurrent dispatch.
 
-    **No seed file to copy in anymore.** `dispatch_role()` runs the agent
-    CLI directly with `cwd=wt`; PR 7 (docs/plans/01-native-agent-provider.md)
-    means nothing it spawns reads any `.reasona/`-rooted execution-substrate
-    seed file, so the copy step this worktree used to need before its first
-    dispatch could even start an agent is gone.
-    `review_prompt()`'s own `prompt_profile.resolve()` call always resolves
+    Nothing is copied into the worktree: `dispatch_role()` runs the agent
+    CLI directly with `cwd=wt`, and `review_prompt()`'s own `prompt_profile.resolve()` call always resolves
     against `paths.workdir`, never `wt`, so prompt/model config resolution
     was already unaffected by which directory the dispatch itself runs in.
     """

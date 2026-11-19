@@ -1,6 +1,4 @@
-"""reasona's own two-layer config cascade -- mirrors the former framework's pattern
-(`~/.legacy/legacy.yaml` -> `<workdir>/.legacy/legacy.yaml`) but
-scoped to exactly two layers, as decided for this project:
+"""reasona's own two-layer config cascade:
 
     ~/.reasona/reasona.yml           -- global (user-wide defaults)
     <workdir>/.reasona/reasona.yml   -- project/local (overrides global)
@@ -13,14 +11,9 @@ merged into this package -- `reasona/plan/`) reads/writes the same
 module's `dev-models:`. Namespacing by KEY, not by a separate file per
 product, is deliberate -- see `model_for()`.
 
-This is a SEPARATE cascade from the former framework's own six-layer one
-(docs/ARCHITECTURE.md §0.1) -- reasona's config file only ever sets
-`REASONA_DEV_*`-equivalent role->model defaults; it never touches
-`legacy.yaml` itself.
-
 File format -- each value is either a bare model name or the
-`tool:model:effort` composite (`reasona.model_config._split_composite`
-parses either shape identically to a flag or env var):
+`tool:model:effort` composite (`reasona.model_config` parses either shape
+identically to a flag or env var):
 
     dev-models:
       dev: claude:sonnet:high
@@ -122,10 +115,8 @@ def load_global() -> dict:
 
 
 def load_project(workdir: str | Path) -> dict:
-    """`<workdir>/.reasona/reasona.yml` -- same `workdir` that
-    `reasona.plan_compile.compile_to_legacy_plan()` anchors the audit
-    trail to (docs/ARCHITECTURE.md §0.1), never reasona's own install
-    location.
+    """`<workdir>/.reasona/reasona.yml` -- the target repository's, never
+    reasona's own install location.
     """
     return _load_yaml(Path(workdir) / ".reasona" / "reasona.yml")
 

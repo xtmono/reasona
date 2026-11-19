@@ -2580,10 +2580,7 @@ def run_final_audit(
     was unrecoverable. See `docs/ARCHITECTURE.md` for the fuller incident.
 
     Dispatched as the `compliance` role rather than `final_audit`: the audit's
-    prompt is what makes it an audit, and the former framework's role whitelist plus its
-    per-role worktree conventions are shared. Using a role the seed already
-    declares keeps the tail from depending on a `role_model_policy` entry a
-    target repo may not have. The MODEL still comes from
+    prompt is what makes it an audit. The MODEL still comes from
     `resolved["final_audit"]`, so the audit runs on the model configured for
     it.
 

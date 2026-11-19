@@ -13,9 +13,7 @@ Every prompt embeds the plan-format invariants fence (SINGLE AUTHORITY: the
 fence in `reference/plan-format.md` is the one place those rules are
 written; `plan_format_block()` extracts it rather than restating it here)
 and an explicit instruction to write the RESULT block to a file this
-module then reads back -- see `legacy_dispatch.py`'s docstring for why
-(no CLI session to `--resume`, so the artifact file is the only reliable
-handoff).
+module then reads back.
 """
 
 from __future__ import annotations

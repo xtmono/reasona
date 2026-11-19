@@ -82,8 +82,7 @@ MUST_FIX_WITH_ADVISORY_TEXT = (
 
 def _stub_role_fn(*, script):
     """Returns a run_role_fn stand-in that pops pre-scripted ReviewResults
-    per role in call order -- keeps tests independent of any real the former framework
-    server (HTTP or otherwise).
+    per role in call order -- keeps tests independent of any real dispatch.
     """
     calls = {"n": 0}
 

@@ -1979,7 +1979,7 @@ def test_a_failing_cycle0_dispatch_blocks_the_unit_without_running_review(tmp_pa
     cycle_fn, ship_fn = _recorder()
 
     def _fail_dispatch(**kw):
-        return False, "dev cycle-0 failed (legacy run exit 1): boom"
+        return False, "dev cycle-0 failed (exit 1): boom"
 
     result = _run(tmp_path, cycle_fn, ship_fn, dispatch_cycle0_fn=_fail_dispatch)
     statuses = {o.stage_name: o.status for o in result.outcomes}

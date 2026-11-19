@@ -114,7 +114,8 @@ builds the command as a pure function with no process spawn, so tests cover it w
 `ocr`.
 
 Key invariants preserved (verbatim from dispatch.md's original contract): stateless (a fresh
-`origin/main..HEAD` diff every cycle, no `$prompt`/session), `--timeout` given in seconds is
+`origin/main..HEAD` diff every cycle, no session; the review prompt goes to `-b/--background` as
+context only), `--timeout` given in seconds is
 **converted to minutes** when passed along (this keeps ocr's own per-file timeout aligned with the
 outer wrapper's timeout — without it, a large file can hit ocr's internal 10-minute default and be
 silently skipped as `"classification":"timeout"` even while still within the outer budget), and
@@ -299,11 +300,9 @@ is used.
   `PROCEED` every time — caught by writing and running a regression test
   (`test_review_budget_exhausted_fails`) first.
 
-  **What is explicitly not yet done**: deterministic recheck routing (`cycle_gate.
-  recheck_route()`'s BOUNDED/FULL distinction — needs pre-fix-head/finding-file tracking, which
-  this driver does not yet do, so it always does a FULL re-review after every fix), `final_audit`
-  (requires gh-pr/gh-review integration first), and the remaining tail up through squash-merge are
-  all out of scope for this implementation.
+  **Out of scope for this first implementation, and added later**: BOUNDED/FULL recheck routing
+  (`cycle_gate.recheck_route()`, §3.20), `final_audit` (§3.9), and the tail up through
+  squash-merge (§3.11, §3.13).
 
 ## 3.7 Reshaping the quality budget — reflecting dev-ralf's measured analysis
 
@@ -3023,9 +3022,9 @@ an unnecessary `ci.fast`/`ci.full` run costs time, a silently skipped one risks 
 surviving. Getting this wrong first regressed two existing cycle-0 CI tests (`ci.fast: "false"`
 configured, expected to block, silently no-opped instead) before `_base_ref_resolvable()` was added.
 
-**This repo's own `ci.doc`.** `.reasona/reasona.yml` sets `ci.doc` to
-`npx --yes markdownlint-cli2 '**/*.md'`, config governed by the new `.markdownlint-cli2.jsonc` at
-the repo root. That config turns off `MD004`/`MD012`/`MD013`/`MD022`/`MD025`/`MD031`/`MD032`/
+**This repo's own `ci.doc`.** The local, untracked `.reasona/reasona.yml` sets `ci.doc` to
+`npx --yes markdownlint-cli2 '**/*.md'`, the value `reasona.yml.example` also shows; the config is
+`.markdownlint-cli2.jsonc` at the repo root. That config turns off `MD004`/`MD012`/`MD013`/`MD022`/`MD025`/`MD031`/`MD032`/
 `MD033`/`MD038`/`MD040`/`MD041`/`MD046`/`MD060` — not because those rules are wrong, but because
 this repo's existing docs (long prose lines, unlabeled code fences, mixed list markers) already
 violate every one of them; leaving them on would fail `ci.doc` on pre-existing content the moment

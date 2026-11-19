@@ -1,5 +1,3 @@
-import ast
-import inspect
 import itertools
 import json
 import subprocess
@@ -8,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from reasona import cycles_log, final_phase, gh_pr, gh_review, ledger, plan_doc, plan_history, run_artifacts, ship_plan
+from reasona.finding_adapter import RoleStatus
 from reasona.gh_review import GhReviewResult
 from reasona.model_config import ResolvedModel
 from reasona.squash import SquashMessage
@@ -196,39 +195,6 @@ def _resolved(monkeypatch):
     return {
         "dev": ResolvedModel(role="dev", adapter="claude", model="sonnet", effort="medium", source="default"),
     }
-
-
-# --- BACKLOG-ONLY prompt prefix ----------------------------------------------
-
-
-def _gh_review_backlog_only_prompt_prefix() -> str:
-    """The literal string `gh_review.run_gh_review()` builds its BACKLOG-ONLY
-    cycle prompt from, read straight out of its own source via `ast` rather
-    than duplicated by hand -- the one `prompt = (...)` assignment in that
-    function whose value is string concatenation."""
-    src = inspect.getsource(gh_review.run_gh_review)
-    tree = ast.parse(src)
-    for node in ast.walk(tree):
-        is_prompt_assign = isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == "prompt" for target in node.targets
-        )
-        if not is_prompt_assign:
-            continue
-        value = node.value
-        if isinstance(value, ast.BinOp) and isinstance(value.left, ast.Constant) and isinstance(value.left.value, str):
-            return value.left.value
-    raise AssertionError("run_gh_review() no longer builds a concatenated `prompt` string -- update this test")
-
-
-def test_backlog_only_prompt_prefix_pinned_to_gh_review_source():
-    """`ship_plan._BACKLOG_ONLY_PROMPT_PREFIX` recognizes a BACKLOG-ONLY
-    cycle purely by matching `gh_review.py`'s own prompt wording verbatim
-    (see that constant's own docstring) -- there is no shared constant or
-    flag between the two modules. This pins the coupling: if `gh_review.py`
-    ever rewords its opening sentence, this test fails at the source of the
-    change instead of the adapter silently misclassifying every
-    BACKLOG-ONLY cycle as actionable and halting on "changed nothing"."""
-    assert _gh_review_backlog_only_prompt_prefix().startswith(ship_plan._BACKLOG_ONLY_PROMPT_PREFIX)
 
 
 def test_run_ship_plan_threads_stage_name_and_plan_name_into_gh_review(repo, monkeypatch):
@@ -1714,6 +1680,36 @@ def test_fix_role_adapter_halts_when_nothing_changed(repo, monkeypatch):
             workdir=repo, role="backend", title="t", prompt="fix it", model=_MODEL,
             rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
         )
+
+
+def test_fix_role_adapter_accepts_an_unchanged_file_on_a_backlog_only_cycle(repo, monkeypatch):
+    """A backlog-only cycle's items are non-blocking: closing none of them
+    is a normal outcome, not a halt."""
+    plan_rel = "docs/plans/09-sample.md"
+    (repo / plan_rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / plan_rel).write_text(_plan_text(), encoding="utf-8")
+    _git(repo, "add", plan_rel)
+    _git(repo, "commit", "-m", "docs: sample")
+
+    baseline = ship_plan._baseline_fingerprints(repo)
+    ship_set = frozenset({plan_rel})
+
+    def _dispatch_fn(*, workdir, config_root, prompt, model, group):
+        raw_output_path = group.out
+        raw_output_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_output_path.write_text("DEFERRED: nothing fit at this risk\n", encoding="utf-8")
+        return object()
+
+    adapter = ship_plan._build_fix_role_adapter(
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, repo_root=repo, dispatch_fn=_dispatch_fn,
+    )
+
+    result = adapter(
+        workdir=repo, role="backend", title="t", prompt=gh_review.BACKLOG_ONLY_PROMPT_PREFIX + " a leftover nit",
+        model=_MODEL, rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
+    )
+
+    assert result.review_result.role_status == RoleStatus.COMPLETE
 
 
 def test_fix_role_adapter_halts_when_the_dispatch_produced_no_output(repo, monkeypatch):

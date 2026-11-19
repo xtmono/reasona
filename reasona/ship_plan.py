@@ -1172,22 +1172,6 @@ def _dispatch_failed(dispatch_result) -> bool:
     return getattr(dispatch_result, "returncode", 0) != 0
 
 
-#: The literal opening sentence `gh_review.run_gh_review()`'s own
-#: BACKLOG-ONLY cycle prompt begins with (its `status == "terminal"` branch,
-#: dispatched only once every gating signal -- CI, compliance, bugbot -- has
-#: already passed, to try closing a standing `deferred_notes` backlog). The
-#: ACTIONABLE-cycle branch never produces this exact sentence: it always
-#: concatenates at least one CI/compliance/bugbot fix prompt alongside its
-#: own, differently-worded backlog notice, since `status == "actionable"`
-#: requires one of those three to be failing. `run_gh_review()` calls
-#: `run_role_fn` with `prompt` as a plain string and no separate flag naming
-#: which kind of cycle this is -- matching this exact wording is the only
-#: signal available to this adapter without widening `run_role_fn`'s shared
-#: signature (used by `pr_cycle.run_role()` too) past what this PR's own
-#: document-ship path needs.
-_BACKLOG_ONLY_PROMPT_PREFIX = "Every gating signal on this PR (CI, compliance, bugbot) has already passed."
-
-
 def _build_fix_role_adapter(
     *, plan_file: str, ship_set: frozenset[str], baseline: dict[str, str | None],
     repo_root: Path, dispatch_fn=_dispatch_doc_fix, watch_pass: int = 1,
@@ -1241,7 +1225,7 @@ def _build_fix_role_adapter(
         )
         raw_output_path = group.out
         pre_plan_hash = _hash_paths(workdir, [ship_set_path])[ship_set_path]
-        is_backlog_only_cycle = prompt.startswith(_BACKLOG_ONLY_PROMPT_PREFIX)
+        is_backlog_only_cycle = prompt.startswith(gh_review.BACKLOG_ONLY_PROMPT_PREFIX)
 
         wrapped = role_preamble.prefix(
             f"{prompt}\n\nEdit only `{plan_file}` -- no other file. When you are "

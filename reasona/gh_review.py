@@ -802,6 +802,12 @@ _FIXED_BULLETS_INSTRUCTION = (
     "backlog for a later cycle to pick up."
 )
 
+#: Opening sentence of the backlog-only cycle prompt. `ship_plan` tells that
+#: cycle apart from an actionable one by this prefix, so anything added to
+#: the prompt goes after it.
+BACKLOG_ONLY_PROMPT_PREFIX = "Every gating signal on this PR (CI, compliance, bugbot) has already passed."
+
+
 # Prepended ahead of the same combined prompt `_FIXED_BULLETS_INSTRUCTION`
 # closes -- stating the FIXED:/DEFERRED: shape again before the findings, not
 # only after, on the same evidence `role_prompt.fix_task()`'s own front
@@ -2063,13 +2069,7 @@ def run_gh_review(
             if deferred_notes and cycle + 1 < max_cycles and remaining > floor:
                 cycle += 1
                 prompt = (
-                    # Leading sentence kept byte-exact -- `ship_plan.py`'s
-                    # `_BACKLOG_ONLY_PROMPT_PREFIX` string-matches this
-                    # exact prefix (`prompt.startswith(...)`) to tell a
-                    # backlog-only cycle apart from an actionable one; the
-                    # front notice below has to come AFTER it, never before.
-                    "Every gating signal on this PR (CI, compliance, "
-                    "bugbot) has already passed. "
+                    BACKLOG_ONLY_PROMPT_PREFIX + " "
                     + (
                         _FIXED_BULLETS_FRONT_NOTICE + "\n\n"
                         "The following non-blocking items are also still open "

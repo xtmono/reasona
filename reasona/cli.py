@@ -10,24 +10,14 @@ invocation.
 Subcommands:
 
     reasona compile-plan <plan.md> [-o units.yaml] [--workdir DIR]
-        [--dev MODEL] [--review MODEL] [--recheck MODEL] [--bugbot MODEL]
-        [--compliance MODEL] [--final-audit MODEL]
-
-(`render-review`, which rendered a `legacy review --pipeline` YAML, was
-removed with `review_pipeline.py` -- see docs/ARCHITECTURE.md §3.5.4.
-review/bugbot/compliance dispatch now goes through `reasona.pr_cycle`.)
 
 Every role flag mirrors dev-ralf's own flag names one-to-one
 (dev-ralf-renewal-claude.md §3.7: `--dev`, `--review`, `--recheck`,
 `--bugbot`, `--compliance`, `--final-audit`) -- this CLI does not invent
 new flag names.
 
-`compile-plan`'s role flags are accepted for a stable CLI surface but do
-nothing as of PR 6 (docs/plans/01-native-agent-provider.md):
-`plan_compile.compile_plan_units()` no longer builds a plan step or syncs
-any `role_model_policy`, so there is nothing left for them to control here.
-The real model resolution happens per-dispatch (`reasona.orchestrate`,
-`reasona.pr_cycle`) via `--dev` on `run-plan` instead.
+Model resolution happens per dispatch (`reasona.orchestrate`,
+`reasona.pr_cycle`) from `run-plan`'s role flags; `compile-plan` takes none.
 
 `run-plan` drives every PR unit through its own dedicated git worktree,
 dev-0 -> review -> scan -> ship_gate, in dependency order
@@ -347,9 +337,8 @@ def _maybe_start_dashboard(
 
 def _collect_flags(args: argparse.Namespace, roles: tuple[str, ...]) -> dict[str, str]:
     """Single value per role -- `review`'s repeatable flag collapses to its
-    FIRST value here, for callers (`compile-plan`'s role_model_policy sync)
-    that only need one representative reviewer. `run-plan` reads the full
-    list separately via `_collect_review_flags`.
+    FIRST value here. `run-plan` reads the full list separately via
+    `_collect_review_flags`.
     """
     out: dict[str, str] = {}
     for role in roles:
@@ -406,12 +395,9 @@ def _read_plan_file(path: str) -> str:
 
 def _cmd_compile_plan(args: argparse.Namespace) -> int:
     """Parse and validate the plan, writing acceptance-criteria files as a
-    side effect (`plan_compile.compile_plan_units()`'s own docstring). No
-    longer touches `<workdir>/legacy.yaml` and no longer compiles a
-    `plan.yaml` -- neither has a consumer once cycle-0 dispatches directly
-    through `reasona.agent.dispatch` (PR 6). `-o`/`--out`, when given,
-    dumps the parsed units for manual inspection; it is a diagnostic, not a
-    pipeline input.
+    side effect (`plan_compile.compile_plan_units()`'s own docstring).
+    `-o`/`--out`, when given, dumps the parsed units for manual inspection;
+    it is a diagnostic, not a pipeline input.
     """
     from reasona.plan import format_gate
     from reasona.plan_compile import PlanError, compile_plan_units
@@ -1089,10 +1075,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-o", "--out", default=None,
         help="Optional path to dump the parsed PR units (index/title/depends_on/files/profile) as YAML",
     )
-    p_plan.add_argument("--plan-name", default=None)
-    p_plan.add_argument("--description", default=None)
     p_plan.add_argument("--workdir", default=None, help="Target repository root, resolved to an absolute path (default: cwd)")
-    _add_role_flags(p_plan, _ROLE_FLAGS)
     _add_profile_map_flag(p_plan)
     p_plan.set_defaults(func=_cmd_compile_plan)
 

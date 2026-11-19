@@ -12,9 +12,6 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest>=8.0", "pytest-xdist>=3.5"]
 
-# Real reasona CLI -- previously nonexistent, so `resolve()`'s `flag`
-# parameter had no actual caller. `reasona compile-plan --dev opus ...`
-# is now how a flag override is actually typed.
 [project.scripts]
 reasona = "reasona.cli:main"
 

@@ -27,7 +27,7 @@ Read `CONTRIBUTING.md` for this repository's issue/PR/commit conventions.
   `Tests:` line naming the tests.
 - A defect-free change comes before a faster one.
 - Test-first development done directly in this repository runs the tests for what it touched while
-  editing, and the whole suite once before each commit: `python -m pytest -q -n auto -rf`. A reasona
+  editing, and the whole suite once before each commit: `python -m pytest -q -n auto`. A reasona
   pipeline role working on this repository does not: the driver runs the configured CI gate, and the
   role's own assignment tells it not to run the whole suite.
 - A test that fails intermittently is investigated, not rerun until it passes. If the cause lies

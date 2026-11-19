@@ -126,7 +126,7 @@ of starting fresh (`reasona/session_store.py` persists the id). See
 the decision history.
 
 ```bash
-uv run --extra test pytest -n auto tests/
+uv run --extra test pytest -q -n auto
 ```
 
 ## Layout

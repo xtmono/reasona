@@ -1136,7 +1136,7 @@ def _dispatch_fix_and_push(
     if scope is not None and scope.live is not None:
         prompt += _WIDEN_NOTICE
     result = run_role_fn(
-        workdir=workdir, role="backend", title=f"{pr_title} -- gh-review fix c{cycle}",
+        workdir=workdir, role="backend",
         phase="gh",
         prompt=prompt, model=resolved["dev"], rundir=rundir, cycle=cycle,
     )

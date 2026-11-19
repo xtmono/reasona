@@ -433,7 +433,6 @@ def generate_pr_summary(
     try:
         result = run_role_fn(
             workdir=workdir, role="backend", label="pr_body",
-            title=f"pr-body summary: {unit.title}",
             phase="pr",
             prompt=_pr_summary_prompt(unit=unit, plan_name=plan_name, cc_types=_CC_TYPES),
             model=model, rundir=Path(rundir), cycle=1,
@@ -2054,7 +2053,6 @@ def run_gh_pr(
             dev_model = (resolved or {})["dev"]
             fix_result = run_role_fn(
                 workdir=workdir, role="backend", label="backend",
-                title=f"{unit.title} -- fix pre-PR full CI failure c{round_num}",
                 phase="final-preship", name_scope=None, suffix=("ci",),
                 prompt=prompt, model=dev_model, rundir=rundir, cycle=round_num,
             )

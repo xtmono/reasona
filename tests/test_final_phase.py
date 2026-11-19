@@ -172,7 +172,7 @@ def test_run_final_audit_stops_before_its_own_dispatch_when_a_stop_is_pending(tm
 def test_audit_runs_on_the_final_audit_model(tmp_path, rust_dev_prompts):
     seen = {}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         seen["model"] = model.model
         seen["role"] = role
         return RoleRunResult(role=role, cycle=cycle,
@@ -210,7 +210,7 @@ def test_a_must_fix_demanding_the_forbidden_ci_full_command_never_blocks_the_aud
         "ci:\n  fast: cargo check\n  full: make ci\n", encoding="utf-8",
     )
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=parse_text_contract(_FORBIDDEN_CI_MUST_FIX),
                              raw_output_path=Path("/dev/null"))
@@ -246,8 +246,8 @@ def test_audit_role_picks_up_a_mid_call_model_switch_via_a_fresh_local_session(
         swapped["final_audit"] = ResolvedModel("final_audit", "gpt-5-final", "codex", "high", "runtime")
         return swapped
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, session_id="", new_session=False,
-             label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, session_id="", new_session=False,
+             label=None, **_):
         if role == "compliance":
             seen_audit_models.append(model.model)
             seen_sessions.append((session_id, new_session))
@@ -288,7 +288,7 @@ def test_audit_prompt_carries_the_pr_and_worktree_identity(tmp_path, rust_dev_pr
     which now get it via pr_cycle._pr_unit_context_block()."""
     seen = {}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         seen["prompt"] = prompt
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=parse_text_contract(PASS_TEXT),
@@ -308,7 +308,7 @@ def test_audit_findings_spend_the_final_stage_budget(tmp_path, rust_dev_prompts)
     the audit's own fix loop."""
     budget = FixBudget()
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         result = (
             parse_text_contract(MUST_FIX_TEXT) if role == "compliance"
             else ReviewResult(role_status=RoleStatus.COMPLETE)
@@ -333,7 +333,7 @@ def test_final_audit_logs_its_dev_fix_dispatch_to_cycles_log(tmp_path, rust_dev_
     `_log()`)."""
     from reasona import cycles_log
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -381,7 +381,7 @@ def test_final_audit_mirrors_a_landed_fix_commit_to_its_backup_ref(tmp_path, rus
     _init_repo(tmp_path)
     bare = _add_origin(tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -419,7 +419,7 @@ def test_final_audit_does_not_block_when_the_backup_mirror_fails(tmp_path, rust_
     _init_repo(tmp_path)
     _run_git("git", "remote", "add", "origin", str(tmp_path.parent / "does-not-exist.git"), cwd=tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -449,7 +449,7 @@ def test_final_audit_fails_fast_when_a_fix_cycle_lands_no_commit(tmp_path, rust_
     _init_repo(tmp_path)
     _add_origin(tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
                                  raw_output_path=Path("/dev/null"))
@@ -541,7 +541,7 @@ def test_a_description_only_fix_counts_as_landed_despite_no_commit(tmp_path, rus
     monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
     block = _description_fix_block(tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             text = PR_META_MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -584,7 +584,7 @@ def _audit_with_description_fix(tmp_path, monkeypatch, block):
 
     monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             text = PR_META_MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -677,7 +677,7 @@ def test_a_confirmed_description_fix_still_counts_as_landed_when_the_post_fix_re
     monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
     block = _description_fix_block(tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             text = PR_META_MUST_FIX_TEXT if cycle <= 2 else PASS_TEXT
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -722,7 +722,7 @@ def test_a_description_fix_matching_the_current_pair_is_rejected_without_writing
     monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: repair_calls.append((a, k)) or (True, "repaired after 1 attempt(s)"))
     block = _description_fix_block(tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PR_META_MUST_FIX_TEXT),
                                  raw_output_path=Path("/dev/null"))
@@ -757,7 +757,7 @@ def test_a_dev_result_with_no_block_calls_no_repair_pr(tmp_path, rust_dev_prompt
     monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: repair_calls.append((a, k)) or (True, "ok"))
     raw = _dev_raw(tmp_path, "- fixed: src/a.py\n")
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -798,7 +798,7 @@ def test_a_block_is_refused_when_no_finding_is_about_the_pr_itself(
     monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("repair_pr must not be called"))
     block = _description_fix_block(tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
                                  raw_output_path=Path("/dev/null"))
@@ -921,7 +921,7 @@ def test_the_audit_is_told_where_to_file_a_pr_metadata_finding(tmp_path, rust_de
     _init_repo(tmp_path)
     audit_prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         audit_prompts.append(prompt)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -962,7 +962,7 @@ def test_the_audit_prompt_trailer_carries_the_prs_title_and_body(tmp_path, rust_
     monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("fix: the title", "the body text"))
     audit_prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         audit_prompts.append(prompt)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -994,7 +994,7 @@ def test_an_operator_override_of_final_audit_md_still_receives_the_trailer(
     monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("t", "b"))
     audit_prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         audit_prompts.append(prompt)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -1022,7 +1022,7 @@ def test_a_finding_raised_from_the_trailer_alone_reaches_the_fix_loop(tmp_path, 
 
     fix_prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             text = PR_META_MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -1076,7 +1076,7 @@ def test_the_metadata_read_happens_once_per_cycle_not_per_finding(tmp_path, rust
     monkeypatch.setattr(final_phase, "existing_pr_url", _existing_pr_url)
     monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("no description block is returned"))
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         events.append(f"{role}-c{cycle}")
         if role == "compliance":
             text = _THREE_CODE_FINDINGS_TEXT if cycle == 1 else PASS_TEXT
@@ -1117,8 +1117,8 @@ def test_a_resumed_cycle_carries_the_pair_read_that_cycle(tmp_path, rust_dev_pro
     monkeypatch.setattr(final_phase, "_warm_audit_session", lambda **kw: "audit-session")
     audit_calls: list[tuple[str, bool]] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, new_session=False,
-            label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, new_session=False,
+            label=None, **_):
         if role == "compliance":
             audit_calls.append((prompt, new_session))
             text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
@@ -1172,7 +1172,7 @@ def test_a_resumed_cycle_without_a_pair_revokes_the_earlier_one(
     monkeypatch.setattr(final_phase, "_warm_audit_session", lambda **kw: "audit-session")
     audit_prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             audit_prompts.append(prompt)
             text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
@@ -1235,7 +1235,7 @@ def _audit_losing_the_pair_after_a_description_finding(tmp_path, monkeypatch, *,
     monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("no block is returned"))
     audit_prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         text, available_after = answers(cycle)
         if role == "compliance":
             audit_prompts.append(prompt)
@@ -1298,7 +1298,7 @@ def test_a_landed_description_fix_survives_a_transient_read_failure(
     monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
     block = _description_fix_block(tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             text = PASS_TEXT if cycle >= 3 else PR_META_MUST_FIX_TEXT
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -1571,7 +1571,7 @@ def test_a_failed_metadata_read_shows_could_not_be_read_and_raises_nothing(
     monkeypatch.setattr(final_phase, "pr_meta", lambda w: None)
     audit_prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         audit_prompts.append(prompt)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -1593,7 +1593,7 @@ def test_no_pr_url_yields_no_metadata_lines_and_the_audit_still_runs(tmp_path, r
     monkeypatch.setattr(final_phase, "pr_meta", lambda w: pytest.fail("must not be called with no PR URL"))
     audit_prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         audit_prompts.append(prompt)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -1711,7 +1711,7 @@ def _failing_apply_run(tmp_path, monkeypatch, *, block, issue_branch=True):
     monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
     fix_prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             text = PASS_TEXT if cycle >= 3 else PR_META_MUST_FIX_TEXT
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -1822,7 +1822,7 @@ def test_a_description_finding_accounted_on_its_own_line_is_not_unaccounted(
         "\nVERDICT: FAIL\n"
     )
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             text = description_finding if cycle == 1 else PASS_TEXT
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -1863,7 +1863,7 @@ def test_the_fix_prompt_names_the_pr_when_one_exists(tmp_path, rust_dev_prompts,
 
     prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         prompts.append(prompt)
         if role == "compliance":
             text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
@@ -1915,7 +1915,7 @@ def test_the_fix_prompt_carries_the_prs_real_multiline_body(tmp_path, rust_dev_p
     monkeypatch.setattr(final_phase, "_run", _fake_run)
     prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         prompts.append(prompt)
         if role == "compliance":
             text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
@@ -1981,7 +1981,7 @@ def _audit_over_two_fix_cycles(
     come back INCONCLUSIVE rather than verdict."""
     fix_prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             status = (statuses or {}).get(cycle)
             if status is not None:
@@ -2127,7 +2127,7 @@ def test_a_failed_repair_is_not_restored_over_an_unrelated_operator_edit(
     monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
     block = _description_fix_block(tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PR_META_MUST_FIX_TEXT),
                                  raw_output_path=Path("/dev/null"))
@@ -2494,7 +2494,7 @@ def test_final_audit_reports_progress_via_console(tmp_path, rust_dev_prompts, mo
     reports: list[tuple[str, str]] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -2529,8 +2529,7 @@ def test_final_audit_labels_its_own_dispatch_by_round_and_marks_it(tmp_path, rus
     seen_labels: list[tuple[str, str | None]] = []
     seen_naming: list[tuple[str, str | None, str | None, str | None, int | None]] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None,
-             phase="main", name_scope=None, index=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None,              phase="main", name_scope=None, index=None, **_):
         seen_labels.append((role, label))
         seen_naming.append((role, label, phase, name_scope, index))
         if role == "compliance":
@@ -2579,7 +2578,7 @@ def test_an_audit_naming_a_fresh_finding_every_cycle_exits_on_non_convergence(
     budget = FixBudget()
     seen_cycles = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role != "compliance":
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -2640,7 +2639,7 @@ def test_final_audit_single_role_step_still_gets_its_own_guard_pair(tmp_path, ru
 
     monkeypatch.setattr(final_phase.worktree_guard, "enforce", _counting_enforce)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
 
@@ -2663,7 +2662,7 @@ def test_final_audit_guard_trip_is_inconclusive_not_error_and_retries(tmp_path, 
     _init_repo(tmp_path)
     calls = {"n": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         calls["n"] += 1
         if calls["n"] == 1:
             (Path(workdir) / "rogue.txt").write_text("written by final_audit\n")
@@ -2688,7 +2687,7 @@ def test_final_audit_guard_trip_is_inconclusive_not_error_and_retries(tmp_path, 
 def test_final_audit_guard_trip_exhausts_its_budget_and_aborts_naming_the_step(tmp_path, rust_dev_prompts):
     _init_repo(tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (Path(workdir) / "rogue.txt").write_text("written by final_audit\n")
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -2720,7 +2719,7 @@ def test_final_audit_ordinary_inconclusive_now_retries_and_can_recover(tmp_path,
     _init_repo(tmp_path)
     calls = {"n": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         calls["n"] += 1
         if calls["n"] == 1:
             return RoleRunResult(
@@ -2749,7 +2748,7 @@ def test_final_audit_ordinary_inconclusive_exhausts_its_own_budget_and_aborts(tm
     reached here instead of firing on the very first attempt."""
     _init_repo(tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(
             role=role, cycle=cycle,
             review_result=ReviewResult(role_status=RoleStatus.INCONCLUSIVE),
@@ -2783,7 +2782,7 @@ def _audit_answering(tmp_path, texts):
     _init_repo(tmp_path)
     calls = {"n": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         text = texts[min(calls["n"], len(texts) - 1)]
         calls["n"] += 1
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -2823,7 +2822,7 @@ def test_guard_trip_does_not_erase_the_previous_cycle_findings(tmp_path, rust_de
     audits = {"n": 0}
     prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role != "compliance":  # the dev fix dispatch between audit cycles
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -2861,7 +2860,7 @@ def test_the_audit_keeps_one_session_across_its_own_cycles(tmp_path, rust_dev_pr
     seen: list[tuple[str, bool]] = []
     audits = {"n": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, session_id="", new_session=False, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, session_id="", new_session=False, **_):
         if role != "compliance":
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -2892,7 +2891,7 @@ def test_a_resumed_follow_up_does_not_resend_the_whole_pr_audit(tmp_path, rust_d
     prompts: list[str] = []
     audits = {"n": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, session_id="", new_session=False, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, session_id="", new_session=False, **_):
         if role != "compliance":
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -2925,7 +2924,7 @@ def _audit_round(tmp_path, round_num: int, verdicts: list[str]) -> list[tuple[st
     fixes: list[tuple[str, bool]] = []
     audits = {"n": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, session_id="", new_session=False, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, session_id="", new_session=False, **_):
         if role == recurrence_judge.ROLE:
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -3049,11 +3048,11 @@ def test_ship_and_conflict_fixes_carry_no_session(tmp_path):
         return _fix_result(RoleStatus.COMPLETE)
 
     final_phase._run_ship_fix(
-        workdir=tmp_path, pr_title="t", decision=ShipDecision(stage_name="pr-1", passed=False),
+        workdir=tmp_path, decision=ShipDecision(stage_name="pr-1", passed=False),
         dev_model=_RESOLVED["dev"], rundir=tmp_path / "r", cycle=1, run_role_fn=_fn, label="l", round_num=1,
     )
     final_phase._run_conflict_fix(
-        workdir=tmp_path, pr_title="t", base="main", conflicted_files=["a.txt"],
+        workdir=tmp_path, base="main", conflicted_files=["a.txt"],
         dev_model=_RESOLVED["dev"], rundir=tmp_path / "r", cycle=1, run_role_fn=_fn, label="l",
         phase="final", name_scope="r1",
     )
@@ -3069,7 +3068,7 @@ def _audit_prompts_after_dev_account(tmp_path, dev_dir, account: str) -> list[st
     dev_out.write_text(account, encoding="utf-8")
     prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, session_id="", new_session=False, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, session_id="", new_session=False, **_):
         if role != "compliance":
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -3184,7 +3183,7 @@ def test_a_failing_ship_gate_dispatches_a_bounded_fix_before_blocking(tmp_path, 
     _stub(monkeypatch)
     dispatched = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         dispatched.append(cycle)
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -3206,7 +3205,7 @@ def test_the_ship_fix_console_line_names_what_failed(tmp_path, monkeypatch):
     reports: list[str] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=Path("/dev/null"))
@@ -3231,7 +3230,7 @@ def test_run_ship_cycle_stops_dispatching_once_ship_gate_passes(tmp_path):
 
     budget = FixBudget()
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=Path("/dev/null"))
@@ -3266,7 +3265,7 @@ def _ship_fix_reports(tmp_path, monkeypatch, fix_path: str | None, *, checks: st
             workdir, stage_name, cycle_verdict=cycle_verdict
         )
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if fix_path:
             target = Path(workdir) / fix_path
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -3330,7 +3329,7 @@ def test_run_ship_cycle_mirrors_a_landed_fix_commit_to_its_backup_ref(tmp_path):
             workdir, stage_name, cycle_verdict=cycle_verdict
         )
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (Path(workdir) / "a.txt").write_text("fixed\n")
         _run_git("git", "add", "-A", cwd=workdir)
         _run_git("git", "commit", "-q", "-m", "ship fix", cwd=workdir)
@@ -3362,7 +3361,7 @@ def test_run_ship_cycle_does_not_block_when_the_backup_mirror_fails(tmp_path):
     _init_repo(tmp_path)
     _run_git("git", "remote", "add", "origin", str(tmp_path.parent / "does-not-exist.git"), cwd=tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (Path(workdir) / "a.txt").write_text("fixed\n")
         _run_git("git", "add", "-A", cwd=workdir)
         _run_git("git", "commit", "-q", "-m", "ship fix", cwd=workdir)
@@ -3408,8 +3407,7 @@ def test_run_ship_cycle_labels_its_fix_by_round_and_reports_each_attempt(tmp_pat
             workdir, stage_name, cycle_verdict=cycle_verdict
         )
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None,
-             phase="main", name_scope=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None,              phase="main", name_scope=None, **_):
         seen_labels.append(label)
         seen_naming.append((phase, name_scope))
         return RoleRunResult(role=role, cycle=cycle,
@@ -3442,7 +3440,7 @@ def test_run_ship_cycle_logs_its_fix_dispatch_to_cycles_log(tmp_path):
 
     flaky_ship_gate.calls = 0
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         flaky_ship_gate.calls += 1
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -4408,7 +4406,7 @@ def test_a_gh_review_fix_commit_is_re_verified_by_the_final_audit(tmp_path, monk
 
     audit_calls = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             audit_calls.append(cycle)
         return RoleRunResult(role=role, cycle=cycle,
@@ -4433,7 +4431,7 @@ def test_a_failing_audit_blocks_the_squash_but_the_pr_already_exists(tmp_path, m
     _stub(monkeypatch, real_audit=True)
     budget = FixBudget()
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.ERROR),
                              raw_output_path=Path("/dev/null"))
@@ -4548,7 +4546,7 @@ def test_final_phase_does_not_carry_a_resolved_round_s_findings_into_the_next(tm
     # == [clean read]) is what ends the outer loop.
     plan = {1: [True, False], 2: [True, True, False], 3: [False]}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role != "compliance":
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -4596,7 +4594,7 @@ def test_run_final_phase_converges_across_many_rounds_of_distinct_findings(tmp_p
     state = {"round": 0}
     plan = {1: [True, False], 2: [True, False], 3: [True, False], 4: [False]}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role != "compliance":
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -4637,7 +4635,7 @@ def test_run_final_phase_blocks_when_the_same_finding_key_recurs_across_rounds(t
     state = {"round": 0}
     plan = {1: [True, False], 2: [True, False]}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role != "compliance":
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -4938,7 +4936,7 @@ def test_run_final_phase_checkpoints_the_clean_sha_after_a_passing_audit(
 
     repo = _repo(tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role != "compliance":
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -5147,7 +5145,7 @@ def test_sync_cycle_resolves_a_real_conflict_via_dev(tmp_path):
     work = _repo_with_conflicting_origin(tmp_path)
     budget = FixBudget()
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (workdir / "a.txt").write_text("resolved\n")
         _git(["add", "a.txt"], workdir)
         _git(["commit", "-q", "--no-edit"], workdir)
@@ -5173,7 +5171,7 @@ def test_sync_cycle_mirrors_a_resolved_conflict_to_its_backup_ref(tmp_path):
     gate."""
     work = _repo_with_conflicting_origin(tmp_path)
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (workdir / "a.txt").write_text("resolved\n")
         _git(["add", "a.txt"], workdir)
         _git(["commit", "-q", "--no-edit"], workdir)
@@ -5216,7 +5214,7 @@ def test_sync_cycle_does_not_block_when_the_backup_mirror_fails(tmp_path, monkey
 
     monkeypatch.setattr(final_phase, "_run", _run_but_fail_push)
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (workdir / "a.txt").write_text("resolved\n")
         _git(["add", "a.txt"], workdir)
         _git(["commit", "-q", "--no-edit"], workdir)
@@ -5254,7 +5252,7 @@ def test_sync_cycle_logs_its_conflict_fix_to_cycles_log_when_given_a_stage_name(
 
     work = _repo_with_conflicting_origin(tmp_path)
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (workdir / "a.txt").write_text("resolved\n")
         _git(["add", "a.txt"], workdir)
         _git(["commit", "-q", "--no-edit"], workdir)
@@ -5281,7 +5279,7 @@ def test_sync_cycle_labels_its_conflict_fix_by_the_callers_own_scope(tmp_path):
     work = _repo_with_conflicting_origin(tmp_path)
     seen_labels: list[str | None] = []
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         seen_labels.append(label)
         (workdir / "a.txt").write_text("resolved\n")
         _git(["add", "a.txt"], workdir)
@@ -5308,8 +5306,7 @@ def test_sync_cycle_names_its_conflict_fix_by_round_num_not_by_label(tmp_path):
     work = _repo_with_conflicting_origin(tmp_path)
     seen_naming: list[tuple[str | None, str | None]] = []
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None,
-                 phase="main", name_scope=None, **_):
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None,                  phase="main", name_scope=None, **_):
         seen_naming.append((phase, name_scope))
         (workdir / "a.txt").write_text("resolved\n")
         _git(["add", "a.txt"], workdir)
@@ -5333,8 +5330,7 @@ def test_pre_ship_sync_names_its_conflict_fix_final_preship_with_no_scope(tmp_pa
     work = _repo_with_conflicting_origin(tmp_path)
     seen_naming: list[tuple[str | None, str | None]] = []
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None,
-                 phase="main", name_scope=None, **_):
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None,                  phase="main", name_scope=None, **_):
         seen_naming.append((phase, name_scope))
         (workdir / "a.txt").write_text("resolved\n")
         _git(["add", "a.txt"], workdir)
@@ -5376,7 +5372,7 @@ def test_sync_cycle_captures_a_mechanical_self_report(tmp_path):
     raw = tmp_path / "raw.txt"
     raw.write_text("resolved via import reorder\nCONFLICT_KIND: mechanical\n")
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (workdir / "a.txt").write_text("resolved\n")
         _git(["add", "a.txt"], workdir)
         _git(["commit", "-q", "--no-edit"], workdir)
@@ -5398,7 +5394,7 @@ def test_sync_cycle_captures_a_substantive_self_report(tmp_path):
     raw = tmp_path / "raw.txt"
     raw.write_text("combined both sides' logic\nCONFLICT_KIND: substantive\n")
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (workdir / "a.txt").write_text("resolved\n")
         _git(["add", "a.txt"], workdir)
         _git(["commit", "-q", "--no-edit"], workdir)
@@ -5433,7 +5429,7 @@ def test_sync_cycle_resolves_ci_fast_from_repo_workdir_not_the_worktree(tmp_path
     monkeypatch.setattr(final_phase.config_file, "load_project", _fake_load_project)
     monkeypatch.setattr(final_phase.ci_gate, "run_fast", lambda *a, **kw: ci_gate.CiRun(ci_gate.CiOutcome.PASS, ""))
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (workdir / "a.txt").write_text("resolved\n")
         _git(["add", "a.txt"], workdir)
         _git(["commit", "-q", "--no-edit"], workdir)
@@ -5462,7 +5458,7 @@ def test_sync_cycle_reports_its_ci_check_via_console(tmp_path, monkeypatch):
     monkeypatch.setattr(final_phase.ci_gate, "classify_change", lambda workdir, base: "source")
     monkeypatch.setattr(final_phase.ci_gate, "run_fast", lambda *a, **kw: ci_gate.CiRun(ci_gate.CiOutcome.PASS, ""))
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (workdir / "a.txt").write_text("resolved\n")
         _git(["add", "a.txt"], workdir)
         _git(["commit", "-q", "--no-edit"], workdir)
@@ -5502,7 +5498,7 @@ def _merge_commit_ci_commands(
 
     monkeypatch.setattr(final_phase.ci_gate, "run_fast", _fake_run_fast)
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (workdir / "a.txt").write_text("resolved\n")
         _git(["add", "a.txt"], workdir)
         _git(["commit", "-q", "--no-edit"], workdir)
@@ -5585,8 +5581,8 @@ def test_sync_cycle_retries_the_fix_when_ci_fast_fails_after_resolution(tmp_path
     monkeypatch.setattr(final_phase.ci_gate, "run_fast", _fake_run_fast)
     monkeypatch.setattr(final_phase.ci_gate, "discard", _never_discard)
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
-        if "resolve merge conflict" in title:
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, suffix=(), **_):
+        if suffix == ("sync", "conflict"):
             (workdir / "a.txt").write_text("resolved\n")
             _git(["add", "a.txt"], workdir)
             _git(["commit", "-q", "--no-edit"], workdir)
@@ -5619,8 +5615,8 @@ def test_sync_cycle_blocks_when_ci_fast_never_passes_after_resolution(tmp_path, 
 
     monkeypatch.setattr(final_phase.ci_gate, "run_fast", _differently_broken)
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
-        if "resolve merge conflict" in title:
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, suffix=(), **_):
+        if suffix == ("sync", "conflict"):
             (workdir / "a.txt").write_text("resolved\n")
             _git(["add", "a.txt"], workdir)
             _git(["commit", "-q", "--no-edit"], workdir)
@@ -5656,8 +5652,8 @@ def test_sync_cycle_stops_when_the_merge_ci_failure_never_changes(tmp_path, monk
         lambda *a, **kw: ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "the same failure every time"),
     )
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
-        if "resolve merge conflict" in title:
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, suffix=(), **_):
+        if suffix == ("sync", "conflict"):
             (workdir / "a.txt").write_text("resolved\n")
             _git(["add", "a.txt"], workdir)
             _git(["commit", "-q", "--no-edit"], workdir)
@@ -5686,11 +5682,11 @@ def test_sync_cycle_blocks_naming_the_host_when_the_host_keeps_failing_its_ci(tm
         lambda *a, **kw: ci_gate.CiRun(ci_gate.CiOutcome.FAIL, host, output=host),
     )
     monkeypatch.setattr(final_phase.ci_fix, "wait_unless_stopped", lambda seconds: False)
-    titles = []
+    suffixes = []
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
-        titles.append(title)
-        if "resolve merge conflict" in title:
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, suffix=(), **_):
+        suffixes.append(suffix)
+        if suffix == ("sync", "conflict"):
             (workdir / "a.txt").write_text("resolved\n")
             _git(["add", "a.txt"], workdir)
             _git(["commit", "-q", "--no-edit"], workdir)
@@ -5705,7 +5701,7 @@ def test_sync_cycle_blocks_naming_the_host_when_the_host_keeps_failing_its_ci(tm
     )
     assert status == "blocked"
     assert "No space left on device" in reason and "fix the host" in reason
-    assert [t for t in titles if "CI" in t] == []
+    assert ("sync", "ci") not in suffixes
 
 
 _LINES = "".join(f"line {n}\n" for n in range(1, 11))
@@ -5833,7 +5829,7 @@ def test_sync_cycle_gives_up_after_its_budget_is_exhausted(tmp_path):
     work = _repo_with_conflicting_origin(tmp_path)
     budget = FixBudget()
 
-    def _never_resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _never_resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=Path("/dev/null"))
@@ -6024,7 +6020,7 @@ def test_the_audit_fix_loop_uses_ci_doc_for_a_markdown_only_change(tmp_path, mon
         lambda workdir, command, **kw: (ran.append(command), ci_gate.CiRun(ci_gate.CiOutcome.PASS, ""))[1],
     )
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -6055,7 +6051,7 @@ def _audit_fix_ci_commands(tmp_path, monkeypatch, checks: str) -> list[str | Non
         lambda workdir, command, **kw: (ran.append(command), ci_gate.CiRun(ci_gate.CiOutcome.PASS, ""))[1],
     )
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -6093,7 +6089,7 @@ def test_the_audit_fix_loop_passes_the_base_it_was_given(tmp_path, monkeypatch, 
         lambda workdir, base: (seen.__setitem__("base", base), "neither")[1],
     )
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -6416,7 +6412,7 @@ def _audit_with_one_fix(tmp_path, monkeypatch, *, ci_unfinished):
     audits: list[int] = []
     fix_kw: dict = {}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         audits.append(cycle)
         text = MUST_FIX_TEXT if len(audits) == 1 else "VERDICT: PASS\n"
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -6472,7 +6468,7 @@ def _ship_cycle_with_one_fix(tmp_path, monkeypatch, *, ci_unfinished):
         asked["n"] += 1
         return _ship_fn(passed=asked["n"] > 1, reason="AC-1 failed")(workdir, stage_name, cycle_verdict=cycle_verdict)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=Path("/dev/null"))
@@ -6520,7 +6516,7 @@ def test_the_retry_after_a_discard_carries_the_ci_output_that_caused_it(tmp_path
     _init_repo(tmp_path)
     prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "compliance":
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
                                  raw_output_path=Path("/dev/null"))
@@ -6579,7 +6575,7 @@ def test_a_discarded_code_fix_still_gets_its_retry_when_the_same_dispatch_lands_
     block = _description_fix_block(tmp_path)
     prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         # Cycle 1 reports both findings; the description half is fixed by
         # it, so cycle 2 onward reports only the surviving code finding --
         # a reviewer does not keep flagging a description it can now read
@@ -6658,7 +6654,7 @@ def test_a_discard_retry_is_granted_once_not_every_cycle(tmp_path, rust_dev_prom
     _init_repo(tmp_path)
     addenda: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
                              raw_output_path=Path("/dev/null"))
 
@@ -7196,7 +7192,7 @@ def test_a_final_audit_fix_left_uncommitted_gets_one_named_retry_then_blocks(
     repo = _repo(tmp_path)
     addenda: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
                              raw_output_path=Path("/dev/null"))
 
@@ -7231,7 +7227,7 @@ def test_sync_ci_formats_the_resolution_and_never_reverts_it(tmp_path, monkeypat
     (work / ".reasona").mkdir(exist_ok=True)
     (work / ".reasona" / "reasona.yml").write_text('ci:\n  fast: "true"\n  format: "make fmt"\n')
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (workdir / "a.txt").write_text("resolved\n")
         _git(["add", "a.txt"], workdir)
         _git(["commit", "-q", "--no-edit"], workdir)
@@ -7266,7 +7262,7 @@ def test_sync_ci_passes_no_formatter_when_none_is_configured(tmp_path, monkeypat
     """The negative case -- no `ci: format:` key, no formatter command."""
     work = _repo_with_conflicting_origin(tmp_path)
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (workdir / "a.txt").write_text("resolved\n")
         _git(["add", "a.txt"], workdir)
         _git(["commit", "-q", "--no-edit"], workdir)
@@ -7306,7 +7302,7 @@ def test_the_audit_fix_loop_formats_before_its_gate_too(tmp_path, monkeypatch, r
         lambda workdir, command, **kw: (seen.append(kw), ci_gate.CiRun(ci_gate.CiOutcome.PASS, ""))[1],
     )
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -7341,7 +7337,7 @@ def test_the_audit_fix_hands_its_gate_the_budget_and_the_repair_cap(tmp_path, mo
 
     monkeypatch.setattr(final_phase, "_run_dev_fix", _fake_fix)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         text = MUST_FIX_TEXT if _fn.calls == 0 else PASS_TEXT
         _fn.calls += 1
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -7369,7 +7365,7 @@ def test_the_sync_loop_reports_where_its_budget_stands(tmp_path, capsys):
     cycle number. A cap nobody can see reached is a cap nobody can judge."""
     work = _repo_with_conflicting_origin(tmp_path)
 
-    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _resolve(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (workdir / "a.txt").write_text("resolved\n")
         _git(["add", "a.txt"], workdir)
         _git(["commit", "-q", "--no-edit"], workdir)
@@ -9474,7 +9470,7 @@ def _fix_loop(
     account_path.write_text(account, encoding="utf-8")
     audits: list[int] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, **_):
         if role != "compliance":
             if commit:
                 (Path(workdir) / "a.txt").write_text(f"fix {cycle}\n")
@@ -9802,7 +9798,7 @@ def test_run_final_audit_reads_the_widened_files_from_the_ledger(tmp_path, rust_
     monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: None)
     audit_prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         audit_prompts.append(prompt)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -9909,7 +9905,7 @@ def _auditing(fix):
     applies `fix`."""
     audits: list[int] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, **_):
         if role == "backend":
             fix(Path(workdir))
             return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -10021,7 +10017,7 @@ def test_the_audit_warmup_waits_by_the_repo_root_s_run_plan_limits(tmp_path, mon
 
     monkeypatch.setattr(final_phase, "_warm_audit_session", fake_warm_audit)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
 
@@ -10051,7 +10047,7 @@ def _restating_audit_fn(tmp_path, judge_answer, dev_models, judge_calls):
     then passes; the recurrence judge answers `judge_answer`."""
     contracts = {1: "parse must reject an empty header", 2: "an empty header must not be accepted by parse"}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **kwargs):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **kwargs):
         out = Path("/dev/null")
         if role == "compliance":
             text = _audit_finding_text(contracts[cycle]) if cycle in contracts else PASS_TEXT
@@ -10110,7 +10106,7 @@ def _round_restating_fn(tmp_path, judge_answer, judge_calls):
     state = {"round": 0}
     contracts = {1: "parse must reject an empty header", 2: "an empty header must not be accepted by parse"}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **kwargs):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **kwargs):
         out = Path("/dev/null")
         if role == recurrence_judge.ROLE:
             judge_calls.append({"model": model, "cycle": cycle, **kwargs})

@@ -1213,8 +1213,8 @@ def _build_fix_role_adapter(
     """
     ship_set_path = next(iter(ship_set))
 
-    def _adapter(*, workdir, role, title, prompt, model, rundir, cycle, **_ignored):
-        del role, title  # gh_review always passes "backend" -- the fix-role kind is fixed to "doc"
+    def _adapter(*, workdir, role, prompt, model, rundir, cycle, **_ignored):
+        del role  # gh_review always passes "backend" -- the fix-role kind is fixed to "doc"
         workdir = Path(workdir)
         rundir = Path(rundir).resolve()
         group = run_artifacts.build_group(

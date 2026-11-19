@@ -51,7 +51,7 @@ CORRECTION_CANNOT_SUPPLY_TEXT = "no evidence available\n"  # no MUST_FIX bullet 
 def _fn(script_by_key):
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         key = label or role
         calls.append(key)
         result = script_by_key.get(key, parse_text_contract(PASS_TEXT))
@@ -124,11 +124,11 @@ def test_a_successful_correction_fills_in_the_evidence_fields_sent_to_dev(tmp_pa
     })
     fix_prompts = []
 
-    def recording_fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def recording_fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             fix_prompts.append(prompt)
-        return fn(workdir=workdir, role=role, title=title, prompt=prompt, model=model,
-                   rundir=rundir, cycle=cycle, label=label, port=port)
+        return fn(workdir=workdir, role=role, prompt=prompt, model=model,
+                   rundir=rundir, cycle=cycle, label=label)
 
     run_pr_cycle(
         workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
@@ -153,11 +153,11 @@ def test_the_finding_stays_must_fix_even_when_the_correction_cannot_supply_evide
     })
     fix_calls = []
 
-    def recording_fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def recording_fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             fix_calls.append(prompt)
-        return fn(workdir=workdir, role=role, title=title, prompt=prompt, model=model,
-                   rundir=rundir, cycle=cycle, label=label, port=port)
+        return fn(workdir=workdir, role=role, prompt=prompt, model=model,
+                   rundir=rundir, cycle=cycle, label=label)
 
     run_pr_cycle(
         workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
@@ -206,7 +206,7 @@ def test_the_bounded_recheck_route_also_corrects_incomplete_findings(tmp_path, r
     ]
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == pr_cycle.recurrence_judge.ROLE:
             # Not scripted: no readable answer, so exact keys only.
             return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),

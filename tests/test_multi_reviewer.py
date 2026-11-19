@@ -52,7 +52,7 @@ def _recording_role_fn(script_by_role_key):
     """
     calls = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         key = label or role
         calls.append((role, label, model.adapter))
         result = script_by_role_key.get(key, parse_text_contract(PASS_TEXT))
@@ -297,7 +297,7 @@ def test_bounded_route_never_fans_out_to_multiple_review_all_reviewers(tmp_path,
     ]
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         calls.append((cycle, role, label))
         idx = len(calls) - 1
         result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
@@ -336,7 +336,7 @@ def test_bounded_recheck_dispatches_every_recheck_all_element_and_merges(tmp_pat
     ]
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         calls.append((cycle, role, label, model.adapter))
         idx = len(calls) - 1
         result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
@@ -371,7 +371,7 @@ def test_review_all_fan_out_dispatches_concurrently_not_sequentially(tmp_path, r
     ]
     barrier = threading.Barrier(2, timeout=5)
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "reviewer":
             barrier.wait()  # only returns once BOTH reviewers have reached it
         return RoleRunResult(
@@ -403,7 +403,7 @@ def test_recheck_all_fan_out_dispatches_concurrently_not_sequentially(tmp_path, 
     ]
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         calls.append((cycle, role, label))
         idx = len(calls) - 1
         if idx < len(script):
@@ -437,7 +437,7 @@ def test_merge_never_runs_before_the_whole_fan_out_returns(tmp_path, rust_dev_pr
     slow_started = threading.Event()
     release_slow = threading.Event()
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         key = label or role
         if key == "reviewer":
             # the fast one -- reports a MUST_FIX immediately
@@ -493,7 +493,7 @@ def test_bounded_cycle_with_fewer_dispatches_than_review_all_is_recorded_as_smal
     ]
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         calls.append((cycle, role, label))
         idx = len(calls) - 1
         result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
@@ -592,7 +592,7 @@ def test_scan_dispatches_bugbot_and_compliance_concurrently(tmp_path, rust_dev_p
     `Barrier(2)`, which a bugbot-then-compliance loop can never release."""
     barrier = threading.Barrier(2, timeout=2)
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role in ("bugbot", "compliance"):
             barrier.wait()
         return RoleRunResult(
@@ -613,7 +613,7 @@ def test_scan_records_bugbot_before_compliance_whichever_answers_first(tmp_path,
     bugbot is still held, and bugbot's result is still recorded first."""
     compliance_done = threading.Event()
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "bugbot":
             compliance_done.wait(timeout=2)
         if role == "compliance":
@@ -677,7 +677,7 @@ def test_every_bugbot_all_element_dispatches_under_its_own_label(tmp_path, rust_
 def test_bugbot_all_and_compliance_are_in_flight_together(tmp_path, rust_dev_prompts):
     barrier = threading.Barrier(3, timeout=2)
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role in ("bugbot", "compliance"):
             barrier.wait()
         return RoleRunResult(
@@ -899,7 +899,7 @@ def _unavailable_fn(unavailable, *, at_capacity=True, script=None):
     raise the hard blocker a dispatch out of retries raises."""
     seen: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         key = label or role
         seen.append(key)
         nth = seen.count(key)

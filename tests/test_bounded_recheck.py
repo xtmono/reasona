@@ -30,10 +30,10 @@ MUST_FIX_TEXT = (
 def _recording_role_fn(script):
     calls = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, suffix=(), **_):
         calls.append({
-            "role": role, "title": title, "prompt": prompt, "model": model.model,
-            "cycle": cycle, "files": files,
+            "role": role, "suffix": suffix, "prompt": prompt, "model": model.model,
+            "cycle": cycle,
         })
         idx = len(calls) - 1
         result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
@@ -67,34 +67,11 @@ def test_bounded_route_uses_the_recheck_model_and_prompt(tmp_path, rust_dev_prom
     reviewer_calls = [c for c in fn.calls if c["role"] == "reviewer"]
     assert reviewer_calls[0]["model"] == "opus"        # full review, expensive model
     assert reviewer_calls[1]["model"] == "sonnet"      # bounded recheck, cheaper model
-    assert "recheck" in reviewer_calls[1]["title"]
+    assert "recheck" in reviewer_calls[1]["suffix"]
     # the bounded prompt states the confirm+regression contract and carries
     # the exact findings being confirmed, verbatim
     assert "BOUNDED recheck" in reviewer_calls[1]["prompt"]
     assert "|| contract: c" in reviewer_calls[1]["prompt"]
-
-
-def test_dev_fix_dispatch_carries_the_manifest_files_as_owned_files(tmp_path, rust_dev_prompts, monkeypatch):
-    """Real incident (project-e plan 49 PR2, 2026-08-22, docs/ARCHITECTURE.md
-    §3.21): the former framework's own janitor attributes a completed task's work by
-    `git diff` scoped to `owned_files` when no commit matches by task id.
-    Passing `run_pr_cycle(files=...)` through to the dev-fix dispatch's
-    `run_role_fn(files=...)` (-> `write_role_plan`'s `files:` step field ->
-    the former framework's `Task.owned_files`) is what gives that fallback real ground
-    to stand on."""
-    monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: "BOUNDED")
-    fn = _recording_role_fn(_FIX_THEN_PASS)
-    manifest_files = ["src/a.rs", "src/b.rs"]
-
-    result = run_pr_cycle(
-        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
-        profile="rust-dev", run_role_fn=fn, files=manifest_files,
-    )
-
-    assert result.verdict == "PASS"
-    dev_calls = [c for c in fn.calls if c["role"] == "backend"]
-    assert len(dev_calls) == 1
-    assert dev_calls[0]["files"] == manifest_files
 
 
 def test_full_route_keeps_the_expensive_review_model(tmp_path, rust_dev_prompts, monkeypatch):
@@ -201,7 +178,7 @@ def test_the_path_given_to_the_agent_is_absolute(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
     r = pc.run_role(
-        workdir=Path("."), role="reviewer", index=1, title="t", prompt="p",
+        workdir=Path("."), role="reviewer", index=1, prompt="p",
         model=_RESOLVED["review"], rundir=Path("./run"), cycle=1,
     )
 
@@ -231,7 +208,7 @@ def test_re_dispatching_one_cycle_keeps_the_previous_attempt_instead_of_deleting
 
     for prompt in ("first prompt", "second prompt"):
         pc.run_role(
-            workdir=tmp_path, role="reviewer", index=1, title="t", prompt=prompt,
+            workdir=tmp_path, role="reviewer", index=1, prompt=prompt,
             model=_RESOLVED["review"], rundir=rundir, cycle=1,
         )
 
@@ -263,13 +240,13 @@ def test_run_role_forwards_the_role_name_to_the_dispatcher(tmp_path, monkeypatch
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
 
     pc.run_role(
-        workdir=tmp_path, role="backend", title="t", prompt="p",
+        workdir=tmp_path, role="backend", prompt="p",
         model=_RESOLVED["dev"], rundir=tmp_path / "run", cycle=1,
     )
     assert seen["role"] == "backend"
 
     pc.run_role(
-        workdir=tmp_path, role="reviewer", index=1, title="t", prompt="p",
+        workdir=tmp_path, role="reviewer", index=1, prompt="p",
         model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
     )
     assert seen["role"] == "reviewer"
@@ -294,7 +271,7 @@ def test_a_missing_output_file_records_why_not_just_that(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
 
     r = pc.run_role(
-        workdir=tmp_path, role="reviewer", index=1, title="t", prompt="p",
+        workdir=tmp_path, role="reviewer", index=1, prompt="p",
         model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
     )
 
@@ -329,7 +306,7 @@ def test_model_unavailable_classification_raises_with_role_model_and_marker(tmp_
 
     with pytest.raises(pc.ModelUnavailableAbort) as exc_info:
         pc.run_role(
-            workdir=tmp_path, role="reviewer", index=1, title="t", prompt="p",
+            workdir=tmp_path, role="reviewer", index=1, prompt="p",
             model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
         )
 
@@ -367,14 +344,14 @@ def test_model_unavailable_from_a_second_consecutive_empty_dispatch_names_the_co
     tracker = agent_dispatch.DispatchTracker()
 
     first = pc.run_role(
-        workdir=tmp_path, role="reviewer", index=1, title="t", prompt="p",
+        workdir=tmp_path, role="reviewer", index=1, prompt="p",
         model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1, tracker=tracker,
     )
     assert first.review_result.role_status.value == "INCONCLUSIVE"  # 1st empty -- TRANSIENT, not the hard blocker
 
     with pytest.raises(pc.ModelUnavailableAbort) as exc_info:
         pc.run_role(
-            workdir=tmp_path, role="reviewer", index=1, title="t", prompt="p",
+            workdir=tmp_path, role="reviewer", index=1, prompt="p",
             model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=2, tracker=tracker,
         )
 
@@ -560,7 +537,7 @@ def test_transient_classification_keeps_the_existing_error_route(tmp_path, monke
     )
 
     r = pc.run_role(
-        workdir=tmp_path, role="reviewer", index=1, title="t", prompt="p",
+        workdir=tmp_path, role="reviewer", index=1, prompt="p",
         model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
     )
 
@@ -581,7 +558,7 @@ def test_a_marker_inside_the_dispatched_prompt_is_ignored_before_output_exists(t
     )
 
     r = pc.run_role(
-        workdir=tmp_path, role="reviewer", index=1, title="t", prompt="p",
+        workdir=tmp_path, role="reviewer", index=1, prompt="p",
         model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
     )
 
@@ -608,7 +585,7 @@ def test_a_nonzero_exit_with_real_output_is_recorded_but_not_reclassified(tmp_pa
     monkeypatch.chdir(tmp_path)
 
     r = pc.run_role(
-        workdir=Path("."), role="backend", title="t", prompt="p",
+        workdir=Path("."), role="backend", prompt="p",
         model=_RESOLVED["review"], rundir=Path("./run"), cycle=1,
     )
 
@@ -629,7 +606,7 @@ def test_a_zero_exit_with_output_has_no_error_detail(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
 
     r = pc.run_role(
-        workdir=tmp_path, role="backend", title="t", prompt="p",
+        workdir=tmp_path, role="backend", prompt="p",
         model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
     )
 
@@ -655,7 +632,7 @@ def test_run_role_carries_returncode_duration_and_timed_out_into_the_result(tmp_
     monkeypatch.chdir(tmp_path)
 
     r = pc.run_role(
-        workdir=Path("."), role="backend", title="t", prompt="p",
+        workdir=Path("."), role="backend", prompt="p",
         model=_RESOLVED["review"], rundir=Path("./run"), cycle=1,
     )
     assert r.returncode == 124
@@ -705,7 +682,7 @@ def test_run_role_no_longer_guards_the_worktree_itself(tmp_path):
     import unittest.mock as mock
     with mock.patch.object(agent_dispatch, "run_role", fake_run):
         r = pc.run_role(
-            workdir=repo, role="reviewer", index=1, title="t", prompt="p",
+            workdir=repo, role="reviewer", index=1, prompt="p",
             model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
         )
 
@@ -728,7 +705,7 @@ def test_a_read_only_role_that_leaves_the_worktree_untouched_is_not_flagged(tmp_
     import unittest.mock as mock
     with mock.patch.object(agent_dispatch, "run_role", fake_run):
         r = pc.run_role(
-            workdir=repo, role="reviewer", index=1, title="t", prompt="p",
+            workdir=repo, role="reviewer", index=1, prompt="p",
             model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
         )
 
@@ -755,7 +732,7 @@ def test_a_dev_role_commit_is_never_reverted_by_the_guard(tmp_path):
     import unittest.mock as mock
     with mock.patch.object(agent_dispatch, "run_role", fake_run):
         r = pc.run_role(
-            workdir=repo, role="backend", title="t", prompt="p",
+            workdir=repo, role="backend", prompt="p",
             model=_RESOLVED["dev"], rundir=tmp_path / "run", cycle=1,
         )
 

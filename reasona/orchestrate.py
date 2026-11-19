@@ -1239,7 +1239,7 @@ def dispatch_unit_cycle0(
 
     try:
         result = run_role(
-            workdir=worktree_path, role="backend", title=f"cycle0: {unit.title}",
+            workdir=worktree_path, role="backend",
             prompt=prompt, model=resolved_dev, rundir=log_dir, cycle=0, phase="main",
             plan_name=plan_name, stage_name=stage_name, repo_workdir=workdir,
         )
@@ -1678,7 +1678,6 @@ def _process_unit(
             # bare `run_role` to recognise it and wrap its own.
             fix_result = repo_bound(run_role_fn, workdir)(
                 workdir=unit_workdir, role="backend", label="backend",
-                title=f"PR {up.index}: {up.title} -- fix cycle-0 CI failure c{round_num}",
                 # `ci` alone: the suffix vocabulary is pinned by
                 # docs/plans/03-run-log-naming.md, and a new value would put
                 # that authority in two places. `phase="main"` already

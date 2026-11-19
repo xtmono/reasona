@@ -87,7 +87,7 @@ def _stub_role_fn(*, script):
     """
     calls = {"n": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         # The recurrence judge is not a scripted role: it reads no answer
         # here and falls back to exact keys, leaving every script entry to
         # the role it was written for.
@@ -302,7 +302,7 @@ def test_a_dangling_doc_reference_blocks_review_as_a_safety_net(tmp_path, rust_d
         parse_text_contract(PASS_TEXT),  # compliance
     ]
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         idx = calls["n"]
         calls["n"] += 1
         if role == "backend":
@@ -352,7 +352,7 @@ def test_a_doc_move_finding_carries_its_message_into_the_fix_prompt(tmp_path, ru
               parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT)]
     calls = {"n": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         idx = calls["n"]
         calls["n"] += 1
         if role == "backend":
@@ -388,7 +388,7 @@ def _doc_move_unit(tmp_path, referencing: str):
 
 
 def _run_doc_move_unit(tmp_path, prompts):
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "reviewer":
             prompts.append(prompt)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
@@ -420,7 +420,7 @@ def test_a_stale_reference_is_recorded_for_the_plan_report(tmp_path, rust_dev_pr
 
     _doc_move_unit(tmp_path, "# see docs/deployment.md §9.6\n")
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
 
@@ -478,7 +478,7 @@ def _deleted_doc_unit(tmp_path, referencing: str, *, renamed_to: str | None = No
 
 
 def _run_unit_with_files(tmp_path, prompts, files):
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "reviewer":
             prompts.append(prompt)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
@@ -780,7 +780,7 @@ def test_a_handed_line_still_dangling_blocks_the_unit_it_was_handed_to(tmp_path,
                        broken=["config.yaml:1: # see docs/deployment.md §2.1  [gone: §2.1]"], gone=["§2.1"])
     dev_prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             dev_prompts.append(prompt)
             (Path(workdir) / "config.yaml").write_text("# see docs/deployment.md §1.1\n")
@@ -818,7 +818,7 @@ def test_a_handed_path_only_line_goes_to_the_receiving_units_reviewers(tmp_path,
 
 
 def _prompt_recorder(prompts: list[str]):
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "reviewer":
             prompts.append(prompt)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
@@ -839,7 +839,7 @@ def test_a_fix_that_amends_an_existing_commit_is_recommitted_on_top(tmp_path, ru
     calls = {"n": 0}
     script = [parse_text_contract(MUST_FIX_TEXT), None, parse_text_contract(PASS_TEXT)]
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         idx = calls["n"]
         calls["n"] += 1
         if role == "backend":
@@ -911,8 +911,7 @@ def test_a_review_fix_and_a_scan_fix_at_the_same_cycle_never_collide(tmp_path, r
     """
     seen_phases: list[str] = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None,
-            phase="main", **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None,             phase="main", **_):
         if role == "backend":
             seen_phases.append(phase)
             return RoleRunResult(role=role, cycle=cycle,
@@ -954,7 +953,7 @@ def test_stop_requested_mid_review_stops_before_the_next_cycle(tmp_path, rust_de
         parse_text_contract(PASS_TEXT),  # review c2 -- must never be reached
     ]
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         idx = calls["n"]
         calls["n"] += 1
         if idx == 0:
@@ -994,7 +993,7 @@ def test_stop_requested_mid_scan_stops_before_the_next_cycle(tmp_path, rust_dev_
         parse_text_contract(PASS_TEXT),  # bugbot c2 -- must never be reached
     ]
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         idx = calls["n"]
         calls["n"] += 1
         if idx == 2:  # right after compliance c1 -- scan cycle 1 is now FIX_REQUIRED
@@ -1025,7 +1024,7 @@ def test_a_drain_request_does_not_stop_an_in_flight_review(tmp_path, rust_dev_pr
         ReviewResult(role_status=RoleStatus.COMPLETE),  # dev fix
     ]
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         idx = calls["n"]
         calls["n"] += 1
         if idx == 0:
@@ -1086,7 +1085,7 @@ def test_dev_limits_edited_mid_run_take_effect_on_the_very_next_cycle(tmp_path, 
     reasona_dir.mkdir(parents=True, exist_ok=True)
     calls = {"n": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         idx = calls["n"]
         calls["n"] += 1
         if idx == 0:
@@ -1133,7 +1132,7 @@ def test_resolve_models_fn_edited_mid_run_takes_effect_on_the_very_next_cycle(tm
         swapped["dev"] = ResolvedModel("dev", "opus", "claude", "high", "runtime")
         return swapped
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             dispatched_dev_models.append(model.model)
         if role != "backend":
@@ -1160,7 +1159,7 @@ def test_review_cycle_folds_advisory_findings_into_the_dev_fix_prompt(tmp_path, 
     `non_blocking_block` already does for the refine-plan pipeline."""
     seen_prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             seen_prompts.append(prompt)
             result = parse_text_contract(PASS_TEXT)
@@ -1195,7 +1194,7 @@ def test_dev_fix_reports_live_when_a_must_fix_not_fixed_line_has_no_reason(tmp_p
     reports: list[tuple[str, str]] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                               raw_output_path=raw_output_path)
 
@@ -1280,7 +1279,7 @@ def test_dev_fix_sweep_stays_narrow_when_not_escalated(tmp_path):
     findings = parse_text_contract(MUST_FIX_TEXT).must_fix
     seen_prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         seen_prompts.append(prompt)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                               raw_output_path=Path("/dev/null"))
@@ -1301,7 +1300,7 @@ def test_dev_fix_sweep_widens_to_the_whole_repository_when_escalated(tmp_path):
     findings = parse_text_contract(MUST_FIX_TEXT).must_fix
     seen_prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         seen_prompts.append(prompt)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                               raw_output_path=Path("/dev/null"))
@@ -1411,7 +1410,7 @@ def test_model_unavailable_abort_stops_the_unit_at_once_during_review(tmp_path, 
     ]
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         key = label or role
         calls.append(key)
         if key == "reviewer":
@@ -1490,7 +1489,7 @@ def test_run_pr_cycle_session_retry_allowance_is_per_role(tmp_path, rust_dev_pro
     lost = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
     passing = parse_text_contract(PASS_TEXT)
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         key = label or role
         if key == "reviewer" and cycle == 1:
             return RoleRunResult(role=key, cycle=cycle, review_result=lost, raw_output_path=Path("/dev/null"))
@@ -1522,7 +1521,7 @@ def test_run_pr_cycle_aborts_on_a_second_loss_mixed_into_a_fresh_ones_batch(tmp_
     lost = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
     passing = parse_text_contract(PASS_TEXT)
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         key = label or role
         if key == "reviewer" and cycle in (1, 2):
             return RoleRunResult(role=key, cycle=cycle, review_result=lost, raw_output_path=Path("/dev/null"))
@@ -1558,7 +1557,7 @@ def test_run_pr_cycle_session_retry_allowance_is_independent_across_review_and_r
 
     lost = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             # the fix touches EXACTLY the finding's own file -> BOUNDED
             (Path(workdir) / "src" / "a.rs").write_text("fixed\n")
@@ -1640,7 +1639,7 @@ def test_run_pr_cycle_scan_session_retry_allowance_is_per_store_role(tmp_path, r
         resolved["bugbot"] = ResolvedModel(store_role, "m", "kilo", "high", "default")
         return resolved
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "reviewer":
             return RoleRunResult(role=label or role, cycle=cycle, review_result=passing, raw_output_path=Path("/dev/null"))
         if role == "bugbot":
@@ -1668,7 +1667,7 @@ def test_model_unavailable_abort_stops_the_unit_at_once_during_scan(tmp_path, ru
 
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         calls.append(role)
         if role == "bugbot":
             raise ModelUnavailableAbort(
@@ -1836,7 +1835,7 @@ def test_review_step_guard_trip_untrusts_every_role_in_the_step(tmp_path, rust_d
     ]
     calls = {"n": 0}
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         calls["n"] += 1
         if role != "reviewer":
             # bugbot/compliance -- never touch the worktree, always clean.
@@ -1879,7 +1878,7 @@ def test_review_step_guard_trip_retries_then_aborts_after_three_attempts(tmp_pat
     aborted in -- rather than retrying forever."""
     _init_repo(tmp_path)
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         (Path(workdir) / "rogue.txt").write_text("written by a read-only role\n")
         return RoleRunResult(
             role=label or role, cycle=cycle,
@@ -1930,7 +1929,7 @@ def test_recheck_step_guard_trip_untrusts_every_role_in_the_batch(tmp_path, rust
 
     recheck_dispatches = {"n": 0}
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             # the fix touches EXACTLY the finding's own file -> BOUNDED
             (Path(workdir) / "src" / "a.rs").write_text("fixed\n")
@@ -1986,7 +1985,7 @@ def test_scan_step_guard_trip_marks_bugbot_and_compliance_individually(tmp_path,
     _init_repo(tmp_path)
     tripped_once = {"n": 0}
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "reviewer":
             return RoleRunResult(
                 role=label or role, cycle=cycle,
@@ -2034,7 +2033,7 @@ def test_docs_only_unit_skips_bugbot_but_still_runs_compliance(tmp_path, rust_de
     .md/.toml/.yaml/.json) skips it. compliance always runs regardless."""
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         calls.append(role)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -2051,7 +2050,7 @@ def test_docs_only_unit_skips_bugbot_but_still_runs_compliance(tmp_path, rust_de
 def test_a_unit_with_any_source_file_still_dispatches_bugbot(tmp_path, rust_dev_prompts):
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         calls.append(role)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -2068,7 +2067,7 @@ def test_no_declared_files_is_not_treated_as_docs_only(tmp_path, rust_dev_prompt
     docs-only -- bugbot still runs, the safe default."""
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         calls.append(role)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -2111,7 +2110,7 @@ def test_pr_section_is_appended_to_the_review_prompt(tmp_path, rust_dev_prompts)
     must thread that text into the review dispatch."""
     seen_prompts = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         seen_prompts.append(prompt)
         return RoleRunResult(role=label or role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"))
 
@@ -2136,7 +2135,7 @@ def test_manifest_files_are_listed_in_the_compliance_prompt(tmp_path, rust_dev_p
     (`compliance.md`'s poc-scope check consumes it)."""
     seen = {}
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         seen.setdefault(label or role, prompt)
         return RoleRunResult(
             role=label or role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
@@ -2191,7 +2190,7 @@ def test_a_fix_widening_this_units_own_manifest_reaches_the_very_next_compliance
 
     compliance_prompts: list[str] = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             # The fix a dev role would actually make: widen THIS unit's
             # own manifest entry to declare src/b.rs, exactly as
@@ -2265,7 +2264,7 @@ def test_manifest_widening_a_file_this_unit_never_touched_is_ignored(tmp_path, r
 
     compliance_prompts: list[str] = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             # Declares src/c.rs WITHOUT ever touching it.
             text = (Path(workdir) / "docs" / "plans" / "sample.md").read_text()
@@ -2410,7 +2409,7 @@ def test_ci_fast_failure_reverts_the_fix_and_records_it(tmp_path, rust_dev_promp
     _git_repo(tmp_path)
     (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  fast: 'echo same-failure; exit 1'\n")
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             if "CI output" in prompt:  # a repair round that repairs nothing
                 return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=Path("/dev/null"))
@@ -2460,7 +2459,7 @@ def test_ci_fast_check_reports_via_console_before_running(tmp_path, rust_dev_pro
     reports: list[tuple[str, str]] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             (tmp_path / "a.txt").write_text("v2\n")
             import subprocess
@@ -2511,7 +2510,7 @@ def test_ci_doc_runs_instead_of_ci_fast_when_the_live_diff_is_markdown_only(tmp_
         "ci:\n  fast: exit 1\n  doc: 'echo same-failure; exit 1'\n"
     )
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             if "CI output" in prompt:  # a repair round that repairs nothing
                 return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=Path("/dev/null"))
@@ -2571,7 +2570,7 @@ def _ci_kind_for_a_fix_on_a_source_branch(
     reports: list[str] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             target = tmp_path / fix_path
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -2625,7 +2624,7 @@ def test_ci_doc_unconfigured_does_not_fall_back_to_ci_fast_when_the_live_diff_is
     _git_repo(tmp_path, mark_base=True)
     (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  fast: exit 1\n")
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             (tmp_path / "docs").mkdir(exist_ok=True)
             (tmp_path / "docs" / "plan.md").write_text("v2 -- fix, never reverted\n")
@@ -2667,7 +2666,7 @@ def test_ci_gate_skips_entirely_when_the_live_diff_is_neither_source_nor_markdow
     _git_repo(tmp_path, mark_base=True)
     (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  fast: exit 1\n  doc: exit 1\n")
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             (tmp_path / "config.json").write_text("{\"v\": 2}\n")
             import subprocess
@@ -3238,7 +3237,7 @@ def test_run_role_resolves_two_phases_of_a_dev_fix_to_two_different_entries(tmp_
 
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     common = dict(
-        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=tmp_path / "repo",
         resolve_session_fn=recording_resolve_session_fn,
     )
@@ -3264,7 +3263,7 @@ def test_run_role_resumes_the_same_dev_session_across_two_dispatches(tmp_path, m
 
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     common = dict(
-        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=tmp_path / "repo",
     )
     run_role(cycle=1, **common)
@@ -3296,7 +3295,7 @@ def test_run_role_confirms_a_new_session_with_the_unit_workdir_as_created_in(tmp
     unit_workdir = tmp_path / "unit"
     repo_workdir = tmp_path / "repo"
     run_role(
-        workdir=unit_workdir, role="backend", title="t", prompt="p", model=model,
+        workdir=unit_workdir, role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
         repo_workdir=repo_workdir,
     )
@@ -3323,7 +3322,7 @@ def test_run_role_does_not_confirm_a_new_session_after_a_failed_dispatch(tmp_pat
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     repo_workdir = tmp_path / "repo"
     common = dict(
-        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=repo_workdir,
     )
     run_role(cycle=1, **common)
@@ -3352,7 +3351,7 @@ def test_run_role_never_confirms_a_reused_session(tmp_path, monkeypatch):
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     repo_workdir = tmp_path / "repo"
     common = dict(
-        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=repo_workdir,
     )
     run_role(cycle=1, **common)
@@ -3383,7 +3382,7 @@ def test_run_role_does_not_confirm_a_zero_exit_transient_dispatch(tmp_path, monk
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     repo_workdir = tmp_path / "repo"
     run_role(
-        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
         repo_workdir=repo_workdir,
     )
@@ -3414,7 +3413,7 @@ def test_run_role_does_not_confirm_a_zero_exit_marker_dispatch(tmp_path, monkeyp
     repo_workdir = tmp_path / "repo"
     try:
         run_role(
-            workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+            workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
             rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
             repo_workdir=repo_workdir,
         )
@@ -3449,7 +3448,7 @@ def test_run_role_reads_dispatch_timeout_limits_from_repo_workdir_not_the_worktr
 
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     run_role(
-        workdir=unit_worktree, repo_workdir=top_level_repo, role="backend", title="t",
+        workdir=unit_worktree, repo_workdir=top_level_repo, role="backend",
         prompt="p", model=model, rundir=tmp_path / "run", cycle=1,
     )
 
@@ -3481,7 +3480,7 @@ def test_run_role_no_extractable_answer_after_a_clean_exit_is_inconclusive_not_e
 
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     result = run_role(
-        workdir=tmp_path / "unit", role="compliance", index=1, title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="compliance", index=1, prompt="p", model=model,
         rundir=tmp_path / "run", cycle=4,
     )
     assert result.review_result.role_status is RoleStatus.INCONCLUSIVE
@@ -3505,7 +3504,7 @@ def _run_role_on_log(tmp_path, monkeypatch, events, *, role="backend", rc=1):
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
     return run_role(
-        workdir=tmp_path / "unit", role=role, index=None if role == "backend" else 1, title="t", prompt="p",
+        workdir=tmp_path / "unit", role=role, index=None if role == "backend" else 1, prompt="p",
         model=ResolvedModel("dev", "sonnet", "claude", "high", "default"),
         rundir=tmp_path / "run", cycle=1,
     )
@@ -3589,7 +3588,7 @@ def test_run_role_missing_output_after_a_nonzero_exit_is_still_error(tmp_path, m
 
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     result = run_role(
-        workdir=tmp_path / "unit", role="compliance", index=1, title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="compliance", index=1, prompt="p", model=model,
         rundir=tmp_path / "run", cycle=1,
     )
     assert result.review_result.role_status is RoleStatus.ERROR
@@ -3636,7 +3635,7 @@ def test_run_role_classifies_session_lost_through_the_production_provider(tmp_pa
 
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     result = run_role(
-        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
         repo_workdir=repo_workdir,
     )
@@ -3687,7 +3686,7 @@ def test_run_role_provider_switch_does_not_misread_the_old_tools_entry(tmp_path,
 
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     result = run_role(
-        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
         repo_workdir=repo_workdir, resolve_session_fn=fake_resolve_session_fn,
     )
@@ -3721,7 +3720,7 @@ def test_run_role_starts_the_recurrence_judge_in_a_fresh_session(tmp_path, monke
     monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
 
     run_role(
-        workdir=tmp_path / "unit", role=role, title="t", prompt="p", model=_RESOLVED["dev"],
+        workdir=tmp_path / "unit", role=role, prompt="p", model=_RESOLVED["dev"],
         rundir=tmp_path / "run", cycle=2, index=None if resolves else 1, suffix=() if resolves else (role,),
         plan_name="plan", stage_name="pr-1", repo_workdir=tmp_path / "repo",
         resolve_session_fn=fake_resolve_session_fn,
@@ -3750,7 +3749,7 @@ def test_run_role_never_probes_a_caller_supplied_session_id(tmp_path, monkeypatc
 
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     result = run_role(
-        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", cycle=1, session_id="caller-owned-session",
     )
     assert result.review_result.role_status is RoleStatus.ERROR
@@ -3768,7 +3767,7 @@ def test_run_role_with_no_stored_entry_classifies_unchanged(tmp_path, monkeypatc
 
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     result = run_role(
-        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
         repo_workdir=tmp_path / "repo",
     )
@@ -3790,7 +3789,7 @@ def test_run_role_session_still_present_classifies_unchanged(tmp_path, monkeypat
 
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     result = run_role(
-        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
         repo_workdir=repo_workdir,
     )
@@ -3825,7 +3824,7 @@ def test_run_role_session_probe_not_known_classifies_unchanged(tmp_path, monkeyp
 
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     result = run_role(
-        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
         repo_workdir=repo_workdir,
     )
@@ -3847,7 +3846,7 @@ def test_run_role_with_no_session_id_at_all_classifies_unchanged(tmp_path, monke
 
     model = ResolvedModel("review", "", "ocr", "high", "default")
     result = run_role(
-        workdir=tmp_path / "unit", role="ocr_reviewer", index=1, title="t", prompt="p",
+        workdir=tmp_path / "unit", role="ocr_reviewer", index=1, prompt="p",
         model=model, rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
         repo_workdir=tmp_path / "repo",
     )
@@ -3876,7 +3875,7 @@ def test_run_role_retries_with_a_fresh_session_after_the_drop(tmp_path, monkeypa
 
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     common = dict(
-        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=repo_workdir,
     )
     first = run_role(cycle=1, **common)
@@ -3925,7 +3924,7 @@ def test_run_role_markerless_empty_streak_on_a_lost_session_is_session_lost(tmp_
     tracker = agent_dispatch.DispatchTracker()
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     common = dict(
-        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=repo_workdir,
         tracker=tracker,
     )
@@ -3957,7 +3956,7 @@ def test_run_role_resets_the_empty_streak_after_a_session_lost_classification(tm
     tracker = agent_dispatch.DispatchTracker()
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     common = dict(
-        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=repo_workdir,
         tracker=tracker,
     )
@@ -3984,7 +3983,7 @@ def test_run_role_markerless_empty_streak_on_a_present_session_still_aborts(tmp_
     tracker = agent_dispatch.DispatchTracker()
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     common = dict(
-        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
         rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=repo_workdir,
         tracker=tracker,
     )
@@ -4028,7 +4027,7 @@ def test_run_role_marker_outage_aborts_without_asking_the_probe(tmp_path, monkey
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     with pytest.raises(ModelUnavailableAbort) as excinfo:
         run_role(
-            workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+            workdir=tmp_path / "unit", role="backend", prompt="p", model=model,
             rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
             repo_workdir=repo_workdir,
         )
@@ -4057,7 +4056,7 @@ def test_ocr_findings_come_from_its_stdout_not_a_handoff_file(tmp_path, monkeypa
     model = ResolvedModel("review", "", "ocr", "high", "default")
     result = run_role(
         workdir=tmp_path / "unit", role="ocr_reviewer", label="ocr_reviewer", index=1,
-        title="t", prompt="p", model=model, rundir=tmp_path / "run", cycle=1,
+        prompt="p", model=model, rundir=tmp_path / "run", cycle=1,
     )
     assert result.review_result.role_status is RoleStatus.COMPLETE
     assert len(result.review_result.must_fix) == 1
@@ -4074,7 +4073,7 @@ def test_ocr_unparseable_stdout_is_inconclusive_never_a_silent_pass(tmp_path, mo
 
     model = ResolvedModel("review", "", "ocr", "high", "default")
     result = run_role(
-        workdir=tmp_path / "unit", role="ocr_reviewer", index=1, title="t", prompt="p",
+        workdir=tmp_path / "unit", role="ocr_reviewer", index=1, prompt="p",
         model=model, rundir=tmp_path / "run", cycle=1,
     )
     assert result.review_result.role_status is RoleStatus.INCONCLUSIVE
@@ -4102,7 +4101,7 @@ def test_ocr_background_names_no_worktree_path(tmp_path, monkeypatch):
     )
     model = ResolvedModel("review", "", "ocr", "high", "default")
     run_role(
-        workdir=unit, role="ocr_reviewer", index=1, title="t", prompt=prompt, model=model,
+        workdir=unit, role="ocr_reviewer", index=1, prompt=prompt, model=model,
         rundir=tmp_path / "run", cycle=1,
     )
     assert str(unit) not in seen["prompt"]
@@ -4142,7 +4141,7 @@ def test_a_second_review_cycle_carries_the_first_cycles_contract_into_the_fix_pr
     reworded = MUST_FIX_TEXT.replace("|| contract: c", "|| contract: the very same rule, restated")
     fix_prompts = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             fix_prompts.append(prompt)
             return RoleRunResult(role=role, cycle=cycle,
@@ -4188,7 +4187,7 @@ def test_the_dev_fix_dispatch_records_its_own_account_of_what_it_did(tmp_path, r
         encoding="utf-8",
     )
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -4218,7 +4217,7 @@ def test_the_dev_fix_dispatch_records_its_own_account_of_what_it_did(tmp_path, r
 def test_an_unreadable_dev_output_never_fails_the_fix_that_landed(tmp_path, rust_dev_prompts):
     """Instrumentation must not be able to fail a PR cycle -- the same rule
     `cycles_log` states for itself."""
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -4565,7 +4564,7 @@ def test_the_review_loop_records_a_ci_round_as_its_own_dispatch(tmp_path, rust_d
     (tmp_path / ".reasona" / "reasona.yml").write_text(f"ci:\n  fast: '{_BROKEN_GATE}'\n")
     spy = _CiRepairSpy(tmp_path, repairs=True)
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **kw):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **kw):
         if role == "backend":
             return spy(workdir=workdir, role=role, prompt=prompt, cycle=cycle, label=label)
         text = MUST_FIX_TEXT if fn.calls == 0 else PASS_TEXT
@@ -4598,7 +4597,7 @@ def test_review_and_scan_fixes_hand_their_gate_the_budget_and_the_repair_cap(tmp
 
     monkeypatch.setattr(pr_cycle, "_run_dev_fix", _spy)
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -4708,7 +4707,7 @@ def test_a_discarded_review_fix_tells_the_next_cycle_what_ci_rejected(tmp_path, 
     ]
     calls = {"n": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         idx = calls["n"]
         calls["n"] += 1
         result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
@@ -4745,7 +4744,7 @@ def test_a_review_fix_that_was_kept_adds_no_discard_notice(tmp_path, rust_dev_pr
               parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT)]
     calls = {"n": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         idx = calls["n"]
         calls["n"] += 1
         result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
@@ -4792,7 +4791,7 @@ def test_a_discarded_review_fix_is_not_charged_as_a_survived_escalation(tmp_path
     repo = _repo_at(tmp_path)
     calls = {"n": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         calls["n"] += 1
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -4830,7 +4829,7 @@ def test_a_review_fix_that_leaves_head_untouched_is_not_dispatched_again(tmp_pat
     repeats the same no-op, so it is not granted one."""
     repo = _repo_at(tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
                              raw_output_path=Path("/dev/null"))
 
@@ -4857,7 +4856,7 @@ def test_a_review_fix_that_moves_head_is_charged_normally(tmp_path, rust_dev_pro
     as one."""
     repo = _repo_at(tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
                              raw_output_path=Path("/dev/null"))
 
@@ -5182,7 +5181,7 @@ def test_a_review_fix_left_uncommitted_gets_one_retry_that_names_the_files(tmp_p
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
     addenda: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
                              raw_output_path=Path("/dev/null"))
 
@@ -5216,7 +5215,7 @@ def test_a_review_fix_that_commits_on_the_named_retry_carries_on(tmp_path, rust_
               parse_text_contract(PASS_TEXT)]
     calls = {"review": 0, "fix": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         idx = calls["review"]
         calls["review"] += 1
         verdict = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
@@ -5261,7 +5260,7 @@ def test_a_fixed_claim_with_no_commit_also_earns_one_reviewer_reconfirmation(
               parse_text_contract(PASS_TEXT)]
     calls = {"review": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role != "reviewer":
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                                  raw_output_path=Path("/dev/null"))
@@ -5307,7 +5306,7 @@ def test_a_declined_finding_with_no_commit_earns_one_reviewer_reconfirmation(
               parse_text_contract(PASS_TEXT)]
     calls = {"review": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role != "reviewer":
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                                  raw_output_path=Path("/dev/null"))
@@ -5349,7 +5348,7 @@ def test_a_second_unmoved_cycle_after_the_reconfirmation_fails_like_an_ordinary_
     the ordinary no-op reason, not a repeat of the addendum."""
     repo = _repo_at(tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
                              raw_output_path=Path("/dev/null"))
 
@@ -5389,7 +5388,7 @@ def test_a_new_finding_on_an_unmoved_tree_is_dispatched_before_failing(
               parse_text_contract(PASS_TEXT)]
     calls = {"review": 0, "fix": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role != "reviewer":
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                                  raw_output_path=Path("/dev/null"))
@@ -5424,7 +5423,7 @@ def _scan_scripted(script, prompts=None):
     in turn, PASS once it runs out; compliance always passes."""
     calls = {"bugbot": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role != "bugbot":
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                                  raw_output_path=Path("/dev/null"))
@@ -5600,7 +5599,7 @@ def test_run_pr_cycle_resumes_from_a_checkpoint_reset_allowances_left(tmp_path, 
     )
     ledger.reset_allowances(tmp_path, "plan", ["pr-1"])
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
 
@@ -5635,7 +5634,7 @@ def _review_dispatches(tmp_path, progress) -> int:
     ledger.save_progress(tmp_path, "plan", "pr-1", progress)
     roles = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         roles.append(role)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -5709,7 +5708,7 @@ def test_a_prior_cycles_own_manifest_widening_does_not_reopen_review(tmp_path, r
     from reasona import ledger
     ledger.save_progress(tmp_path, "plan", "pr-1", _scan_checkpoint(widened))
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
 
@@ -5782,7 +5781,7 @@ def test_a_review_fix_that_widens_its_own_files_checkpoints_the_widened_contract
 
     plan_file = _widening_unit(tmp_path)
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             _widen_and_stop(Path(workdir))
             return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -5807,7 +5806,7 @@ def test_a_scan_fix_that_widens_its_own_files_resumes_into_scan(tmp_path, rust_d
 
     plan_file = _widening_unit(tmp_path)
 
-    def first(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+    def first(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             _widen_and_stop(Path(workdir))
             return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -5822,7 +5821,7 @@ def test_a_scan_fix_that_widens_its_own_files_resumes_into_scan(tmp_path, rust_d
     ledger.clear_stop(tmp_path, "plan")
     roles: list[str] = []
 
-    def resumed(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+    def resumed(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         roles.append(role)
         return RoleRunResult(role=label or role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -5866,7 +5865,7 @@ def test_every_allowance_key_reset_drops_can_be_absent(tmp_path, rust_dev_prompt
     }
     assert set(ledger._ALLOWANCE_KEYS) <= set(complete), "this fixture no longer covers every allowance key"
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
 
@@ -5917,7 +5916,7 @@ def test_a_no_op_fail_on_findings_outside_files_says_to_assign_them_in_the_plan(
     files:, dev declined them, and the fail named only the findings."""
     repo = _repo_at(tmp_path)
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         text = MUST_FIX_TEXT if role == "reviewer" else PASS_TEXT
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
                              raw_output_path=Path("/dev/null"))
@@ -5955,7 +5954,7 @@ def _record_claim_unit(tmp_path, monkeypatch, *, reviewer_raises: bool):
     _doc_move_unit(tmp_path, "# see docs/deployment.md §2.1\n")
     prompts: list[str] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         text = PASS_TEXT
         if role == "reviewer":
             prompts.append(prompt)
@@ -6147,7 +6146,7 @@ def _restating_cycle_fn(tmp_path, judge_answer, dev_models):
     passes; the recurrence judge answers `judge_answer`."""
     contracts = {1: "parse must reject an empty header", 2: "an empty header must not be accepted by parse"}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         out = Path("/dev/null")
         if role == "reviewer" and cycle in contracts:
             result = parse_text_contract(_review_finding_text(contracts[cycle]))
@@ -6200,7 +6199,7 @@ def test_a_restated_scan_finding_escalates_the_next_fix(tmp_path, rust_dev_promp
     contracts = {1: "parse must reject an empty header", 2: "an empty header must not be accepted by parse"}
     dev_models = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         out = Path("/dev/null")
         if role == "compliance" and cycle in contracts:
             result = parse_text_contract(_review_finding_text(contracts[cycle]))
@@ -6266,7 +6265,7 @@ def test_a_contract_restart_is_no_scope_exceeded(tmp_path, rust_dev_prompts, con
     })
     dev_models = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "reviewer" and cycle == 4:
             result = parse_text_contract(_review_finding_text("parse must reject an empty header"))
         else:
@@ -6288,7 +6287,7 @@ def _first_fix_after_a_cycle_one_retry(tmp_path, **kwargs):
     finding; returns the model of the fix that follows it."""
     dev_models = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "reviewer" and cycle == 1:
             result = ReviewResult(role_status=RoleStatus.INCONCLUSIVE)
         elif role == "reviewer" and cycle == 2:
@@ -6318,7 +6317,7 @@ def test_a_resumed_default_route_is_no_scope_exceeded(tmp_path, rust_dev_prompts
     does not read the default as a fix's."""
     from reasona import ledger
 
-    def _stop_in_cycle_one(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+    def _stop_in_cycle_one(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         ledger.request_stop(tmp_path, "plan")
         return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.INCONCLUSIVE),
                              raw_output_path=Path("/dev/null"))
@@ -6341,7 +6340,7 @@ def test_a_fix_that_committed_nothing_stores_no_route(tmp_path, rust_dev_prompts
 
     _git_repo(tmp_path)
 
-    def _no_commit_then_stop(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+    def _no_commit_then_stop(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "reviewer":
             result = parse_text_contract(_review_finding_text("parse must reject an empty header"))
         else:
@@ -6358,7 +6357,7 @@ def test_a_fix_that_committed_nothing_stores_no_route(tmp_path, rust_dev_prompts
 
     dev_models = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "reviewer" and cycle == 2:
             result = parse_text_contract(_review_finding_text("parse must reject a truncated body"))
         else:
@@ -6381,7 +6380,7 @@ def test_reviewers_receive_the_units_shared_sections(tmp_path, rust_dev_prompts)
     shared = {"docs-move": "## Doc move rules [shared: docs-move]\n\nLeave an index at the old path."}
     prompts = {}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         prompts.setdefault(role, prompt)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -6425,7 +6424,7 @@ def test_repo_bound_run_role_reads_the_top_level_repo_s_limits(tmp_path, monkeyp
 
     bound = pr_cycle.repo_bound(run_role, top_level_repo)
     bound(
-        workdir=unit_worktree, role="backend", title="t", prompt="p",
+        workdir=unit_worktree, role="backend", prompt="p",
         model=ResolvedModel("dev", "sonnet", "claude", "high", "default"),
         rundir=tmp_path / "run", cycle=1,
     )
@@ -6464,7 +6463,7 @@ class _Command:
 def _fix_writing(tmp_path, text):
     """A run_role_fn that answers every review/scan PASS and every dev fix
     with `text` as its output file."""
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         out = tmp_path / f"{role}-{label}-{cycle}.out"
         out.write_text(text if role not in _SCANNING_ROLES else PASS_TEXT)
         result = parse_text_contract(PASS_TEXT) if role in _SCANNING_ROLES else ReviewResult(

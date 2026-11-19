@@ -384,7 +384,7 @@ def test_generate_pr_summary_parses_the_dispatched_roles_output(tmp_path):
 
     seen_phases = []
 
-    def fake_run_role_fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None,
+    def fake_run_role_fn(*, workdir, role, prompt, model, rundir, cycle, label=None,
                           phase="main", **_):
         seen_phases.append(phase)
         out = rundir / "pr_body-c1.raw.txt"
@@ -422,7 +422,7 @@ def test_generate_pr_summary_drops_plan_refs_and_masks_local_paths(tmp_path):
         "TEST: ran pytest under ~/repo"
     )
 
-    def fake_run_role_fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None,
+    def fake_run_role_fn(*, workdir, role, prompt, model, rundir, cycle, label=None,
                           phase="main", **_):
         out = rundir / "pr_body-c1.raw.txt"
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -455,7 +455,7 @@ def test_generate_pr_summary_logs_to_cycles_log_when_given_a_stage_name(tmp_path
     from reasona.model_config import ResolvedModel
     from reasona.pr_cycle import RoleRunResult
 
-    def fake_run_role_fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+    def fake_run_role_fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         out = rundir / "pr_body-c1.raw.txt"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text("CHANGES: did x\nWHY: needed for y\nTEST: 5 tests pass", encoding="utf-8")
@@ -2196,7 +2196,7 @@ def test_run_gh_pr_uses_the_llm_title_for_issue_pr_and_the_result(tmp_path, monk
 
     monkeypatch.setattr(gh_pr._shell, "run", _shell_with_issue_capture)
 
-    def fake_run_role_fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+    def fake_run_role_fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         out = rundir / "pr_body-c1.raw.txt"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(
@@ -2437,7 +2437,7 @@ def test_a_failing_full_ci_gets_a_budgeted_fix_round_before_it_blocks(tmp_path, 
         lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"),
     )
     # `generate_pr_summary()` drives the same `run_role_fn`, so the CI-fix
-    # dispatches are identified by their own title rather than counted raw.
+    # dispatches are identified by their own phase rather than counted raw.
     from reasona import role_preamble, run_artifacts
 
     dispatched = []
@@ -2452,7 +2452,7 @@ def test_a_failing_full_ci_gets_a_budgeted_fix_round_before_it_blocks(tmp_path, 
             cycle=f"c{kwargs.get('cycle', 1)}", kind=role_preamble.role_kind(kwargs["role"]),
             index=kwargs.get("index"), suffix=kwargs.get("suffix", ()), model="claude:sonnet:high",
         )
-        if "pre-PR full CI failure" in kwargs.get("title", ""):
+        if kwargs.get("phase") == "final-preship":
             dispatched.append(kwargs)
         return RoleRunResult(
             role="backend", cycle=kwargs.get("cycle", 1),
@@ -2477,7 +2477,7 @@ def test_a_failing_full_ci_gets_a_budgeted_fix_round_before_it_blocks(tmp_path, 
 
 def _base_check(tmp_path, monkeypatch, *, base_run):
     """`run_gh_pr()` with its full CI red on `audit` and the base's own run
-    answering `base_run`; returns the result, the fix titles dispatched,
+    answering `base_run`; returns the result, the fix phases dispatched,
     and the base runs asked for."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
@@ -2501,7 +2501,7 @@ def _base_check(tmp_path, monkeypatch, *, base_run):
     dispatched = []
 
     def _fix(**kwargs):
-        dispatched.append(kwargs.get("title", ""))
+        dispatched.append(kwargs.get("phase"))
         return RoleRunResult(
             role="backend", cycle=kwargs.get("cycle", 1),
             review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=tmp_path / "out.txt",
@@ -2512,7 +2512,7 @@ def _base_check(tmp_path, monkeypatch, *, base_run):
         workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name="plan",
         resolved=_RESOLVED, rundir=tmp_path / "r", run_role_fn=_fix, budget=budget,
     )
-    fixes = [title for title in dispatched if "pre-PR full CI failure" in title]
+    fixes = [phase for phase in dispatched if phase == "final-preship"]
     return result, fixes, asked, budget
 
 
@@ -2548,7 +2548,7 @@ def test_a_full_ci_failure_the_base_does_not_share_is_fixed_as_before(tmp_path, 
 def _host_check(tmp_path, monkeypatch, *, runs_after):
     """`run_gh_pr()` with its full CI failed by the host (a full disk) and
     each rerun answering the next of `runs_after`; returns the result, the
-    fix titles dispatched, the base runs asked for, and the budget."""
+    fix phases dispatched, the base runs asked for, and the budget."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
     (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  full: whatever\n")
@@ -2562,7 +2562,7 @@ def _host_check(tmp_path, monkeypatch, *, runs_after):
     dispatched = []
 
     def _fix(**kwargs):
-        dispatched.append(kwargs.get("title", ""))
+        dispatched.append(kwargs.get("phase"))
         return RoleRunResult(
             role="backend", cycle=kwargs.get("cycle", 1),
             review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=tmp_path / "out.txt",
@@ -2573,7 +2573,7 @@ def _host_check(tmp_path, monkeypatch, *, runs_after):
         workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name="plan",
         resolved=_RESOLVED, rundir=tmp_path / "r", run_role_fn=_fix, budget=budget,
     )
-    fixes = [title for title in dispatched if "pre-PR full CI failure" in title]
+    fixes = [phase for phase in dispatched if phase == "final-preship"]
     return result, fixes, asked, budget
 
 
@@ -2693,7 +2693,7 @@ def test_a_full_ci_that_never_goes_green_still_blocks_once_the_budget_is_gone(tm
     dispatched = []
 
     def _useless(**kwargs):
-        if "pre-PR full CI failure" in kwargs.get("title", ""):
+        if kwargs.get("phase") == "final-preship":
             dispatched.append(kwargs)
         return RoleRunResult(
             role="backend", cycle=kwargs.get("cycle", 1),
@@ -2733,7 +2733,7 @@ def test_a_full_ci_failure_that_never_changes_stops_before_the_budget_is_gone(tm
     dispatched = []
 
     def _useless(**kwargs):
-        if "pre-PR full CI failure" in kwargs.get("title", ""):
+        if kwargs.get("phase") == "final-preship":
             dispatched.append(kwargs)
         return RoleRunResult(
             role="backend", cycle=kwargs.get("cycle", 1),
@@ -2767,7 +2767,7 @@ def test_a_full_ci_failure_with_no_budget_left_blocks_without_dispatching(tmp_pa
     )
 
     def _no_ci_fix_dispatch(**kwargs):
-        if "pre-PR full CI failure" in kwargs.get("title", ""):
+        if kwargs.get("phase") == "final-preship":
             pytest.fail("must not dispatch a CI fix on an exhausted budget")
         return RoleRunResult(
             role="backend", cycle=1,

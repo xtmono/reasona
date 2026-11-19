@@ -975,7 +975,6 @@ def run_role(
     *,
     workdir: Path,
     role: str,
-    title: str,
     prompt: str,
     model: ResolvedModel,
     rundir: Path,
@@ -984,9 +983,7 @@ def run_role(
     name_scope: str | None = None,
     index: int | None = None,
     suffix: tuple[str, ...] = (),
-    scope: str = "large",
     label: str | None = None,
-    files: list[str] | None = None,
     tracker: agent_dispatch.DispatchTracker | None = None,
     tracker_key: str | None = None,
     plan_name: str | None = None,
@@ -1065,18 +1062,6 @@ def run_role(
     `reasona.role_preamble.role_kind`), and every reviewer, no matter
     how many, is legitimately the `"reviewer"` role.
 
-    `scope`/`title`/`files` are accepted only for call-site compatibility
-    with `final_phase`/`gh_pr`/`gh_review` (every one of them injects this
-    function) and no longer change any behavior. `scope` was a the former framework
-    plan-step field with no equivalent in the new dispatcher; `title` was
-    the plan step's cosmetic label. `files` stopped being forwarded as
-    `owned_files` (PR 5 -- the the former framework janitor attribution path it fed no
-    longer exists once merge-back does not either), though the plan's OWN
-    `files:` declaration is still read elsewhere for parallelism. `port`
-    was dropped from this signature entirely in PR 9
-    (docs/plans/01-native-agent-provider.md), once every caller stopped
-    passing it.
-
     `tracker`, when given, is the caller's own long-lived
     `agent_dispatch.DispatchTracker` -- passed straight through to
     `agent_dispatch.run_role(tracker=..., tracker_key=...)` so the per-role
@@ -1128,7 +1113,6 @@ def run_role(
     recheck/bugbot/compliance dispatch) and forbidden when `kind ==
     "dev"` -- the field table's own rule.
     """
-    del scope, title, files
     # ABSOLUTE, always. The agent runs inside a per-task git worktree, so a
     # relative path in its instructions resolves against THAT tree, not the
     # project root the driver reads from. Live symptom when this was
@@ -1524,7 +1508,7 @@ def restated_keys(
     guard_before = worktree_guard.capture(workdir)
     try:
         result = run_role_fn(
-            workdir=workdir, role=recurrence_judge.ROLE, title="recurrence judge",
+            workdir=workdir, role=recurrence_judge.ROLE,
             prompt=recurrence_judge.judge_prompt(previous, current), model=model,
             rundir=rundir, cycle=cycle, phase=phase, name_scope=name_scope,
             index=1, suffix=(recurrence_judge.ROLE,),
@@ -2004,7 +1988,6 @@ class _BatchEntry:
     label: str
     model: ResolvedModel
     prompt: str
-    title: str
     phase: str
     index: int
     suffix: tuple[str, ...] = ()
@@ -2015,7 +1998,6 @@ def _dispatch_batch(
     *,
     entries: list[_BatchEntry],
     workdir: Path,
-    pr_title: str,
     rundir: Path,
     cycle: int,
     run_role_fn,
@@ -2042,7 +2024,7 @@ def _dispatch_batch(
 
     def _dispatch_one(entry: _BatchEntry) -> RoleRunResult:
         result = run_role_fn(
-            workdir=workdir, role=entry.role, label=entry.label, title=entry.title,
+            workdir=workdir, role=entry.role, label=entry.label,
             phase=entry.phase, index=entry.index, suffix=entry.suffix,
             prompt=entry.prompt, model=entry.model, rundir=rundir, cycle=cycle,
         )
@@ -2090,7 +2072,7 @@ def _dispatch_batch(
         if entry.corrected_as is None:
             continue
         correction_results.extend(_correct_incomplete_evidence(
-            workdir=workdir, pr_title=pr_title, role=entry.corrected_as,
+            workdir=workdir, role=entry.corrected_as,
             findings=r.review_result.must_fix, model=entry.model,
             rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
             label=entry.label, log_fn=log_fn, phase=entry.phase, index=entry.index,
@@ -2102,10 +2084,9 @@ def _dispatch_batch(
 def _dispatch_reviewer_set(
     *,
     workdir: Path,
-    pr_title: str,
     prompt: str,
     models: list[ResolvedModel],
-    title_suffix: str,
+    fan_out: str,
     rundir: Path,
     cycle: int,
     run_role_fn,
@@ -2191,7 +2172,7 @@ def _dispatch_reviewer_set(
     # alone -- both dispatch under the same bare `role="reviewer"` at
     # whatever cycle number they land on. See the plan's own cross-cutting
     # note on why this suffix exists.
-    name_suffix = ("recheck",) if title_suffix == "recheck" else ()
+    name_suffix = ("recheck",) if fan_out == "recheck" else ()
     # `index` is the NAMING index -- this element's 1-based position in the
     # whole fan-out, replacing `reviewer`/`reviewer_2`/`ocr_reviewer` as a
     # naming input (docs/plans/03-run-log-naming.md's own PR 2 item). A
@@ -2202,14 +2183,13 @@ def _dispatch_reviewer_set(
     entries = [
         _BatchEntry(
             role=role, label=label, model=model, prompt=prompt,
-            title=f"{pr_title} -- {title_suffix} c{cycle}" + (f" [{label}]" if label != "reviewer" else ""),
             phase="main", index=position, suffix=name_suffix,
             corrected_as=None if is_ocr else "reviewer",
         )
         for position, (role, label, model, is_ocr) in enumerate(_number_reviewer_elements(models), start=1)
     ]
     return _dispatch_batch(
-        entries=entries, workdir=workdir, pr_title=pr_title, rundir=rundir, cycle=cycle,
+        entries=entries, workdir=workdir, rundir=rundir, cycle=cycle,
         run_role_fn=run_role_fn, log_fn=log_fn, skip_fn=skip_fn,
     )
 
@@ -2284,7 +2264,6 @@ def _build_evidence_correction_prompt(finding: Finding) -> str:
 def _correct_incomplete_evidence(
     *,
     workdir: Path,
-    pr_title: str,
     role: str,
     findings: list[Finding],
     model: ResolvedModel,
@@ -2370,7 +2349,6 @@ def _correct_incomplete_evidence(
         idx += 1
         result = run_role_fn(
             workdir=workdir, role=role, label=f"{label_prefix}-evidence-correction-{idx}",
-            title=f"{pr_title} -- evidence correction c{cycle} [{idx}]",
             phase=phase, name_scope=name_scope, index=index,
             suffix=(*parent_suffix, f"evidence_correction{idx}"),
             prompt=_build_evidence_correction_prompt(finding),
@@ -2606,7 +2584,6 @@ def _run_dev_fix(
     ci_timeout: int | None = None,
     timeout_resumes: int = 0,
     base_branch: str | None = None,
-    files: list[str] | None = None,
     prior_must_fix: list[Finding] | None = None,
     recurring_keys: set[str] | None = None,
     advisory: list[Finding] | None = None,
@@ -2758,11 +2735,9 @@ def _run_dev_fix(
         return run_role_fn(
             workdir=workdir, role="backend",
             label=label,
-            title=f"{pr_title} -- fix c{cycle}",
             phase=phase, name_scope=name_scope, suffix=name_suffix,
             prompt=prompt,
             model=model, rundir=rundir, cycle=cycle,
-            files=files,
         )
 
     # A dev dispatch killed for wall clock is resumed HERE rather than left
@@ -2813,7 +2788,7 @@ def _run_dev_fix(
         base_branch=base_branch, ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
         ci_format_command=ci_format_command, ci_timeout=ci_timeout, budget=budget, limits=limits,
         run_role_fn=run_role_fn, label=label, phase=phase, name_scope=name_scope,
-        name_suffix=name_suffix, model=model, rundir=rundir, files=files, what=f"dev fix c{cycle}",
+        name_suffix=name_suffix, model=model, rundir=rundir, what=f"dev fix c{cycle}",
         on_unfinished=on_unfinished,
     )
     return result
@@ -2851,7 +2826,6 @@ def _gate_fix(
     name_suffix: tuple[str, ...],
     model: ResolvedModel,
     rundir: Path,
-    files: list[str] | None,
     what: str,
     on_unfinished: ci_gate.OnUnfinished = ci_gate.OnUnfinished.KEEP,
 ) -> None:
@@ -2921,9 +2895,8 @@ def _gate_fix(
                 round_head = cycles_log.head_sha(workdir)
                 ci_fix_result = run_role_fn(
                     workdir=workdir, role="backend", label=f"{label}-ci",
-                    title=f"{pr_title} -- fix c{cycle} CI failure {round_num}",
                     phase=phase, name_scope=name_scope, suffix=(*name_suffix, f"ci{round_num}"),
-                    prompt=prompt, model=model, rundir=rundir, cycle=cycle, files=files,
+                    prompt=prompt, model=model, rundir=rundir, cycle=cycle,
                 )
                 ci_fix_result.ci_fail_log = fail_log
                 ci_fix_result.model = model
@@ -3340,14 +3313,14 @@ def run_pr_cycle(
         _tracker = agent_dispatch.DispatchTracker()
 
         def run_role_fn(
-            *, workdir, role, title, prompt, model, rundir, cycle,
+            *, workdir, role, prompt, model, rundir, cycle,
             phase="main", name_scope=None, index=None, suffix=(),
-            scope="large", label=None, files=None,
+            label=None,
         ):
             key = label or role
             return run_role(
-                workdir=workdir, role=role, title=title, prompt=prompt, model=model,
-                rundir=rundir, cycle=cycle, scope=scope, label=label, files=files,
+                workdir=workdir, role=role, prompt=prompt, model=model,
+                rundir=rundir, cycle=cycle, label=label,
                 phase=phase, name_scope=name_scope, index=index, suffix=suffix,
                 tracker=_tracker,
                 tracker_key=f"{key}:{model.adapter}:{model.model}:{model.effort}",
@@ -4037,9 +4010,9 @@ def run_pr_cycle(
                 correction_results: list[RoleRunResult] = []
                 try:
                     dispatched, correction_results = _dispatch_reviewer_set(
-                        workdir=workdir, pr_title=pr_title,
+                        workdir=workdir,
                         prompt=_build_recheck_prompt(recheck_profile_prompt, pending_confirm),
-                        models=rechecks, title_suffix="recheck",
+                        models=rechecks, fan_out="recheck",
                         rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
                         log_fn=lambda r, m: _log("review", cycle, r, m),
                         skip_fn=lambda abort, n, of: _skip_at_capacity("review", cycle, abort, n, of),
@@ -4095,8 +4068,8 @@ def run_pr_cycle(
                 correction_results: list[RoleRunResult] = []
                 try:
                     dispatched, correction_results = _dispatch_reviewer_set(
-                        workdir=workdir, pr_title=pr_title, prompt=review_profile_prompt,
-                        models=reviewers, title_suffix="review",
+                        workdir=workdir, prompt=review_profile_prompt,
+                        models=reviewers, fan_out="review",
                         rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
                         log_fn=lambda r, m: _log("review", cycle, r, m),
                         skip_fn=lambda abort, n, of: _skip_at_capacity("review", cycle, abort, n, of),
@@ -4312,7 +4285,7 @@ def run_pr_cycle(
                 ci_format_command=ci_format_command,
                 ci_timeout=dev_limits["ci_fast_timeout_s"],
                 timeout_resumes=dev_limits["inconclusive_attempts"], base_branch=base_branch,
-                files=files, prior_must_fix=prior_must_fix,
+                prior_must_fix=prior_must_fix,
                 recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
                 advisory=result.review_result.advisory,
                 addendum=_discard_notice(last_review_fix) or _uncommitted_notice(review_uncommitted),
@@ -4470,7 +4443,6 @@ def run_pr_cycle(
             scan_entries = [] if docs_only else [
                 _BatchEntry(
                     role="bugbot", label=label, model=model, prompt=bugbot_prompt + scope_suffix,
-                    title=f"{pr_title} -- bugbot c{cycle}" + (f" [{label}]" if label != "bugbot" else ""),
                     phase="bugbot", index=position, corrected_as="bugbot",
                 )
                 for position, (label, model) in enumerate(_number_bugbot_elements(bugbots), start=1)
@@ -4489,7 +4461,7 @@ def run_pr_cycle(
             # extension beyond worker.md's intent.
             scan_entries.append(_BatchEntry(
                 role="compliance", label="compliance", model=models["compliance"],
-                prompt=compliance_prompt + scope_suffix, title=f"{pr_title} -- compliance c{cycle}",
+                prompt=compliance_prompt + scope_suffix,
                 phase="compliance", index=1, corrected_as="compliance",
             ))
             # One snapshot/check pair for the WHOLE bugbot+compliance batch
@@ -4508,7 +4480,7 @@ def run_pr_cycle(
             scan_corrections: list[RoleRunResult] = []
             try:
                 scanned, scan_corrections = _dispatch_batch(
-                    entries=scan_entries, workdir=workdir, pr_title=pr_title,
+                    entries=scan_entries, workdir=workdir,
                     rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
                     log_fn=lambda r, m: _log("scan", cycle, r, m),
                     skip_fn=lambda abort, n, of: _skip_at_capacity("scan", cycle, abort, n, of),
@@ -4688,7 +4660,7 @@ def run_pr_cycle(
                 ci_format_command=ci_format_command,
                 ci_timeout=dev_limits["ci_fast_timeout_s"],
                 timeout_resumes=dev_limits["inconclusive_attempts"], base_branch=base_branch,
-                files=files, prior_must_fix=scan_prior_must_fix,
+                prior_must_fix=scan_prior_must_fix,
                 recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
                 advisory=merged.advisory,
                 addendum=_discard_notice(last_scan_fix) or _uncommitted_notice(scan_uncommitted),

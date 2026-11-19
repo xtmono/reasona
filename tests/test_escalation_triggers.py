@@ -45,7 +45,7 @@ def test_two_independent_reviewers_agreeing_escalates_on_the_first_cycle(tmp_pat
 
     fix_models = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             fix_models.append(model.model)
             return RoleRunResult(role=role, cycle=cycle,
@@ -74,7 +74,7 @@ def test_a_single_reviewer_finding_never_escalates_on_the_first_cycle(tmp_path, 
     agreement, not merely "a MUST_FIX exists"."""
     fix_models = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             fix_models.append(model.model)
             return RoleRunResult(role=role, cycle=cycle,
@@ -104,7 +104,7 @@ def test_scope_exceeded_escalates_when_the_full_route_follows_a_fix(tmp_path, ru
     fix_models = []
     calls = {"n": 0}
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             fix_models.append(model.model)
             return RoleRunResult(role=role, cycle=cycle,
@@ -143,7 +143,7 @@ def _second_fix_model(tmp_path, monkeypatch, route):
     monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: route)
     fix_models = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             fix_models.append(model.model)
             return RoleRunResult(role=role, cycle=cycle,
@@ -176,7 +176,7 @@ def _second_scan_fix_model(tmp_path, monkeypatch, route):
     monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: route)
     fix_models = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             fix_models.append(model.model)
             return RoleRunResult(role=role, cycle=cycle,
@@ -220,7 +220,7 @@ def test_escalated_and_non_escalated_dev_fixes_carry_distinct_labels(tmp_path, r
 
     fix_labels = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             fix_labels.append(label)
             return RoleRunResult(role=role, cycle=cycle,
@@ -254,7 +254,7 @@ def test_an_escalation_on_the_dev_model_still_dispatches_the_escalated_fix(tmp_p
 
     fixes = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         if role == "backend":
             fixes.append((label, model.effort))
             return RoleRunResult(role=role, cycle=cycle,

@@ -335,16 +335,15 @@ def _build_conflict_fix_prompt(base: str, conflicted_files: list[str]) -> str:
 
 
 def _run_conflict_fix(
-    *, workdir: Path, pr_title: str, base: str, conflicted_files: list[str],
+    *, workdir: Path, base: str, conflicted_files: list[str],
     dev_model: ResolvedModel, rundir: Path, cycle: int, run_role_fn, label: str,
     phase: str, name_scope: str | None,
 ) -> RoleRunResult:
     return run_role_fn(
         workdir=workdir, role="backend", label=label,
-        title=f"{pr_title} -- resolve merge conflict c{cycle}",
         phase=phase, name_scope=name_scope, suffix=("sync", "conflict"),
         prompt=_build_conflict_fix_prompt(base, conflicted_files),
-        model=dev_model, rundir=rundir, cycle=cycle, files=conflicted_files,
+        model=dev_model, rundir=rundir, cycle=cycle,
     )
 
 
@@ -495,7 +494,6 @@ def run_sync_cycle(
             pre_ci_fix_head = cycles_log.head_sha(workdir)
             ci_fix_result = run_role_fn(
                 workdir=workdir, role="backend", label=f"{label}-ci",
-                title=f"{pr_title} -- fix sync CI failure c{cycle}",
                 phase=naming_phase, name_scope=naming_scope, suffix=("sync", "ci"),
                 prompt=prompt, model=models["dev"], rundir=rundir, cycle=cycle,
             )
@@ -599,7 +597,7 @@ def run_sync_cycle(
         )
         pre_conflict_head = cycles_log.head_sha(workdir)
         fix_result = _run_conflict_fix(
-            workdir=workdir, pr_title=pr_title, base=base, conflicted_files=conflicted,
+            workdir=workdir, base=base, conflicted_files=conflicted,
             dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
             label=f"{label}-conflict", phase=naming_phase, name_scope=naming_scope,
         )
@@ -2868,7 +2866,6 @@ def run_final_audit(
         try:
             result = run_role_fn(
                 workdir=workdir, role="compliance", label=f"final-audit-r{round_num}",
-                title=f"{pr_title} -- final audit c{cycle}",
                 phase="final", name_scope=f"r{round_num}", index=1,
                 prompt=cycle_prompt, model=audit_model, rundir=rundir, cycle=cycle,
                 session_id=audit_session_id, new_session=is_new_session_this_cycle,
@@ -3403,12 +3400,11 @@ def _build_ship_fix_prompt(decision: ShipDecision) -> str:
 
 
 def _run_ship_fix(
-    *, workdir: Path, pr_title: str, decision: ShipDecision,
+    *, workdir: Path, decision: ShipDecision,
     dev_model: ResolvedModel, rundir: Path, cycle: int, run_role_fn, label: str, round_num: int,
 ) -> RoleRunResult:
     return run_role_fn(
         workdir=workdir, role="backend", label=label,
-        title=f"{pr_title} -- ship gate fix c{cycle}",
         phase="final", name_scope=f"r{round_num}", suffix=("ship_fix",),
         prompt=_build_ship_fix_prompt(decision), model=dev_model, rundir=rundir, cycle=cycle,
         )
@@ -3501,7 +3497,7 @@ def run_ship_cycle(
         pre_fix_head = cycles_log.head_sha(workdir)
         entry_before = entry_fingerprint.read() if entry_fingerprint else None
         ship_fix_result = _run_ship_fix(
-            workdir=workdir, pr_title=pr_title, decision=decision,
+            workdir=workdir, decision=decision,
             dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
             label=f"ship-fix-r{round_num}", round_num=round_num,
         )
@@ -3521,7 +3517,7 @@ def run_ship_cycle(
             ci_timeout=dev_limits["ci_fast_timeout_s"], budget=budget, limits=dev_limits,
             run_role_fn=run_role_fn, label=f"ship-fix-r{round_num}", phase="final",
             name_scope=f"r{round_num}", name_suffix=("ship_fix",), model=models["dev"],
-            rundir=rundir, files=None, what=f"ship fix c{cycle}",
+            rundir=rundir, what=f"ship fix c{cycle}",
             on_unfinished=ci_gate.OnUnfinished.RERUN,
         )
         if entry_fingerprint:

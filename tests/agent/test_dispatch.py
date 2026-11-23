@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -2943,3 +2944,125 @@ def test_a_key_out_of_credit_is_not_run_again(tmp_path, monkeypatch, no_credenti
 
     assert script.calls == 1
     assert waits == []
+
+
+# ---- compacting a long resumed conversation (§3.384) ------------------------
+
+
+def _transcript_path(tmp_path, monkeypatch, workdir, session_id):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    project_dir = tmp_path / "cfg" / "projects" / claude_provider._encode_project_key(os.path.realpath(workdir))
+    project_dir.mkdir(parents=True)
+    return project_dir / f"{session_id}.jsonl"
+
+
+def _call_line(context):
+    """A transcript line for one API call whose context is `context` tokens."""
+    usage = {"input_tokens": 1, "cache_creation_input_tokens": 999, "cache_read_input_tokens": context - 1_100,
+             "output_tokens": 100}
+    return json.dumps({"type": "assistant", "message": {"id": "m", "usage": usage}}) + "\n"
+
+
+class _CompactingSpy(_Spy):
+    """`_Spy` that also does what `claude -p --resume <id> /compact` does to
+    the transcript: append a compaction boundary, unless told it fails."""
+
+    def __init__(self, transcript, *, compacts=True, compact_rc=0):
+        super().__init__()
+        self.transcript = transcript
+        self.compacts = compacts
+        self.compact_rc = compact_rc
+
+    def __call__(self, cmd, **kwargs):
+        result = super().__call__(cmd, **kwargs)
+        if cmd[-1] != "/compact":
+            return result
+        if self.compacts:
+            boundary = {"type": "system", "subtype": "compact_boundary", "compactMetadata": {"postTokens": 15_000}}
+            with self.transcript.open("a") as f:
+                f.write(json.dumps(boundary) + "\n")
+        return RunResult(rc=self.compact_rc, timed_out=False)
+
+
+def _resume(tmp_path, spy, *, adapter="claude", new_session=False, session_id="sess-1"):
+    workdir = tmp_path / "wt"
+    return dispatch.run_role(
+        role="dev", prompt="fix the findings", model=_model(adapter=adapter, role="dev"),
+        workdir=workdir, log_path=tmp_path / "r-c2.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c2.prompt.txt", session_id=session_id, new_session=new_session,
+    )
+
+
+@pytest.fixture
+def long_conversation(tmp_path, monkeypatch):
+    (tmp_path / "wt").mkdir()
+    transcript = _transcript_path(tmp_path, monkeypatch, tmp_path / "wt", "sess-1")
+    transcript.write_text(_call_line(dispatch.COMPACT_ABOVE_TOKENS + 1))
+    return transcript
+
+
+def test_a_resumed_conversation_above_the_limit_is_compacted_before_the_prompt(tmp_path, monkeypatch, long_conversation):
+    reports = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+    spy = _CompactingSpy(long_conversation)
+
+    _resume(tmp_path, spy)
+
+    compact, role = (call["cmd"] for call in spy.calls)
+    assert compact[-3:] == ["--resume", "sess-1", "/compact"]
+    assert role[-3:] == ["--resume", "sess-1", "fix the findings"]
+    assert spy.calls[0]["outfile"] != spy.calls[1]["outfile"]
+    assert (tmp_path / "r-c2.log").read_text() == "ok\n"
+    assert reports == [("dev", "compacted the conversation from 300,001 to 15,000 tokens")]
+
+
+def test_a_resumed_conversation_at_the_limit_is_resumed_whole(tmp_path, monkeypatch, long_conversation):
+    """음성 -- the limit itself does not trigger a compaction."""
+    long_conversation.write_text(_call_line(dispatch.COMPACT_ABOVE_TOKENS))
+    spy = _CompactingSpy(long_conversation)
+
+    _resume(tmp_path, spy)
+
+    assert [call["cmd"][-1] for call in spy.calls] == ["fix the findings"]
+
+
+def test_a_new_conversation_is_never_compacted(tmp_path, long_conversation):
+    """음성 -- `--session-id` creates the conversation; there is nothing to compact."""
+    spy = _CompactingSpy(long_conversation)
+
+    _resume(tmp_path, spy, new_session=True)
+
+    assert [call["cmd"][-1] for call in spy.calls] == ["fix the findings"]
+
+
+def test_a_conversation_of_unknown_size_is_resumed_whole(tmp_path, long_conversation):
+    """음성 -- no transcript for the id, so no size to compare."""
+    spy = _CompactingSpy(long_conversation)
+
+    _resume(tmp_path, spy, session_id="sess-2")
+
+    assert [call["cmd"][-1] for call in spy.calls] == ["fix the findings"]
+
+
+def test_a_provider_without_compaction_is_resumed_whole(tmp_path, long_conversation):
+    """음성 -- codex names no compaction prompt."""
+    spy = _CompactingSpy(long_conversation)
+
+    _resume(tmp_path, spy, adapter="codex")
+
+    assert len(spy.calls) == 1
+    assert "/compact" not in spy.calls[0]["cmd"]
+
+
+@pytest.mark.parametrize("compacts, compact_rc", [(False, 0), (True, 1)])
+def test_a_failed_compaction_is_reported_and_the_prompt_still_runs(tmp_path, monkeypatch, long_conversation, compacts, compact_rc):
+    reports = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+    spy = _CompactingSpy(long_conversation, compacts=compacts, compact_rc=compact_rc)
+
+    result = _resume(tmp_path, spy)
+
+    assert [call["cmd"][-1] for call in spy.calls] == ["/compact", "fix the findings"]
+    assert result.ok
+    assert len(reports) == 1
+    assert reports[0][1].startswith("compacting the conversation (300,001 tokens) failed -- resuming it whole")

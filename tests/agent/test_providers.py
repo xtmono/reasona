@@ -1463,6 +1463,95 @@ def test_claude_session_exists_reports_not_known_when_one_symlink_key_is_unreada
         link_dir.chmod(0o700)
 
 
+# ---- context_tokens(): claude ---------------------------------------------
+
+
+def _usage_event(prompt, written, read, answer, *, sidechain=False):
+    """One transcript line for an API call, each usage field distinct so a
+    sum that drops one of them fails."""
+    event = {
+        "type": "assistant",
+        "message": {"id": f"msg-{prompt}", "usage": {
+            "input_tokens": prompt, "cache_creation_input_tokens": written,
+            "cache_read_input_tokens": read, "output_tokens": answer,
+        }},
+    }
+    if sidechain:
+        event["isSidechain"] = True
+    return event
+
+
+def _compact_boundary(post_tokens):
+    return {"type": "system", "subtype": "compact_boundary",
+            "compactMetadata": {"trigger": "manual", "preTokens": 400_000, "postTokens": post_tokens}}
+
+
+def _write_transcript(tmp_path, monkeypatch, events, *, session_id="sess-1"):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    cwd, expected_key = _PROJECT_KEY_TABLE[0]
+    project_dir = tmp_path / "projects" / expected_key
+    project_dir.mkdir(parents=True)
+    lines = [json.dumps(e) for e in events] + ["not json"]
+    (project_dir / f"{session_id}.jsonl").write_text("\n".join(lines) + "\n")
+    return cwd
+
+
+def test_claude_context_tokens_is_the_last_calls_prompt_and_answer(tmp_path, monkeypatch):
+    cwd = _write_transcript(tmp_path, monkeypatch, [
+        {"type": "user", "message": {"content": "fix it"}},
+        _usage_event(1, 2_000, 30_000, 400),
+        _usage_event(3, 5_000, 300_000, 700),
+    ])
+
+    assert registry.get("claude").context_tokens("sess-1", created_in=cwd) == 305_703
+
+
+def test_claude_context_tokens_after_a_compaction_is_what_it_left(tmp_path, monkeypatch):
+    cwd = _write_transcript(tmp_path, monkeypatch, [_usage_event(3, 5_000, 390_000, 700), _compact_boundary(12_000)])
+
+    assert registry.get("claude").context_tokens("sess-1", created_in=cwd) == 12_000
+
+
+def test_claude_context_tokens_reads_a_call_made_after_the_compaction(tmp_path, monkeypatch):
+    cwd = _write_transcript(tmp_path, monkeypatch, [
+        _usage_event(3, 5_000, 390_000, 700), _compact_boundary(12_000), _usage_event(2, 70_000, 10_000, 90),
+    ])
+
+    assert registry.get("claude").context_tokens("sess-1", created_in=cwd) == 80_092
+
+
+def test_claude_context_tokens_ignores_a_subagents_calls(tmp_path, monkeypatch):
+    """음성 -- a subagent's own context is not the conversation's."""
+    cwd = _write_transcript(tmp_path, monkeypatch, [
+        _usage_event(3, 5_000, 200_000, 700), _usage_event(1, 1_000, 500_000, 10, sidechain=True),
+    ])
+
+    assert registry.get("claude").context_tokens("sess-1", created_in=cwd) == 205_703
+
+
+def test_claude_context_tokens_is_unknown_without_a_call(tmp_path, monkeypatch):
+    """음성 -- a transcript with no usage line says nothing about its size."""
+    cwd = _write_transcript(tmp_path, monkeypatch, [{"type": "user", "message": {"content": "hi"}}])
+
+    assert registry.get("claude").context_tokens("sess-1", created_in=cwd) is None
+
+
+def test_claude_context_tokens_is_unknown_without_the_transcript(tmp_path, monkeypatch):
+    cwd = _write_transcript(tmp_path, monkeypatch, [_usage_event(3, 5_000, 390_000, 700)])
+
+    assert registry.get("claude").context_tokens("sess-2", created_in=cwd) is None
+    assert registry.get("claude").context_tokens("sess-1", created_in=None) is None
+    assert registry.get("claude").context_tokens("../sess-1", created_in=cwd) is None
+
+
+def test_a_provider_with_no_compaction_reports_no_context_size(tmp_path):
+    """음성 -- only `claude` names a compaction prompt today."""
+    provider = registry.get("codex")
+
+    assert provider.compact_prompt is None
+    assert provider.context_tokens("sess-1", created_in=str(tmp_path)) is None
+
+
 def test_claude_session_exists_reports_not_known_when_created_in_is_missing(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     assert registry.get("claude").session_exists("sess-1", created_in=None) is SessionExistence.NOT_KNOWN

@@ -199,6 +199,11 @@ class Provider:
     #: follow one gets neither -- its prompt goes in argv whole, and the
     #: driver reads its stdout instead.
     reads_paths: bool = True
+    #: The prompt that makes this tool compact a resumed conversation in
+    #: place, or `None` when it has none. `dispatch.run_role()` sends it
+    #: before a role's own prompt when `context_tokens()` reports the
+    #: conversation above `dispatch.COMPACT_ABOVE_TOKENS` (§3.384).
+    compact_prompt: str | None = None
 
     def build_command(
         self,
@@ -399,3 +404,9 @@ class Provider:
         `created_in` at all. Reads only; never writes, never raises.
         """
         return f"no session probe implemented for '{self.name}'"
+
+    def context_tokens(self, session_id: str, *, created_in: str | None) -> int | None:
+        """Tokens the next turn of `session_id`'s conversation starts from,
+        or `None` when this tool's own disk does not say. Reads only; never
+        raises, the same contract as `session_exists()`."""
+        return None

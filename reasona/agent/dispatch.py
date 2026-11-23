@@ -34,6 +34,15 @@ from reasona.model_config import ResolvedModel
 # kernel would. Generous enough for a role prompt with embedded findings.
 PROMPT_ARGV_THRESHOLD = 8_000
 
+#: A resumed conversation whose next turn would start above this many tokens
+#: is compacted before the role's prompt is sent (§3.384). Measured on the
+#: run logs: main-dev's resumed turns start at a median 298k by the third.
+COMPACT_ABOVE_TOKENS = 300_000
+
+#: Suffix of the log a compaction dispatch writes beside the role's own:
+#: `r-c2.log` -> `r-c2-compact.log`.
+_COMPACT_LOG_SUFFIX = "-compact"
+
 #: Same set `role_preamble` already classifies as code-writing -- one
 #: authority, two consumers.
 DEV_SHAPED_ROLES = role_preamble.DEV_ROLES
@@ -989,6 +998,13 @@ def run_role(
     for why that distinction matters once a caller dispatches several
     differently-labeled roles under one `role` string.
     """
+    if session_id and not new_session:
+        _compact_if_long(
+            role=role, model=model, workdir=Path(workdir), log_path=Path(log_path),
+            timeout=timeout if timeout is not None else role_dispatch_timeout(role, limits),
+            session_id=session_id, run=run_process_fn or run_process,
+        )
+
     create = new_session
 
     def _once() -> tuple[DispatchResult, exhaustion.Outage | None]:
@@ -1005,6 +1021,52 @@ def run_role(
         return result, _outage(result.classification, limits)
 
     return exhaustion.retry(_once, label=role, spec=_spec(model), wait_fn=wait_fn)
+
+
+def _compact_if_long(
+    *, role: str, model: ResolvedModel, workdir: Path, log_path: Path, timeout: int, session_id: str, run,
+) -> None:
+    """Compact the resumed conversation `session_id` in place when its next
+    turn would start above `COMPACT_ABOVE_TOKENS`, before the role's own
+    prompt reaches it.
+
+    Example: a fix round resumes main-dev at 420k tokens -> `claude -p
+    --resume <id> /compact` writes `r-c2-compact.log` -> the fix prompt
+    then resumes the same id from about 80k.
+
+    Only at this boundary, never inside a turn: the role's own work is not
+    summarised away halfway through. A size the tool cannot report skips
+    the step. A compaction that fails, or leaves the conversation no
+    smaller, is reported and the role resumes the conversation whole.
+    """
+    provider = registry.get(model.adapter)
+    if provider.compact_prompt is None:
+        return
+
+    before = provider.context_tokens(session_id, created_in=str(workdir))
+    if before is None or before <= COMPACT_ABOVE_TOKENS:
+        return
+
+    compact_log = log_path.with_name(f"{log_path.stem}{_COMPACT_LOG_SUFFIX}{log_path.suffix}")
+    cmd = provider.build_command(
+        prompt=provider.compact_prompt, model=model.model, effort=model.effort, workdir=str(workdir),
+        timeout_seconds=timeout, session_id=session_id, new_session=False,
+    )
+    result = run(
+        cmd, cwd=str(workdir), timeout=timeout, outfile=str(compact_log), mode=provider.exec_spec.mode,
+        merge_logs=provider.exec_spec.merge_logs, env=_child_env(),
+    )
+
+    after = provider.context_tokens(session_id, created_in=str(workdir))
+    if result.rc != 0 or result.timed_out or after is None or after >= before:
+        console.report(role, f"compacting the conversation ({before:,} tokens) failed -- resuming it whole; see {compact_log}")
+        return
+    console.report(role, f"compacted the conversation from {before:,} to {after:,} tokens")
+
+
+def _child_env() -> dict[str, str]:
+    """The environment every dispatch's child process runs with."""
+    return env_mod.filtered_env(env_section.child(dict(os.environ)))
 
 
 def conversation_started(log_path: Path, session_id: str) -> bool:
@@ -1086,7 +1148,7 @@ def _run_role_once(
         outfile=str(log_path),
         mode=provider.exec_spec.mode,
         merge_logs=provider.exec_spec.merge_logs,
-        env=env_mod.filtered_env(env_section.child(dict(os.environ))),
+        env=_child_env(),
     )
     duration_seconds = time.monotonic() - dispatch_started_at
     # From the runner's own report, never from `rc == 124` alone: a child

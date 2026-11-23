@@ -141,6 +141,64 @@ def _same_dir(dir_fd: int, path: Path) -> bool:
     return (now.st_dev, now.st_ino) == (opened.st_dev, opened.st_ino)
 
 
+def _project_dirs(root: Path, created_in: str) -> list[Path]:
+    """The directories `created_in`'s conversations may sit in: keyed by its
+    real path, and by the path as written (see `ClaudeProvider._probe()`)."""
+    keys = dict.fromkeys((_encode_project_key(os.path.realpath(created_in)), _encode_project_key(created_in)))
+    return [root / "projects" / key for key in keys]
+
+
+def _call_context(event: dict) -> int | None:
+    """The context one transcript line's API call left: its whole prompt
+    plus its answer. `None` for any other line, and for a subagent's call,
+    whose context is its own and not the conversation's."""
+    if event.get("type") != "assistant" or event.get("isSidechain") is True:
+        return None
+    usage = (event.get("message") or {}).get("usage")
+    if not isinstance(usage, dict):
+        return None
+    return sum(usage.get(field) or 0 for field in _CONTEXT_USAGE_FIELDS)
+
+
+def _boundary_context(event: dict) -> int | None:
+    """The context a compaction line says it left, or `None` for any other
+    line."""
+    if event.get("type") != "system" or event.get("subtype") != _COMPACT_BOUNDARY:
+        return None
+    post = (event.get("compactMetadata") or {}).get("postTokens")
+    return post if isinstance(post, int) else None
+
+
+def _last_context(transcript: Path) -> int | None:
+    """What the next turn of the conversation in `transcript` starts from:
+    the last call's context, or what a later compaction left.
+
+    Example: a call of 305,710 tokens, then `/compact` leaving 12,000 ->
+    12,000. Only lines naming a usage or a compaction are decoded; a
+    transcript runs to tens of megabytes."""
+    context = None
+    try:
+        with transcript.open(encoding="utf-8", errors="replace") as lines:
+            for line in lines:
+                if '"usage"' not in line and _COMPACT_BOUNDARY not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+
+                found = _call_context(event)
+                if found is None:
+                    found = _boundary_context(event)
+                if found is not None:
+                    context = found
+    except OSError:
+        return None
+    return context
+
+
 def _probe_dir(project_dir: Path, session_id: str) -> tuple[SessionExistence, str] | None:
     """`session_id`'s conversation in one project directory, or `None` when
     that directory is not there -- see `ClaudeProvider._probe()`."""
@@ -168,6 +226,15 @@ def _probe_dir(project_dir: Path, session_id: str) -> tuple[SessionExistence, st
 
 
 _RESULT_EVENT = "result"
+
+#: A transcript usage's fields that together are one call's context.
+_CONTEXT_USAGE_FIELDS = (
+    "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens",
+)
+
+#: The `system` subtype `/compact` (or the CLI's own auto-compaction)
+#: writes into the transcript, with the size it left in `postTokens`.
+_COMPACT_BOUNDARY = "compact_boundary"
 
 #: The keys `_redact_event()` keeps per event type, and nothing else. An
 #: empty entry drops the event whole. `result` keeps two more keys, but only
@@ -215,6 +282,9 @@ class ClaudeProvider(Provider):
     # `build_command` below: resuming picks the conversation, `--model` picks
     # who answers this turn. Nothing binds a model to a claude conversation.
     session_model_swappable = True
+    # Measured 2026-11-23 on CLI 2.1.330: `claude -p --resume <id> /compact`
+    # compacts the conversation in place and the next `--resume` continues it.
+    compact_prompt = "/compact"
 
     def build_command(
         self,
@@ -307,6 +377,15 @@ class ClaudeProvider(Provider):
     def session_gap(self, session_id: str, *, created_in: str | None) -> str:
         return self._probe(session_id, created_in)[1] or STORAGE_CHANGED_GAP
 
+    def context_tokens(self, session_id: str, *, created_in: str | None) -> int | None:
+        if self._probe(session_id, created_in)[0] is not SessionExistence.PRESENT:
+            return None
+        for project_dir in _project_dirs(_config_root(), created_in):
+            transcript = project_dir / f"{session_id}.jsonl"
+            if transcript.is_file():
+                return _last_context(transcript)
+        return None
+
     def _probe(self, session_id: str, created_in: str | None) -> tuple[SessionExistence, str]:
         """"Absent" is reserved for the one shape a bad project-key
         derivation cannot produce: the project directory EXISTS and
@@ -363,8 +442,7 @@ class ClaudeProvider(Provider):
         if not root_is_dir:
             return (SessionExistence.NOT_KNOWN, f"config root {root} is not there")
 
-        keys = dict.fromkeys((_encode_project_key(os.path.realpath(created_in)), _encode_project_key(created_in)))
-        dirs = [root / "projects" / key for key in keys]
+        dirs = _project_dirs(root, created_in)
         answers = [answer for answer in (_probe_dir(d, session_id) for d in dirs) if answer is not None]
 
         if any(existence is SessionExistence.PRESENT for existence, _ in answers):

@@ -2735,6 +2735,10 @@ def run_final_audit(
     last_pr_url = ""
     guard_inconclusive = 0
     final_inconclusive = 0
+    # Set by a cycle the audit answered with no block: the next cycle warms a
+    # new session rather than resume one that refused (docs/ARCHITECTURE.md
+    # §3.385).
+    rewarm_audit = False
     # What the CI gate reverted away after the previous fix dispatch, when
     # it discarded a commit -- see `RoleRunResult.ci_discarded`.
     last_fix_discarded: str | None = None
@@ -2836,8 +2840,9 @@ def run_final_audit(
         # AS FRESH as cycle 1 was, whatever cycle number it happens to be.
         new_model = models["final_audit"]
         is_new_session_this_cycle = cycle == 1
-        if new_model != audit_model:
+        if new_model != audit_model or rewarm_audit:
             audit_model = new_model
+            rewarm_audit = False
             audit_session_id = _warm_audit_session(
                 model=audit_model, workdir=workdir, rundir=rundir, round_num=round_num, limits=warm_limits,
             )
@@ -2876,6 +2881,7 @@ def run_final_audit(
         result.is_final_audit = True
         if not result.guard_tripped:
             _hold_missing_block(result)
+            rewarm_audit = result.review_result.missing_block
             result.review_result = _demote_forbidden_ci(
                 stage_name, cycle, result.review_result, forbidden_command=cycle_ci_full_command,
             )
@@ -2948,9 +2954,11 @@ def run_final_audit(
             ),
         )
         recurrence.record_cycle(recorded_must_fix, restated=restated)
+        # A cycle with no block, like a guard trip, confirmed nothing: the next
+        # one still checks the previous findings.
         if unconfirmed:
             prev_must = _union_findings(result.review_result.must_fix, prev_must)
-        elif not result.guard_tripped:
+        elif not result.guard_tripped and not result.review_result.missing_block:
             prev_must = list(result.review_result.must_fix)
 
         if result.guard_tripped:

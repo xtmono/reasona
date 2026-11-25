@@ -1567,6 +1567,7 @@ def _hold_missing_block(result: RoleRunResult) -> None:
     # The retry must not resume this conversation: a recheck that refused
     # to answer was resumed three times and refused each time, and a new
     # conversation on the same prompt passed (docs/ARCHITECTURE.md §3.385).
+    # The final audit's session is not in the store; its caller re-warms it.
     if result.drop_session is not None:
         result.drop_session()
 

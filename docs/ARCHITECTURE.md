@@ -3096,6 +3096,13 @@ What changed:
   starts a new conversation and warms it as a first dispatch would. Example: reviewer 2 answers with a
   progress note in cycle 1; its cycle-2 dispatch opens a new session while reviewer 1 resumes its own.
   An INCONCLUSIVE for any other reason, a timeout among them, resumes the conversation as before.
+- **Behavior change:** the final audit does the same with its own conversation, which lives outside the
+  session store: after a cycle with no block, `final_phase.run_final_audit()` warms a new audit session
+  for the next cycle. Example: cycle 1 reports a MUST_FIX, cycle 2 answers with a progress note, and
+  cycle 3 opens a new session with the whole audit prompt plus cycle 1's finding to confirm.
+- **Behavior change:** a final-audit cycle with no block no longer replaces the findings the next cycle
+  confirms. Its empty list used to become `prev_must`, so cycle 3 above was asked to confirm "(none)";
+  it now keeps cycle 1's list, as a guard trip already did.
 
 Side effects:
 
@@ -3103,15 +3110,16 @@ Side effects:
   contradiction rather than adding a rule; its effect on verdicts is not measured.
 - A retry after a missing block loses the conversation's earlier turns (§3.39's trade-off) and pays one
   warmup dispatch for a provider that pre-warms (`codex`).
-- The final audit keeps its own conversation (`final_phase.run_final_audit()` hands it in, outside the
-  session store), so a missing block there still resumes it.
+- A final audit retried in a new session reads the whole-PR audit prompt again, with the narrowing
+  follow-up appended (`_audit_cycle_prompt()`'s session-less form).
 
 Tests: `tests/test_role_preamble.py` (an `Output.ANSWER` preamble names the final answer and no file;
 an `Output.FILE` one keeps the file sentence), `tests/test_pr_cycle.py` (a run-plan role prompt names
 one channel), `tests/test_ship_plan.py` (the doc fix prompt does too), `tests/plan/test_roles.py`
 (refine-plan's review prompt keeps the file channel), `tests/test_multi_reviewer.py` (a reviewer,
 bugbot or compliance that answered with no block is retried in a new conversation; the role that
-answered resumes its own).
+answered resumes its own), `tests/test_final_phase.py` (a final audit that answered with no block is
+retried in a new conversation that still lists the previous finding).
 
 ## 4. Directory structure
 

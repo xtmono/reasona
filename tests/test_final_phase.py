@@ -2813,6 +2813,43 @@ def test_final_audit_that_never_writes_a_block_aborts_naming_the_cause(tmp_path,
     assert MISSING_BLOCK_CAUSE in reason
 
 
+def _audit_sessions(tmp_path, texts):
+    """Each audit dispatch's `(session_id, new_session, prompt)` over audits
+    answering `texts` in turn, with a dev fix between them."""
+    _init_repo(tmp_path)
+    seen: list[tuple[str, bool, str]] = []
+
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, session_id="", new_session=False, **_):
+        if role != "compliance":
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        seen.append((session_id, new_session, prompt))
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(texts[len(seen) - 1]),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True, reason
+    return seen
+
+
+def test_an_audit_that_wrote_no_block_is_retried_in_a_new_conversation(tmp_path, rust_dev_prompts):
+    """§3.385: a conversation that refused to answer refuses again when
+    resumed. The retry gets a session of its own and the whole audit
+    prompt, and still confirms the finding the cycle before it reported."""
+    seen = _audit_sessions(tmp_path, [MUST_FIX_TEXT, _AUDIT_NOTE, PASS_TEXT])
+
+    (first, _, _), (held, _, _), (retry, retry_new, retry_prompt) = seen
+    assert held == first                     # cycle 2 confirms cycle 1 in its session
+    assert retry and retry != held and retry_new is True
+    assert seen[0][2].split("\n", 1)[0] in retry_prompt
+    assert "src/a.py:1" in retry_prompt
+
+
 def test_guard_trip_does_not_erase_the_previous_cycle_findings(tmp_path, rust_dev_prompts):
     """A guard trip replaces the cycle's result with an EMPTY INCONCLUSIVE.
     The follow-up prompt must still name the last real cycle's MUST_FIX --

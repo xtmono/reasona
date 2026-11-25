@@ -800,9 +800,11 @@ def test_two_bugbots_get_distinct_sessions_logs_and_resume_them_next_cycle(
 NOTE_TEXT = "I confirmed the two keys are gone. I will compare the remaining references next.\n"
 
 
-def _dispatch_writing(monkeypatch, answer):
+def _dispatch_writing(monkeypatch, answer, sessions=None):
     """The real `run_role` path, each dispatch's log carrying
-    `answer(label, nth)` as its final answer. Returns the labels seen."""
+    `answer(label, nth)` as its final answer. Returns the labels seen;
+    `sessions`, when given, collects each label's `(session_id,
+    new_session)` in dispatch order."""
     labels: list[str] = []
 
     def fake_dispatch_run_role(
@@ -811,6 +813,8 @@ def _dispatch_writing(monkeypatch, answer):
     ):
         label = (tracker_key or role).split(":", 1)[0]
         labels.append(label)
+        if sessions is not None:
+            sessions.setdefault(label, []).append((session_id, new_session))
         write_result_log(log_path, answer(label, labels.count(label)))
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
@@ -851,6 +855,35 @@ def test_a_role_that_wrote_no_block_is_dispatched_again_not_read_as_clean(
     held = [r for r in result.role_results if r.role == cut_short][0]
     assert held.review_result.role_status is RoleStatus.INCONCLUSIVE
     assert MISSING_BLOCK_CAUSE in held.error_detail
+
+
+@pytest.mark.parametrize("cut_short, answered", [
+    ("reviewer_2", "reviewer"), ("bugbot", "compliance"), ("compliance", "bugbot"),
+])
+def test_a_role_that_wrote_no_block_is_retried_in_a_new_conversation(
+    tmp_path, rust_dev_prompts, monkeypatch, cut_short, answered,
+):
+    """§3.385: a recheck answered with a
+    refusal and no block, and every retry resumed the conversation that
+    held the refusal -- three more refusals and an abort. A new
+    conversation on the same prompt passed. A role that answered keeps
+    its conversation."""
+    sessions: dict = {}
+    _dispatch_writing(
+        monkeypatch, lambda label, nth: NOTE_TEXT if (label, nth) == (cut_short, 1) else PASS_TEXT, sessions,
+    )
+
+    result = run_pr_cycle(
+        workdir=tmp_path, repo_workdir=tmp_path, pr_title="PR 1", resolved=_two_reviewers(),
+        rundir=tmp_path / "run", profile="rust-dev", plan_name="plan", stage_name="pr-1",
+        files=["src/a.rs"],
+    )
+
+    assert result.verdict == "PASS"
+    (held_id, _), (retry_id, retry_new) = sessions[cut_short]
+    assert retry_new and retry_id != held_id
+    (kept_id, _), (resumed_id, resumed_new) = sessions[answered][:2]
+    assert not resumed_new and resumed_id == kept_id
 
 
 def test_a_reviewer_that_never_writes_a_block_aborts_naming_the_cause(tmp_path, rust_dev_prompts, monkeypatch):

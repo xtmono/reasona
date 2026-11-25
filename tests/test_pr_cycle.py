@@ -2378,6 +2378,16 @@ def test_role_description_no_longer_asks_for_a_file_handoff():
     assert "raw.txt" not in description
 
 
+def test_role_description_names_one_output_channel():
+    """§3.385: the preamble said the role's
+    assignment names an output file while the closing line asked for the
+    answer as response text, and a codex recheck refused on the conflict."""
+    description = _build_role_description("do the thing", "review")
+    assert "names an absolute file path" not in description
+    assert "exactly one file" not in description
+    assert description.count("final answer") >= 2  # the preamble and the closing line
+
+
 def _git_repo(tmp_path, *, mark_base=False):
     import subprocess
 

@@ -274,7 +274,7 @@ def review_prompt(
         plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(),
         cycle=cycle, result_path=result_path, confirm_regression_block=confirm_block,
         operator_decided=_operator_decided(operator_decided), advisories_block=_advisories_block(advisories),
-    ), "review")
+    ), "review", role_preamble.Output.FILE)
 
 
 def consolidate_prompt(
@@ -285,7 +285,7 @@ def consolidate_prompt(
     return role_preamble.prefix(Template(template).substitute(
         plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(), result_path=result_path,
         advisories_block=_advisories_block(advisories),
-    ), "doc")
+    ), "doc", role_preamble.Output.FILE)
 
 
 def reformat_prompt(
@@ -306,7 +306,7 @@ def reformat_prompt(
         source_file=source_file, repo_root=repo_root, staging_dir=staging_dir, out_dir=out_dir,
         scope_clause=scope_clause, plan_format_block=plan_format_block(),
         violations_block=violations_block, result_path=result_path,
-    ), "doc")
+    ), "doc", role_preamble.Output.FILE)
 
 
 def dev_fix_prompt(
@@ -335,7 +335,7 @@ def dev_fix_prompt(
         plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(),
         cycle=cycle, findings_block=findings_block, scope_clause=scope_clause, result_path=result_path,
         non_blocking_block=non_blocking_block,
-    ), "doc")
+    ), "doc", role_preamble.Output.FILE)
 
 
 def final_review_prompt(
@@ -351,4 +351,4 @@ def final_review_prompt(
         plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(),
         pass_number=pass_number, result_path=result_path, confirm_regression_block=confirm_block,
         operator_decided=_operator_decided(operator_decided), advisories_block=_advisories_block(advisories),
-    ), "review")
+    ), "review", role_preamble.Output.FILE)

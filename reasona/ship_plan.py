@@ -1233,6 +1233,7 @@ def _build_fix_role_adapter(
             "instructed) directly as your final answer -- do not write it "
             "to a file, say it as your response text -- then stop.",
             "doc",
+            role_preamble.Output.ANSWER,
         )
         dispatch_result = dispatch_fn(workdir=workdir, config_root=repo_root, prompt=wrapped, model=model, group=group)
 

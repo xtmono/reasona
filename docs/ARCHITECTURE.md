@@ -3073,6 +3073,46 @@ names no compaction), `tests/agent/test_dispatch.py` (a resumed conversation abo
 compacted first on the same id with its own log; one at the limit, a new one, one of unknown size and
 a `codex` one are not; a failed compaction is reported and the prompt still runs).
 
+## 3.385 A role's preamble names the channel its report is read from
+
+Since 2026-09-01 run-plan and ship-plan read a role's report from its final answer
+(`pr_cycle._build_role_description()`), and the prompt's closing line asks for the report as
+response text, not a file. The preamble every role prompt opens with (§3.36) still said the driver
+reads "exactly one file" and "your assignment names an absolute file path... nothing you print is
+read". Only refine-plan's roles are given such a path (`$result_path`). project-a plan 094 PR 1
+(2026-11-26): a `codex` recheck answered "the assignment names no output path, and the closing line
+conflicts with the file-only rule" and gave no report in cycles 2 to 5. Each retry resumed the
+conversation that held the refusal, so the unit stopped on its exhausted INCONCLUSIVE budget. A new
+conversation on the same cycle-5 prompt passed.
+
+What changed:
+
+- **Behavior change:** `role_preamble.preamble()`/`prefix()` take an `Output`. `Output.FILE` keeps the
+  text refine-plan's roles were given, byte for byte. `Output.ANSWER` says the driver reads the final
+  answer and nothing else printed, and that the report never goes in a file. run-plan's roles (dev,
+  reviewer, recheck, bugbot, compliance, final_audit) and ship-plan's doc fix get `Output.ANSWER`.
+- **Behavior change:** when a verdict dispatch of `run_pr_cycle()` answers with no block
+  (`_hold_missing_block()`), the session-store entry it resumed is dropped, so the INCONCLUSIVE retry
+  starts a new conversation and warms it as a first dispatch would. Example: reviewer 2 answers with a
+  progress note in cycle 1; its cycle-2 dispatch opens a new session while reviewer 1 resumes its own.
+  An INCONCLUSIVE for any other reason, a timeout among them, resumes the conversation as before.
+
+Side effects:
+
+- Every run-plan and ship-plan role reads two changed preamble sentences. The change removes a
+  contradiction rather than adding a rule; its effect on verdicts is not measured.
+- A retry after a missing block loses the conversation's earlier turns (§3.39's trade-off) and pays one
+  warmup dispatch for a provider that pre-warms (`codex`).
+- The final audit keeps its own conversation (`final_phase.run_final_audit()` hands it in, outside the
+  session store), so a missing block there still resumes it.
+
+Tests: `tests/test_role_preamble.py` (an `Output.ANSWER` preamble names the final answer and no file;
+an `Output.FILE` one keeps the file sentence), `tests/test_pr_cycle.py` (a run-plan role prompt names
+one channel), `tests/test_ship_plan.py` (the doc fix prompt does too), `tests/plan/test_roles.py`
+(refine-plan's review prompt keeps the file channel), `tests/test_multi_reviewer.py` (a reviewer,
+bugbot or compliance that answered with no block is retried in a new conversation; the role that
+answered resumes its own).
+
 ## 4. Directory structure
 
 ```

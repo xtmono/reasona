@@ -33,6 +33,13 @@ def test_review_prompt_embeds_the_invariants_and_result_path(tmp_path):
     assert "confirm+regression" not in p  # cycle 0 = from-scratch, no append
 
 
+def test_review_prompt_names_its_result_file_as_the_one_output_channel(tmp_path):
+    """refine-plan reads `result_path`, so the preamble keeps the file channel."""
+    p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, result_path="/x/r.txt", workdir=tmp_path)
+    assert "names an absolute file path" in p
+    assert "final answer" not in p
+
+
 def test_review_prompt_on_cycle_one_appends_confirm_regression_with_prior_findings(tmp_path):
     prior = ReviewResult(verdict="FAIL", blocking=["plan.md:5 — missing rollback — add one"])
     p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=1, result_path="/x/r.txt", workdir=tmp_path, prior=prior, dev_changes="added rollback")

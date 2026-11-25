@@ -1533,6 +1533,32 @@ def test_fix_role_adapter_halts_when_the_dispatch_wrote_outside_the_ship_set(rep
     assert cycles_log.head_sha(repo) == head_before  # halted before the adapter's own commit
 
 
+def test_fix_role_adapter_asks_for_one_output_channel(repo):
+    """The doc fix answers in its response text; its preamble must not
+    say an output file is read (§3.385)."""
+    prompts = []
+
+    class _Stop(Exception):
+        pass
+
+    def _dispatch_fn(*, workdir, config_root, prompt, model, group):
+        prompts.append(prompt)
+        raise _Stop
+
+    adapter = ship_plan._build_fix_role_adapter(
+        plan_file=str(repo / "docs" / "plans" / "09-sample.md"), ship_set=frozenset({"docs/plans/09-sample.md"}),
+        baseline={}, repo_root=repo, dispatch_fn=_dispatch_fn,
+    )
+    with pytest.raises(_Stop):
+        adapter(
+            workdir=repo, role="backend", prompt="fix it", model=_MODEL,
+            rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
+        )
+
+    assert "names an absolute file path" not in prompts[0]
+    assert prompts[0].count("final answer") >= 2
+
+
 def test_fix_role_adapter_halts_when_the_dispatch_wrote_outside_the_ship_set_deletion(repo, monkeypatch):
     plan_rel = "docs/plans/09-sample.md"
     (repo / plan_rel).parent.mkdir(parents=True, exist_ok=True)

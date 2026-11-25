@@ -1963,7 +1963,7 @@ def test_read_only_paths_reach_every_prompt_and_the_log(tmp_path, monkeypatch, e
     seen = {}
 
     def _fake_run_plan(**kw):
-        seen["dev"] = role_preamble.preamble("dev")
+        seen["dev"] = role_preamble.preamble("dev", role_preamble.Output.ANSWER)
         return _shipped_result()
 
     monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
@@ -1984,7 +1984,7 @@ def test_no_read_only_paths_leave_prompts_and_log_alone(tmp_path, monkeypatch):
     seen = {}
 
     def _fake_run_plan(**kw):
-        seen["dev"] = role_preamble.preamble("dev")
+        seen["dev"] = role_preamble.preamble("dev", role_preamble.Output.ANSWER)
         return _shipped_result()
 
     monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
@@ -2006,7 +2006,7 @@ def test_read_only_paths_apply_to_refine_plan_and_ship_plan(tmp_path, monkeypatc
     seen = []
 
     def _stop(*a, **kw):
-        seen.append(role_preamble.preamble("doc"))
+        seen.append(role_preamble.preamble("doc", role_preamble.Output.ANSWER))
         raise SystemExit(7)
 
     monkeypatch.setattr(plan_orchestrate, "run", _stop)

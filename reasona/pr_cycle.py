@@ -46,7 +46,7 @@ from pathlib import Path
 
 from reasona import (
     _shell, ci_fix, ci_gate, config_file, console, cycles_log, file_kind, fix_account, ledger, memory,
-    plan_compile, recurrence_judge, role_preamble, run_artifacts,
+    plan_compile, recurrence_judge, role_preamble, run_artifacts, session_store,
 )
 from reasona.plan import doc_move_check
 from reasona.agent import dispatch as agent_dispatch
@@ -187,6 +187,10 @@ class RoleRunResult:
     duration_seconds: float = 0.0
     started_at: float | None = None
     timed_out: bool = False
+    # Removes the session-store entry this dispatch resumed, so the next
+    # dispatch of its key starts a new conversation. Set by
+    # `run_pr_cycle()`'s own `run_role_fn`; called by `_hold_missing_block()`.
+    drop_session: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
 #: Roles that start a conversation of their own on every dispatch, never one
@@ -369,6 +373,7 @@ def _build_role_description(prompt: str, role: str = "reviewer") -> str:
         "removed) directly as your final answer -- do not write it to a "
         "file, say it as your response text -- then stop.",
         role_preamble.role_kind(role),
+        role_preamble.Output.ANSWER,
     )
 
 
@@ -1558,6 +1563,12 @@ def _hold_missing_block(result: RoleRunResult) -> None:
 
     result.review_result = ReviewResult(role_status=RoleStatus.INCONCLUSIVE, missing_block=True)
     result.error_detail = "; ".join(filter(None, [MISSING_BLOCK_CAUSE, result.error_detail]))
+
+    # The retry must not resume this conversation: a recheck that refused
+    # to answer was resumed three times and refused each time, and a new
+    # conversation on the same prompt passed (docs/ARCHITECTURE.md §3.385).
+    if result.drop_session is not None:
+        result.drop_session()
 
 
 def _mark_guard_tripped(results: list[RoleRunResult], detail: str) -> None:
@@ -3301,15 +3312,23 @@ def run_pr_cycle(
             label=None,
         ):
             key = label or role
-            return run_role(
+            session_index = _session_index_for(label, role)
+            result = run_role(
                 workdir=workdir, role=role, prompt=prompt, model=model,
                 rundir=rundir, cycle=cycle, label=label,
                 phase=phase, name_scope=name_scope, index=index, suffix=suffix,
                 tracker=_tracker,
                 tracker_key=f"{key}:{model.adapter}:{model.model}:{model.effort}",
                 plan_name=plan_name, stage_name=stage_name, repo_workdir=log_workdir,
-                session_index=_session_index_for(label, role),
+                session_index=session_index,
             )
+            # The same key `run_role()` resolved the session under; a
+            # `_FRESH_SESSION_ROLES` dispatch resolved none.
+            if result.session_id and plan_name and stage_name and role not in _FRESH_SESSION_ROLES:
+                result.drop_session = partial(
+                    session_store.drop, log_workdir, plan_name, stage_name, phase, model.role, session_index,
+                )
+            return result
 
     # B-5: the COMMAND STRINGS are resolved ONCE per cycle, not per fix
     # dispatch -- a plain read of two small YAML files, cheap enough that

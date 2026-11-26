@@ -2577,6 +2577,79 @@ def test_dispatch_role_warms_the_dev_session_once_and_resumes_it_on_a_later_cycl
     assert run_role_calls[1]["prompt"] == "p"
 
 
+def _attempts_after_no_result(tmp_path, monkeypatch, *, role, session_role, answer):
+    """`(paths, warmups, each attempt's session_id)` for a dispatch whose
+    first attempt exits cleanly having written no result -- every attempt,
+    when `answer` is `None` -- with a `codex` session warmed anew on every
+    warmup."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    warms = {"n": 0}
+
+    def fake_warm(*, model, workdir, log_path, limits=None):
+        warms["n"] += 1
+        return warmup_mod.WarmupOutcome(
+            ok=True, tool=model.adapter, spec=f"{model.adapter}:{model.model}:{model.effort}",
+            session_id=f"sess-{warms['n']}",
+        )
+
+    monkeypatch.setattr(warmup_mod, "warm", fake_warm)
+    sessions: list[str] = []
+
+    def _fake_run_role(**kw):
+        sessions.append(kw["session_id"])
+        if answer is not None and len(sessions) > 1:
+            out_for_log(Path(kw["log_path"])).write_text(answer, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
+
+    model = ResolvedModel(role=role, model="gpt", adapter="codex", effort="high", source="default")
+    orchestrate.dispatch_role(
+        phase="main", role=role, label=role, prompt="p", model=model,
+        group=_group(paths.logdir, f"{role}-c1"), paths=paths, cycle=1, session_role=session_role,
+    )
+    return paths, warms["n"], sessions
+
+
+def test_a_reviewer_that_wrote_no_result_is_retried_in_a_new_conversation(tmp_path, monkeypatch):
+    """§3.385: a conversation that refused to report refuses again when
+    resumed, until the attempts run out and the run aborts."""
+    _, _, sessions = _attempts_after_no_result(
+        tmp_path, monkeypatch, role="plan_reviewer", session_role=orchestrate.REVIEW_SESSION_ROLE,
+        answer=REVIEW_PASS,
+    )
+
+    assert sessions == ["sess-1", "sess-2"]
+
+
+def test_a_dev_that_wrote_no_result_resumes_its_conversation(tmp_path, monkeypatch):
+    """dev's conversation holds the edits it made; only a reviewer's retry starts over."""
+    _, _, sessions = _attempts_after_no_result(
+        tmp_path, monkeypatch, role="dev", session_role=orchestrate.DEV_SESSION_ROLE, answer=DEV_PASS,
+    )
+
+    assert sessions == ["sess-1", "sess-1"]
+
+
+def test_a_reviewer_that_never_writes_a_result_leaves_no_session_to_resume(tmp_path, monkeypatch):
+    """No warmup after the last attempt, and no stored refusal for a resumed run."""
+    paths, warmups, sessions = _attempts_after_no_result(
+        tmp_path, monkeypatch, role="plan_reviewer", session_role=orchestrate.REVIEW_SESSION_ROLE, answer=None,
+    )
+
+    assert sessions == ["sess-1", "sess-2", "sess-3"]
+    assert warmups == 3
+    assert session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.REVIEW_SESSION_ROLE, 1,
+        half=orchestrate.SESSION_HALF,
+    ) is None
+
+
 # ---- `dispatch_role()` classifies a lost conversation as `SESSION_LOST` --
 # (docs/plans/09-session-liveness.md PR 3) -- through the SAME production
 # `claude` provider probe `dispatch_role()`'s own resolve-time check

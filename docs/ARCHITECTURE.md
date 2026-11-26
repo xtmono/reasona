@@ -3103,6 +3103,13 @@ What changed:
 - **Behavior change:** a final-audit cycle with no block no longer replaces the findings the next cycle
   confirms. Its empty list used to become `prev_must`, so cycle 3 above was asked to confirm "(none)";
   it now keeps cycle 1's list, as a guard trip already did.
+- **Behavior change:** a refine-plan reviewer whose attempt exits cleanly without a readable result file
+  has its session dropped, and `plan.orchestrate.dispatch_role()` resolves a new one for the next
+  attempt. It used to resume the same conversation for all `inconclusive_attempts` attempts and then
+  abort the run. Example: reviewer 1 writes no result in attempt 1; attempt 2 warms and uses a new
+  `codex` session. After the last attempt the entry is dropped without a new warmup, so a resumed run
+  does not reopen it. dev and consolidate still resume: their conversation holds the plan edits they
+  made. A failed dispatch (non-zero exit) still resumes, as before.
 
 Side effects:
 
@@ -3119,7 +3126,9 @@ one channel), `tests/test_ship_plan.py` (the doc fix prompt does too), `tests/pl
 (refine-plan's review prompt keeps the file channel), `tests/test_multi_reviewer.py` (a reviewer,
 bugbot or compliance that answered with no block is retried in a new conversation; the role that
 answered resumes its own), `tests/test_final_phase.py` (a final audit that answered with no block is
-retried in a new conversation that still lists the previous finding).
+retried in a new conversation that still lists the previous finding), `tests/plan/test_orchestrate.py`
+(a refine-plan reviewer that wrote no result is retried in a new conversation and leaves none stored;
+dev resumes its own).
 
 ## 4. Directory structure
 

@@ -123,6 +123,10 @@ DEV_SESSION_ROLE = "dev"
 #: match `session_store`'s own tests and PR 3's key convention.
 REVIEW_SESSION_ROLE = "review"
 
+#: Session roles whose retry after an answer with no readable result starts
+#: a new conversation rather than resuming (`dispatch_role()`).
+_NEW_SESSION_RETRY_ROLES = frozenset({REVIEW_SESSION_ROLE})
+
 #: Where a `dispatch_role()` warmup's log lands, keyed by `session_role` --
 #: `(kind, scope)`. `phase` is NOT here: unlike `kind`/`scope`, it varies by
 #: WHICH dispatch a role's session serves (`DEV_SESSION_ROLE` backs both a
@@ -651,45 +655,27 @@ def dispatch_role(
     result_path = group.out
     log_path = group.log
 
-    session_id = ""
-    new_session = False
-    if session_role:
-        kind, name_scope = _WARMUP_NAMING[session_role]
-        warmup_log = run_artifacts.warmup_log_path(
-            paths.logdir, phase=phase, scope=name_scope, kind=kind,
-            index=(session_index if kind == "review" else None),
-            model=f"{model.adapter}:{model.model}:{model.effort}",
-        )
-        resolution = agent_dispatch.resolve_session(
-            model=model, role=session_role, phase=phase, workdir=paths.workdir, plan_name=paths.plan_name,
-            stage_name=SESSION_STAGE, log_path=warmup_log, index=session_index,
-            half=SESSION_HALF, warm_cwd=dispatch_cwd,
-            limits={k: _limit(paths, k) for k in _EXHAUSTED_KEYS},
-        )
-        if isinstance(resolution, warmup.WarmupOutcome):
-            detail = resolution.reason or "warmup failed"
-            blocker = AtCapacity if resolution.at_capacity else AbortRun
-            raise blocker(
-                f"{session_role}[{session_index}] warmup failed at {resolution.spec}: "
-                f"{detail} -- {resolution.raw_tail}"
-            )
-        session_id = resolution.session_id
-        new_session = resolution.new_session
+    session_id, new_session = _resolve_role_session(
+        paths, model=model, phase=phase, session_role=session_role, session_index=session_index,
+        warm_cwd=dispatch_cwd,
+    )
 
-    # Captured now, before the retry loop below ever runs, and never
-    # written to again: `new_session` itself is the loop's own argv state
-    # and gets demoted to `False` mid-loop the moment an attempt leaves
-    # positive evidence its conversation was established (see the loop's
-    # own comment), so by loop exit it no longer says what THIS CALL
-    # started as. `created_locally` is that immutable fact -- whether THIS
-    # call is the one that resolved a locally minted id (`claude`/`muse`)
-    # -- and is what the confirm call below is gated on instead.
+    # Captured at each resolution, never by the demotion: `new_session`
+    # itself is the loop's own argv state and gets demoted to `False`
+    # mid-loop the moment an attempt leaves positive evidence its
+    # conversation was established (see the loop's own comment), so by loop
+    # exit it no longer says how the current session started.
+    # `created_locally` is that fact -- whether THIS call resolved a locally
+    # minted id (`claude`/`muse`) -- and is what the confirm call below is
+    # gated on instead. A reviewer's retry in a new conversation resolves
+    # again and sets it again.
     created_locally = new_session
 
     tracker = agent_dispatch.DispatchTracker()
     dr = None
     text = ""
-    for attempt in range(_dispatch_attempts(paths)):
+    attempts = _dispatch_attempts(paths)
+    for attempt in range(attempts):
         if attempt > 0:
             time.sleep(agent_dispatch.RETRY_BACKOFF_SECONDS)
         run_artifacts.rotate(*group.paths())
@@ -813,7 +799,55 @@ def dispatch_role(
                 return text
         else:
             text = ""
+
+        # A reviewer that exited without a readable result is retried in a new
+        # conversation: resumed, one that refused kept refusing until the
+        # attempts ran out (docs/ARCHITECTURE.md §3.385). dev's conversation
+        # holds the edits it made, so dev resumes. Dropped even after the last
+        # attempt, so a resumed run does not reopen it either.
+        if dr.returncode != 0 or session_role not in _NEW_SESSION_RETRY_ROLES:
+            continue
+
+        session_store.drop(
+            paths.workdir, paths.plan_name, SESSION_STAGE, phase, session_role, session_index, half=SESSION_HALF,
+        )
+        if attempt + 1 < attempts:
+            session_id, new_session = _resolve_role_session(
+                paths, model=model, phase=phase, session_role=session_role, session_index=session_index,
+                warm_cwd=dispatch_cwd,
+            )
+            created_locally = new_session
     return text or f"[dispatch failed] exit={dr.returncode} stderr_tail={dr.stderr_tail}"
+
+
+def _resolve_role_session(
+    paths: RunPaths, *, model: ResolvedModel, phase: str, session_role: str, session_index: int, warm_cwd: Path,
+) -> tuple[str, bool]:
+    """`(session_id, new_session)` for `session_role`, warmed if the store has
+    none; `("", False)` for a dispatch with no session role."""
+    if not session_role:
+        return "", False
+
+    kind, name_scope = _WARMUP_NAMING[session_role]
+    warmup_log = run_artifacts.warmup_log_path(
+        paths.logdir, phase=phase, scope=name_scope, kind=kind,
+        index=(session_index if kind == "review" else None),
+        model=f"{model.adapter}:{model.model}:{model.effort}",
+    )
+    resolution = agent_dispatch.resolve_session(
+        model=model, role=session_role, phase=phase, workdir=paths.workdir, plan_name=paths.plan_name,
+        stage_name=SESSION_STAGE, log_path=warmup_log, index=session_index,
+        half=SESSION_HALF, warm_cwd=warm_cwd,
+        limits={k: _limit(paths, k) for k in _EXHAUSTED_KEYS},
+    )
+    if isinstance(resolution, warmup.WarmupOutcome):
+        detail = resolution.reason or "warmup failed"
+        blocker = AtCapacity if resolution.at_capacity else AbortRun
+        raise blocker(
+            f"{session_role}[{session_index}] warmup failed at {resolution.spec}: "
+            f"{detail} -- {resolution.raw_tail}"
+        )
+    return resolution.session_id, resolution.new_session
 
 
 def setup(paths: RunPaths) -> list[str]:

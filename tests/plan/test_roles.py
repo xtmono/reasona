@@ -26,23 +26,22 @@ def test_plan_format_block_extracts_the_role_invariants_fence():
     assert "BEGIN ROLE-INVARIANTS" not in block  # the fence markers themselves are stripped
 
 
-def test_review_prompt_embeds_the_invariants_and_result_path(tmp_path):
-    p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, result_path="/x/r.txt", workdir=tmp_path)
+def test_review_prompt_embeds_the_invariants(tmp_path):
+    p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, workdir=tmp_path)
     assert "SINGLE AUTHORITY" in p
-    assert "/x/r.txt" in p
     assert "confirm+regression" not in p  # cycle 0 = from-scratch, no append
 
 
-def test_review_prompt_names_its_result_file_as_the_one_output_channel(tmp_path):
-    """refine-plan reads `result_path`, so the preamble keeps the file channel."""
-    p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, result_path="/x/r.txt", workdir=tmp_path)
-    assert "names an absolute file path" in p
-    assert "final answer" not in p
+def test_review_prompt_asks_for_the_result_block_in_the_final_answer(tmp_path):
+    """§3.386: refine-plan reads the reviewer's final answer, not a file."""
+    p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, workdir=tmp_path)
+    assert "final answer" in p
+    assert "names an absolute file path" not in p and "Write your result EXACTLY to this file" not in p
 
 
 def test_review_prompt_on_cycle_one_appends_confirm_regression_with_prior_findings(tmp_path):
     prior = ReviewResult(verdict="FAIL", blocking=["plan.md:5 — missing rollback — add one"])
-    p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=1, result_path="/x/r.txt", workdir=tmp_path, prior=prior, dev_changes="added rollback")
+    p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=1, workdir=tmp_path, prior=prior, dev_changes="added rollback")
     assert "confirm+regression" in p
     assert "missing rollback" in p
     assert "added rollback" in p
@@ -51,8 +50,8 @@ def test_review_prompt_on_cycle_one_appends_confirm_regression_with_prior_findin
 def test_review_prompt_reads_a_project_local_override_before_the_packaged_default(tmp_path):
     override_dir = tmp_path / ".reasona" / "prompts" / "default-plan"
     override_dir.mkdir(parents=True)
-    (override_dir / "review.md").write_text("CUSTOM REVIEW $plan_file $repo_root $plan_format_block $cycle $result_path $confirm_regression_block", encoding="utf-8")
-    p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, result_path="/x/r.txt", workdir=tmp_path)
+    (override_dir / "review.md").write_text("CUSTOM REVIEW $plan_file $repo_root $plan_format_block $cycle $confirm_regression_block", encoding="utf-8")
+    p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, workdir=tmp_path)
     # The override supplies the ASSIGNMENT, which now follows the invariant
     # preamble every role prompt opens with (`reasona.role_preamble`) --
     # so it is no longer the first thing in the string, only the first thing
@@ -63,28 +62,28 @@ def test_review_prompt_reads_a_project_local_override_before_the_packaged_defaul
 
 def test_dev_fix_prompt_lists_every_blocking_finding(tmp_path):
     findings = [Finding(ref="src/a.py:1", desc="missing check", fix="add it", reviewer=0)]
-    p = dev_fix_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=2, blocking=findings, result_path="/x/r.txt", workdir=tmp_path)
+    p = dev_fix_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=2, blocking=findings, workdir=tmp_path)
     assert "src/a.py:1" in p
     assert "missing check" in p
     assert "[reviewer 0]" in p
 
 
 def test_dev_fix_prompt_from_final_review_asks_for_a_scope_classification(tmp_path):
-    p = dev_fix_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=3, blocking=[], result_path="/x/r.txt", workdir=tmp_path, from_final_review=True)
+    p = dev_fix_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=3, blocking=[], workdir=tmp_path, from_final_review=True)
     assert "SCOPE: mechanical|substantive" in p
     assert "FINAL REVIEW" in p
 
 
 def test_a_finding_with_a_key_renders_the_sig_tag_so_the_dev_can_escalate_it(tmp_path):
     findings = [Finding(ref=None, desc="a recurring nit", key="plan-level|recurring-nit", tag="ESCALATE")]
-    p = dev_fix_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=2, blocking=findings, result_path="/x/r.txt", workdir=tmp_path)
+    p = dev_fix_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=2, blocking=findings, workdir=tmp_path)
     assert f"[sig: {stamp_key('plan-level|recurring-nit')}]" in p
     assert "ESCALATE:" in p
 
 
 def test_dev_fix_prompt_renders_the_non_blocking_block_when_given_items(tmp_path):
     p = dev_fix_prompt(
-        plan_file="/x/plan.md", repo_root="/x", cycle=2, blocking=[], result_path="/x/r.txt", workdir=tmp_path,
+        plan_file="/x/plan.md", repo_root="/x", cycle=2, blocking=[], workdir=tmp_path,
         non_blocking=["plan.md:5 — a nit worth fixing while here"],
     )
     assert "plan.md:5 — a nit worth fixing while here" in p
@@ -92,26 +91,26 @@ def test_dev_fix_prompt_renders_the_non_blocking_block_when_given_items(tmp_path
 
 
 def test_dev_fix_prompt_renders_no_non_blocking_block_when_the_list_is_empty(tmp_path):
-    p = dev_fix_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=2, blocking=[], result_path="/x/r.txt", workdir=tmp_path)
+    p = dev_fix_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=2, blocking=[], workdir=tmp_path)
     assert "close as many as fit" not in p
     assert "never gates RESULT" not in p
     assert "NON_BLOCKING_CLOSED:" in p  # the RESULT-block field itself is unconditional
 
 
 def test_consolidate_prompt_mentions_both_goals(tmp_path):
-    p = consolidate_prompt(plan_file="/x/plan.md", repo_root="/x", result_path="/x/r.txt", workdir=tmp_path)
+    p = consolidate_prompt(plan_file="/x/plan.md", repo_root="/x", workdir=tmp_path)
     assert "MERGE OVERLAPPING PRs" in p
     assert "MAXIMIZE PARALLELISM" in p
 
 
 def test_final_review_prompt_pass_one_has_no_confirm_regression_append(tmp_path):
-    p = final_review_prompt(plan_file="/x/plan.md", repo_root="/x", pass_number=1, result_path="/x/r.txt", workdir=tmp_path)
+    p = final_review_prompt(plan_file="/x/plan.md", repo_root="/x", pass_number=1, workdir=tmp_path)
     assert "final pass >= 2" not in p
 
 
 def test_final_review_prompt_pass_two_resumes_with_prior_context(tmp_path):
     prior = ReviewResult(verdict="FAIL", blocking=["missing metric"])
-    p = final_review_prompt(plan_file="/x/plan.md", repo_root="/x", pass_number=2, result_path="/x/r.txt", workdir=tmp_path, prior=prior, dev_changes="added metric")
+    p = final_review_prompt(plan_file="/x/plan.md", repo_root="/x", pass_number=2, workdir=tmp_path, prior=prior, dev_changes="added metric")
     assert "confirm+regression" in p
     assert "missing metric" in p
     assert "added metric" in p
@@ -122,16 +121,16 @@ def test_a_resumed_reviewer_is_told_to_read_the_plan_again(tmp_path):
     the revision it remembered, and raised as BLOCKING what the current
     text had already closed."""
     prior = ReviewResult(verdict="FAIL", blocking=["x"])
-    review = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=1, result_path="/x/r.txt",
+    review = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=1,
                            workdir=tmp_path, prior=prior, dev_changes="y")
-    final = final_review_prompt(plan_file="/x/plan.md", repo_root="/x", pass_number=2, result_path="/x/r.txt",
+    final = final_review_prompt(plan_file="/x/plan.md", repo_root="/x", pass_number=2,
                                 workdir=tmp_path, prior=prior, dev_changes="y")
     assert "Re-read it in full now" in review
     assert "Re-read it in full now" in final
 
 
 def test_a_first_review_carries_no_re_read_note(tmp_path):
-    p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, result_path="/x/r.txt", workdir=tmp_path)
+    p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, workdir=tmp_path)
     assert "Re-read it in full now" not in p
 
 
@@ -162,7 +161,7 @@ def test_the_prompts_agree_on_the_post_split_key_and_signature_contract(tmp_path
     assert "[sig: <signature>]" in escalated_field  # the RESULT field's shape is pinned
     assert "kebab-case slug" not in dev_fix  # action only, no hand-copied definition
 
-    review = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, result_path="/x/r.txt", workdir=tmp_path)
+    review = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, workdir=tmp_path)
     assert "may be re-spelled freely" in review
     assert "`[sig: ...]` VALUE" in review
     assert "breaks the match the orchestrator makes on it" in review
@@ -198,7 +197,7 @@ def test_every_signature_example_a_role_is_shown_carries_the_current_schema(pack
 
 
 def test_final_review_prompt_does_not_re_raise_codedepth_escalated_entries():
-    p = final_review_prompt(plan_file="/x/plan.md", repo_root="/x", pass_number=1, result_path="/x/r.txt", workdir="/x")
+    p = final_review_prompt(plan_file="/x/plan.md", repo_root="/x", pass_number=1, workdir="/x")
     assert "plan<->code reconciliation depth boundary" in p
 
 
@@ -418,7 +417,7 @@ def test_reviewers_list_cross_pr_premises_as_in_scope(template):
 
 @pytest.mark.parametrize("headline,definition,copy_marker", _FENCED_RULES)
 def test_every_role_prompt_receives_the_fenced_rule(tmp_path, headline, definition, copy_marker):
-    common = {"plan_file": "/x/plan.md", "repo_root": "/x", "result_path": "/x/r.txt", "workdir": tmp_path}
+    common = {"plan_file": "/x/plan.md", "repo_root": "/x", "workdir": tmp_path}
     rendered = [
         review_prompt(cycle=0, **common),
         consolidate_prompt(**common),
@@ -426,7 +425,7 @@ def test_every_role_prompt_receives_the_fenced_rule(tmp_path, headline, definiti
         final_review_prompt(pass_number=1, **common),
         reformat_prompt(
             source_file="/x/prd.md", repo_root="/x", staging_dir="/x/s", out_dir="/x/o",
-            result_path="/x/r.txt", workdir=tmp_path,
+            workdir=tmp_path,
         ),
     ]
     for p in rendered:
@@ -517,7 +516,7 @@ def test_a_symbol_ref_parses_whole_while_a_line_cited_in_prose_stays_in_the_desc
 
 
 def test_consolidate_prompt_lists_the_format_gate_advisories(tmp_path):
-    common = dict(plan_file="/x/plan.md", repo_root="/x", result_path="/x/r.txt", workdir=tmp_path)
+    common = dict(plan_file="/x/plan.md", repo_root="/x", workdir=tmp_path)
     p = consolidate_prompt(**common, advisories=["PR 2 depends_on 1 shares only ['docs/release.md']"])
     assert "- PR 2 depends_on 1 shares only ['docs/release.md']" in p
     assert "shares only" not in consolidate_prompt(**common)
@@ -532,7 +531,7 @@ def test_consolidate_merge_trigger_cannot_undo_the_split_goal(tmp_path):
     deliverables are counted first. A shared file is goal 3's re-scoping
     question instead.
     """
-    p = consolidate_prompt(plan_file="/x/plan.md", repo_root="/x", result_path="/x/r.txt", workdir=tmp_path)
+    p = consolidate_prompt(plan_file="/x/plan.md", repo_root="/x", workdir=tmp_path)
     merge_trigger = " ".join(p.split())
     assert "same files for the same purpose AND landing one deliverable between them" in merge_trigger
     assert "GOAL 2 WINS OVER GOAL 1" in p
@@ -557,7 +556,7 @@ def test_plan_review_prompts_name_the_operators_decided_keys(tmp_path, build):
     """62-1-dev, project-e plan 62-1: the final reviewer saw an operator decision
     as new in the diff, beside an `escalated:` line still reading as
     pending, and asked for it removed. Nothing told it who decided."""
-    common = dict(plan_file="/x/plan.md", repo_root="/x", result_path="/x/r.txt", workdir=tmp_path)
+    common = dict(plan_file="/x/plan.md", repo_root="/x", workdir=tmp_path)
     if build == "review":
         named = review_prompt(cycle=0, operator_decided=["citation-scope", "plan34-alert-routes"], **common)
         bare = review_prompt(cycle=0, **common)
@@ -575,7 +574,7 @@ def test_plan_review_prompts_block_on_an_edge_either_way(tmp_path, build):
     """A missing real dep breaks the build; an edge that fails the
     depends_on test serializes two PRs for nothing. Both are BLOCKING, so
     neither is left to the reviewer's sense of severity."""
-    common = dict(plan_file="/x/plan.md", repo_root="/x", result_path="/x/r.txt", workdir=tmp_path)
+    common = dict(plan_file="/x/plan.md", repo_root="/x", workdir=tmp_path)
     p = review_prompt(cycle=0, **common) if build == "review" else final_review_prompt(pass_number=1, **common)
     flat = " ".join(p.split())
     assert "A missing real dep is BLOCKING" in flat
@@ -586,7 +585,7 @@ def test_plan_review_prompts_block_on_an_edge_either_way(tmp_path, build):
 def test_plan_review_prompts_judge_every_edge_and_list_the_advisories(tmp_path, build):
     """Edges found a few per cycle cost a dev fix each; one pass over all
     of them, with the format gate's candidates in hand, costs one."""
-    common = dict(plan_file="/x/plan.md", repo_root="/x", result_path="/x/r.txt", workdir=tmp_path)
+    common = dict(plan_file="/x/plan.md", repo_root="/x", workdir=tmp_path)
     advisories = ["PR 2 depends_on 1 shares only non-source ['docs/release.md']"]
     if build == "review":
         listed, bare = review_prompt(cycle=0, advisories=advisories, **common), review_prompt(cycle=0, **common)

@@ -246,7 +246,7 @@ def test_an_unreadable_baseline_is_none_not_zero():
 def test_reformat_prompt_carries_the_scope_and_the_violations_only_when_given(tmp_path):
     common = {
         "source_file": "/x/prd.md", "repo_root": "/x", "staging_dir": "/x/s", "out_dir": "/x/o",
-        "result_path": "/x/r.txt", "workdir": tmp_path,
+        "workdir": tmp_path,
     }
 
     plain = reformat_prompt(**common)

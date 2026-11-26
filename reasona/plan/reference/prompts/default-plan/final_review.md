@@ -100,5 +100,6 @@ NON_BLOCKING:
 - <file:line> — <suggestion>
 - ... (empty if none)
 === END ===
-Write your result EXACTLY to this file (create it, overwrite if present): $result_path
+Give this block exactly as shown at the end of your final answer -- the driver reads it from your
+response text, never from a file.
 [Plan]: $plan_file  [Final review, pass $pass_number]

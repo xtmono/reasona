@@ -100,6 +100,24 @@ BROKEN_PLAN = VALID_PLAN.replace('title: "Add a feature"', 'title: "Add a featur
     "## PR 1: Add a feature\n", "## PR 1: Add a feature.\n"
 )
 
+def _answer(out_path: Path, text: str) -> None:
+    """A fake dispatch's final answer, appended to the log `out_path`
+    belongs to, which `dispatch_role()` reads (§3.386): one event in each
+    shape the adapters these tests name answer in -- `claude`, `codex` and
+    `muse` -- each read only by its own provider. `out_path` is written
+    too, for an adapter nobody registered."""
+    prefix, _, model = out_path.name.removesuffix(".txt").rpartition("-out_")
+    log_path = out_path.parent / f"{prefix}-log_{model}.log"
+    events = (
+        {"type": "result", "result": text},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": text}},
+        {"payload_type": "run.terminal.completed", "payload": {"text": text}},
+    )
+    with log_path.open("a", encoding="utf-8") as log:
+        log.writelines(json.dumps(event) + "\n" for event in events)
+    out_path.write_text(text, encoding="utf-8")
+
+
 REVIEW_PASS = """=== reasona-plan-review RESULT ===
 VERDICT: PASS
 BLOCKING:
@@ -1617,7 +1635,7 @@ def test_dispatch_role_uses_the_review_timeout_for_plan_reviewer(tmp_path, monke
 
     def fake_run_role(**kw):
         calls.append(kw)
-        result_path.write_text(REVIEW_PASS, encoding="utf-8")
+        _answer(result_path, REVIEW_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -1654,7 +1672,7 @@ def test_dispatch_role_reads_dev_dispatch_timeout_from_reasona_yaml(tmp_path, mo
 
     def fake_run_role(**kw):
         calls.append(kw)
-        result_path.write_text(REVIEW_PASS, encoding="utf-8")
+        _answer(result_path, REVIEW_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -1686,7 +1704,7 @@ def test_dispatch_role_succeeds_on_a_later_attempt_and_the_cycle_continues_norma
         calls.append(kw)
         if len(calls) < 2:
             return agent_dispatch.DispatchResult(returncode=1, stderr_tail="flaked")
-        result_path.write_text(DEV_PASS, encoding="utf-8")
+        _answer(result_path, DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -1730,7 +1748,7 @@ NON_BLOCKING:
 
     def fake_run_role(**kw):
         calls.append(kw)
-        result_path.write_text(UNPARSEABLE_VERDICT, encoding="utf-8")
+        _answer(result_path, UNPARSEABLE_VERDICT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -1765,7 +1783,7 @@ def test_a_stale_result_path_from_an_earlier_attempt_never_masks_a_failed_retry(
     model = ResolvedModel(role="dev", model="x", adapter="claude", effort="high", source="default")
 
     def first_call(**kw):
-        result_path.write_text(DEV_PASS, encoding="utf-8")
+        _answer(result_path, DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", first_call)
@@ -1818,7 +1836,7 @@ SCOPE: substantive
 
     def fake_run_role(**kw):
         calls.append(kw)
-        result_path.write_text(UNPARSEABLE_RESULT, encoding="utf-8")
+        _answer(result_path, UNPARSEABLE_RESULT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -1869,7 +1887,7 @@ def test_dispatch_role_confirms_a_locally_minted_session_after_a_successful_disp
 
     def fake_run_role(**kw):
         dispatched_in.append(kw["workdir"])
-        result_path.write_text(DEV_PASS, encoding="utf-8")
+        _answer(result_path, DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -1929,9 +1947,9 @@ SCOPE: n/a
         calls.append(kw)
         if len(calls) < 2:
             kw["log_path"].write_text(f'{{"type":"system","subtype":"init","session_id":"{kw["session_id"]}"}}\n')
-            result_path.write_text(UNPARSEABLE, encoding="utf-8")
+            _answer(result_path, UNPARSEABLE)
         else:
-            result_path.write_text(DEV_PASS, encoding="utf-8")
+            _answer(result_path, DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -1977,7 +1995,7 @@ def test_dispatch_role_confirms_a_muse_dispatch_with_no_id_echo_in_the_log(tmp_p
     result_path = group.out
 
     def fake_run_role(**kw):
-        result_path.write_text(DEV_PASS, encoding="utf-8")
+        _answer(result_path, DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -2035,7 +2053,7 @@ SCOPE: n/a
             log_text = '{"payload_type":"run.terminal.completed","payload":{"text":"garbled"}}\n'
         kw["log_path"].write_text(log_text)
         logs.append(log_text)
-        result_path.write_text(UNPARSEABLE, encoding="utf-8")
+        _answer(result_path, UNPARSEABLE)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -2058,6 +2076,50 @@ SCOPE: n/a
     ) is None
 
 
+def _dispatch_answering(tmp_path, monkeypatch, *, answer, written):
+    """`dispatch_role()`'s text for a `claude` reviewer whose final answer is
+    `answer` and that wrote `written` to its result file (`None`: no file)."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    def fake_run_role(**kw):
+        log_path = Path(kw["log_path"])
+        log_path.write_text(json.dumps({"type": "result", "result": answer}) + "\n", encoding="utf-8")
+        if written is not None:
+            out_for_log(log_path).write_text(written, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    model = ResolvedModel(role="plan_reviewer", model="opus", adapter="claude", effort="high", source="default")
+    group = _group(paths.logdir, "review-c1")
+    text = orchestrate.dispatch_role(
+        phase="main", role="plan_reviewer", label="review-1", prompt="p", model=model,
+        group=group, paths=paths, cycle=1,
+    )
+    return text, group
+
+
+def test_dispatch_role_reads_the_report_from_the_final_answer(tmp_path, monkeypatch):
+    """§3.386: a refine-plan role answers in its response text, the same
+    channel run-plan's roles use."""
+    text, group = _dispatch_answering(tmp_path, monkeypatch, answer=REVIEW_PASS, written=None)
+
+    assert roles.parse_review_result(text).verdict == "PASS"
+    assert group.out.read_text(encoding="utf-8") == REVIEW_PASS
+
+
+def test_dispatch_role_does_not_read_a_report_written_to_a_file(tmp_path, monkeypatch):
+    """A file the role wrote is not its answer: the answer here says only
+    that it wrote one."""
+    text, _ = _dispatch_answering(tmp_path, monkeypatch, answer="Wrote the result file.", written=REVIEW_PASS)
+
+    assert not roles.parse_review_result(text).parsed
+
+
 def test_dispatch_role_confirms_nothing_for_a_resumed_session(tmp_path, monkeypatch):
     """A second `dispatch_role()` call reusing an already-confirmed session
     (`created_locally` is `False`, since `resolve_session()` found the
@@ -2073,7 +2135,7 @@ def test_dispatch_role_confirms_nothing_for_a_resumed_session(tmp_path, monkeypa
     result_path = group.out
 
     def fake_run_role(**kw):
-        result_path.write_text(DEV_PASS, encoding="utf-8")
+        _answer(result_path, DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -2546,7 +2608,7 @@ def test_dispatch_role_warms_the_dev_session_once_and_resumes_it_on_a_later_cycl
         run_role_calls.append(kw)
         log_path = Path(kw["log_path"])
         result_path = out_for_log(log_path)
-        result_path.write_text(DEV_PASS, encoding="utf-8")
+        _answer(result_path, DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
@@ -2603,7 +2665,7 @@ def _attempts_after_no_result(tmp_path, monkeypatch, *, role, session_role, answ
     def _fake_run_role(**kw):
         sessions.append(kw["session_id"])
         if answer is not None and len(sessions) > 1:
-            out_for_log(Path(kw["log_path"])).write_text(answer, encoding="utf-8")
+            _answer(out_for_log(Path(kw["log_path"])), answer)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
@@ -2856,9 +2918,9 @@ SCOPE: n/a
             f'{{"type":"system","subtype":"init","session_id":"{SESSION_ID}"}}\n', encoding="utf-8",
         )
         if len(run_role_calls) == 1:
-            result_path.write_text(UNPARSEABLE_RESULT, encoding="utf-8")  # real dispatch, unparseable RESULT
+            _answer(result_path, UNPARSEABLE_RESULT)  # real dispatch, unparseable RESULT
         else:
-            result_path.write_text(DEV_PASS, encoding="utf-8")
+            _answer(result_path, DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
@@ -2913,7 +2975,7 @@ def test_dispatch_role_does_not_flip_to_resume_when_the_first_attempt_shows_no_e
             return agent_dispatch.DispatchResult(returncode=1, stderr_tail="spawn failed")
         result_path = out_for_log(log_path)
         log_path.write_text(f'{{"type":"system","subtype":"init","session_id":"{SESSION_ID}"}}\n', encoding="utf-8")
-        result_path.write_text(DEV_PASS, encoding="utf-8")
+        _answer(result_path, DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
@@ -2959,7 +3021,7 @@ def test_review_all_warms_two_reviewers_concurrently_in_their_own_worktrees_and_
         run_role_calls.append(kw)
         log_path = Path(kw["log_path"])
         result_path = out_for_log(log_path)
-        result_path.write_text(REVIEW_PASS, encoding="utf-8")
+        _answer(result_path, REVIEW_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
@@ -3025,7 +3087,7 @@ def test_final_review_dispatches_with_no_session_and_never_touches_the_store(tmp
 
     def _fake_run_role(**kw):
         run_role_calls.append(kw)
-        result_path.write_text(REVIEW_PASS, encoding="utf-8")
+        _answer(result_path, REVIEW_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
@@ -3057,7 +3119,7 @@ def test_session_ids_persist_and_are_reused_across_a_driver_restart(tmp_path, mo
     def _fake_run_role(**kw):
         log_path = Path(kw["log_path"])
         result_path = out_for_log(log_path)
-        result_path.write_text(DEV_PASS, encoding="utf-8")
+        _answer(result_path, DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
@@ -3665,7 +3727,7 @@ def test_dev_fix_dispatches_with_the_run_worktree_as_its_working_directory(tmp_p
         seen_workdirs.append(kw["workdir"])
         log_path = Path(kw["log_path"])
         result_path = out_for_log(log_path)
-        result_path.write_text(DEV_PASS, encoding="utf-8")
+        _answer(result_path, DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -3693,7 +3755,7 @@ def test_dev_fix_reverts_a_decided_tag_dev_wrote_on_its_own(tmp_path, monkeypatc
         )
         paths.plan_file.write_text(text, encoding="utf-8")
         log_path = Path(kw["log_path"])
-        out_for_log(log_path).write_text(DEV_PASS, encoding="utf-8")
+        _answer(out_for_log(log_path), DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -3720,7 +3782,7 @@ def test_dev_fix_leaves_an_operator_made_decision_alone(tmp_path, monkeypatch):
 
     def fake_run_role(**kw):
         log_path = Path(kw["log_path"])
-        out_for_log(log_path).write_text(DEV_PASS, encoding="utf-8")
+        _answer(out_for_log(log_path), DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -3747,7 +3809,7 @@ def test_dev_fix_restores_an_operator_decision_dev_dropped(tmp_path, monkeypatch
     def fake_run_role(**kw):
         text = paths.plan_file.read_text(encoding="utf-8")
         paths.plan_file.write_text(text.replace("  - decided: exponential\n", ""), encoding="utf-8")
-        out_for_log(Path(kw["log_path"])).write_text(DEV_PASS, encoding="utf-8")
+        _answer(out_for_log(Path(kw["log_path"])), DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -3778,7 +3840,7 @@ def test_dev_fix_lets_dev_write_back_the_operators_own_decision(tmp_path, monkey
                          "  - Default if unresolved: none\n  - decided: exponential\n"),
             encoding="utf-8",
         )
-        out_for_log(Path(kw["log_path"])).write_text(DEV_PASS, encoding="utf-8")
+        _answer(out_for_log(Path(kw["log_path"])), DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -3807,7 +3869,7 @@ def test_dev_fix_keeps_a_decided_entry_and_reports_what_it_cannot_keep(tmp_path,
         text = text.replace("retry three times", "retry five times")
         text += "- [key: retry-revisit] Five retries or three?\n  - escalated: review wants five\n  - revisits: [key: retry]\n"
         paths.plan_file.write_text(text, encoding="utf-8")
-        out_for_log(Path(kw["log_path"])).write_text(DEV_PASS, encoding="utf-8")
+        _answer(out_for_log(Path(kw["log_path"])), DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -3837,7 +3899,7 @@ def test_dev_fix_writes_where_body_text_citing_a_decision_changed(tmp_path, monk
     def fake_run_role(**kw):
         text = paths.plan_file.read_text(encoding="utf-8")
         paths.plan_file.write_text(text.replace("retry three times", "retry five times"), encoding="utf-8")
-        out_for_log(Path(kw["log_path"])).write_text(DEV_PASS, encoding="utf-8")
+        _answer(out_for_log(Path(kw["log_path"])), DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -3864,7 +3926,7 @@ def test_dev_fix_reports_nothing_when_dev_leaves_decisions_alone(tmp_path, monke
     def fake_run_role(**kw):
         text = paths.plan_file.read_text(encoding="utf-8")
         paths.plan_file.write_text(text.replace("**Rollback**: revert", "**Rollback**: git revert"), encoding="utf-8")
-        out_for_log(Path(kw["log_path"])).write_text(DEV_PASS, encoding="utf-8")
+        _answer(out_for_log(Path(kw["log_path"])), DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -3906,7 +3968,7 @@ def test_dev_fix_main_and_final_phases_resolve_two_different_sessions(tmp_path, 
     def fake_run_role(**kw):
         log_path = Path(kw["log_path"])
         result_path = out_for_log(log_path)
-        result_path.write_text(DEV_PASS, encoding="utf-8")
+        _answer(result_path, DEV_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -3940,7 +4002,7 @@ def test_a_single_reviewer_dispatches_in_the_run_worktree_not_the_checkout(tmp_p
         seen_workdirs.append(kw["workdir"])
         log_path = Path(kw["log_path"])
         result_path = out_for_log(log_path)
-        result_path.write_text(REVIEW_PASS, encoding="utf-8")
+        _answer(result_path, REVIEW_PASS)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)

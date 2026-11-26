@@ -188,7 +188,7 @@ def run(
         )
         prompt = roles.reformat_prompt(
             source_file=str(source), repo_root=str(workdir), staging_dir=str(staging), out_dir=str(out),
-            result_path=str(group.out), workdir=workdir, scope=scope, violations=violations, profile=profile,
+            workdir=workdir, scope=scope, violations=violations, profile=profile,
         )
         try:
             text = orchestrate.dispatch_role(

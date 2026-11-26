@@ -87,5 +87,6 @@ ESCALATED: <one `[sig: <signature>]` tag per entry you moved to Open decisions t
 SCOPE: <mechanical|substantive — only when this cycle's BLOCKING came from the final review; otherwise "n/a">
 NON_BLOCKING_CLOSED: <one line naming which NON_BLOCKING items above you closed this pass, or "none">
 === END ===
-Write your result EXACTLY to this file (create it, overwrite if present): $result_path
+Give this block exactly as shown at the end of your final answer -- the driver reads it from your
+response text, never from a file.
 RESULT = FAIL only if you could not apply the changes (explain in CHANGES). [Plan]: $plan_file  [Cycle]: $cycle

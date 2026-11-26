@@ -55,6 +55,7 @@ from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
 from reasona.agent.providers.base import SessionExistence
+from reasona.pr_cycle import _provider_or_none
 # Aliased: `reasona.plan.roles` has its own, unrelated `ReviewResult` (a
 # plan-review verdict shape, imported bare below) -- `cycles_log.record_
 # dispatch()` needs `finding_adapter`'s own, the shape it was actually built
@@ -483,9 +484,9 @@ def _parsed_ok(role: str, text: str) -> bool:
     shape since that is the only other one this package has.
 
     This is `dispatch_role()`'s own retry-continuation test -- an attempt
-    that produced a FILE is not the same as an attempt that produced a
+    that produced an answer is not the same as an attempt that produced a
     PARSEABLE one (a present-but-garbled VERDICT line is still no answer),
-    so the artifact's existence alone must never end the retry loop early.
+    so an answer's existence alone must never end the retry loop early.
     """
     if role == "dev":
         return roles.parse_dev_result(text).parsed
@@ -498,10 +499,9 @@ def dispatch_role(
     cwd: Path | None = None, session_role: str = "", session_index: int = 1,
     stage_name: str = CYCLES_LOG_STAGE_NAME,
 ) -> str:
-    """Real dispatch via `reasona.agent.dispatch`, then read the artifact
-    file the prompt told the role to write -- see that module's own docstring for
-    why the artifact file, not the dispatch return value, is the role's
-    real output.
+    """Real dispatch via `reasona.agent.dispatch`, then read the role's
+    report from its final answer (`_final_answer()`), the channel run-plan's
+    roles use too (docs/ARCHITECTURE.md §3.66, §3.386).
 
     `cwd` overrides the dispatch's working directory (a per-reviewer git
     worktree under concurrent `review_all()` dispatch -- see
@@ -618,14 +618,14 @@ def dispatch_role(
     every call.
 
     Exhausting `_dispatch_attempts()` returns whatever the LAST attempt
-    actually produced -- its exit code and stderr tail if it never wrote an
-    artifact at all, or the artifact's own unparseable text if it wrote one
-    that just never became a readable RESULT block -- so
+    actually produced -- its exit code and stderr tail if it gave no answer
+    at all, or the answer's own unparseable text if it gave one that just
+    never became a readable RESULT block -- so
     `parse_review_result`/`parse_dev_result`'s unparseable fallback (and
     each role wrapper's own `role_status` check) at least carries WHY. The
     caller is the one that turns that into an INCONCLUSIVE abort, never
     this function. Retry continuation is judged on THAT readability, not on
-    the artifact merely existing: a role that wrote a present-but-garbled
+    an answer merely existing: a role that wrote a present-but-garbled
     RESULT block (e.g. a `VERDICT:` line the parser can't read) has not
     answered any more than one that wrote nothing, and must get its
     remaining attempts the same way.
@@ -640,9 +640,7 @@ def dispatch_role(
     prompt and log are worth reading.
 
     `group` is the caller's own `run_artifacts.build_group()` result -- each
-    of the four callers below builds it ahead of its own prompt (the prompt
-    has to reference `group.out` before this function is ever called) and
-    hands the WHOLE group here, rather than `result_path` alone, so this
+    caller builds it and hands the WHOLE group here, so this
     function never rebuilds `log_path`/`prompt_path` from `label`/`cycle` a
     second time. A second, independent rebuild is exactly the drift this
     project's naming scheme (`reasona.run_artifacts.build_group()`)
@@ -775,30 +773,27 @@ def dispatch_role(
             detail = dr.classification.marker or f"{dr.classification.consecutive_empty} consecutive empty/garbled dispatches"
             blocker = AtCapacity if dr.classification.at_capacity else AbortRun
             raise blocker(f"{role} MODEL_UNAVAILABLE at {_spec(model)}: {detail}")
-        if result_path.exists():
-            text = result_path.read_text(encoding="utf-8")
-            if _parsed_ok(role, text):
-                if created_locally:
-                    # This attempt is the one that actually used a locally
-                    # minted id (`resolve_session()` above never saved an
-                    # entry for it) and produced a readable answer --
-                    # `session_id` names a real, now-confirmed conversation.
-                    # Gated on `created_locally`, never on `new_session`'s
-                    # own demotion above: the demotion is evidence the id
-                    # APPEARED in `claude`'s own log, which `muse` gives no
-                    # such promise of, and keying the confirm on it would
-                    # leave every successful `muse` call confirming nothing.
-                    # `dispatch_cwd` is the same directory this call's own
-                    # dispatches ran in -- the reviewer's own worktree under
-                    # concurrent review, `warm_cwd` above already passes it.
-                    agent_dispatch.confirm_session(
-                        model=model, role=session_role, phase=phase, workdir=paths.workdir,
-                        plan_name=paths.plan_name, stage_name=SESSION_STAGE, index=session_index,
-                        session_id=session_id, created_in=dispatch_cwd, half=SESSION_HALF,
-                    )
-                return text
-        else:
-            text = ""
+        text = _final_answer(model, log_path, result_path)
+        if _parsed_ok(role, text):
+            if created_locally:
+                # This attempt is the one that actually used a locally
+                # minted id (`resolve_session()` above never saved an
+                # entry for it) and produced a readable answer --
+                # `session_id` names a real, now-confirmed conversation.
+                # Gated on `created_locally`, never on `new_session`'s
+                # own demotion above: the demotion is evidence the id
+                # APPEARED in `claude`'s own log, which `muse` gives no
+                # such promise of, and keying the confirm on it would
+                # leave every successful `muse` call confirming nothing.
+                # `dispatch_cwd` is the same directory this call's own
+                # dispatches ran in -- the reviewer's own worktree under
+                # concurrent review, `warm_cwd` above already passes it.
+                agent_dispatch.confirm_session(
+                    model=model, role=session_role, phase=phase, workdir=paths.workdir,
+                    plan_name=paths.plan_name, stage_name=SESSION_STAGE, index=session_index,
+                    session_id=session_id, created_in=dispatch_cwd, half=SESSION_HALF,
+                )
+            return text
 
         # A reviewer that exited without a readable result is retried in a new
         # conversation: resumed, one that refused kept refusing until the
@@ -818,6 +813,27 @@ def dispatch_role(
             )
             created_locally = new_session
     return text or f"[dispatch failed] exit={dr.returncode} stderr_tail={dr.stderr_tail}"
+
+
+def _final_answer(model: ResolvedModel, log_path: Path, result_path: Path) -> str:
+    """The role's final answer, kept at `result_path` as the step's artifact.
+
+    A role reports in its response text (docs/ARCHITECTURE.md §3.386), so a
+    file it wrote there itself is not its answer and is removed. An adapter
+    nobody registered (a test double) has no log to extract from; whatever
+    it left at `result_path` stands in for the answer.
+    """
+    provider = _provider_or_none(model.adapter)
+    if provider is None:
+        return result_path.read_text(encoding="utf-8") if result_path.is_file() else ""
+
+    raw = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+    text = provider.extract_result(raw).strip()
+    if text:
+        result_path.write_text(text, encoding="utf-8")
+    else:
+        result_path.unlink(missing_ok=True)
+    return text
 
 
 def _resolve_role_session(
@@ -1223,7 +1239,7 @@ def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
         ),
     )
     prompt = roles.consolidate_prompt(
-        plan_file=str(paths.plan_file), repo_root=str(paths.worktree), result_path=str(group.out), workdir=paths.workdir,
+        plan_file=str(paths.plan_file), repo_root=str(paths.worktree), workdir=paths.workdir,
         profile=paths.profile, advisories=[f.desc for f in _advisory_findings(paths)],
     )
     text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=0, phase="main", session_role=DEV_SESSION_ROLE)
@@ -1269,7 +1285,7 @@ def dev_fix(
     )
     prompt = roles.dev_fix_prompt(
         plan_file=str(paths.plan_file), repo_root=str(paths.worktree), cycle=cycle,
-        blocking=blocking, result_path=str(group.out), workdir=paths.workdir, from_final_review=from_final_review,
+        blocking=blocking, workdir=paths.workdir, from_final_review=from_final_review,
         non_blocking=non_blocking, profile=paths.profile,
     )
     text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=cycle, phase=phase, session_role=DEV_SESSION_ROLE)
@@ -1371,7 +1387,7 @@ def review_all(
         )
         prompt = roles.review_prompt(
             plan_file=str(paths.plan_file), repo_root=str(paths.worktree), cycle=cycle,
-            result_path=str(group.out), workdir=paths.workdir, prior=prior_result, dev_changes=dev_changes,
+            workdir=paths.workdir, prior=prior_result, dev_changes=dev_changes,
             operator_decided=operator_decided, advisories=advisories, profile=paths.profile,
         )
         wt = _make_reviewer_worktree(paths, i) if use_worktrees else None
@@ -1550,7 +1566,7 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
     )
     prompt = roles.final_review_prompt(
         plan_file=str(paths.plan_file), repo_root=str(paths.worktree), pass_number=pass_number,
-        result_path=str(group.out), workdir=paths.workdir, prior=prior, dev_changes=dev_changes,
+        workdir=paths.workdir, prior=prior, dev_changes=dev_changes,
         operator_decided=open_decisions.decided_keys(paths.operator_plan_file.read_text(encoding="utf-8")),
         advisories=[f.desc for f in _advisory_findings(paths)], profile=paths.profile,
     )

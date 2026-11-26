@@ -373,7 +373,6 @@ def _build_role_description(prompt: str, role: str = "reviewer") -> str:
         "removed) directly as your final answer -- do not write it to a "
         "file, say it as your response text -- then stop.",
         role_preamble.role_kind(role),
-        role_preamble.Output.ANSWER,
     )
 
 

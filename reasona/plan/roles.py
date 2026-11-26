@@ -12,8 +12,8 @@ and parsing the RESULT block back, never authoring prose.
 Every prompt embeds the plan-format invariants fence (SINGLE AUTHORITY: the
 fence in `reference/plan-format.md` is the one place those rules are
 written; `plan_format_block()` extracts it rather than restating it here)
-and an explicit instruction to write the RESULT block to a file this
-module then reads back.
+and an instruction to give the RESULT block in the final answer, which
+`orchestrate.dispatch_role()` reads back (docs/ARCHITECTURE.md §3.386).
 """
 
 from __future__ import annotations
@@ -262,7 +262,7 @@ def _advisories_block(advisories: Sequence[str]) -> str:
 
 
 def review_prompt(
-    *, plan_file: str, repo_root: str, cycle: int, result_path: str, workdir: str | Path,
+    *, plan_file: str, repo_root: str, cycle: int, workdir: str | Path,
     profile: str = prompt_profile.DEFAULT_PROFILE, prior: ReviewResult | None = None, dev_changes: str | None = None,
     operator_decided: Sequence[str] = (), advisories: Sequence[str] = (),
 ) -> str:
@@ -272,24 +272,24 @@ def review_prompt(
         confirm_block = _confirm_regression_block(workdir=workdir, profile=profile, prior=prior, dev_changes=dev_changes)
     return role_preamble.prefix(Template(template).substitute(
         plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(),
-        cycle=cycle, result_path=result_path, confirm_regression_block=confirm_block,
+        cycle=cycle, confirm_regression_block=confirm_block,
         operator_decided=_operator_decided(operator_decided), advisories_block=_advisories_block(advisories),
-    ), "review", role_preamble.Output.FILE)
+    ), "review")
 
 
 def consolidate_prompt(
-    *, plan_file: str, repo_root: str, result_path: str, workdir: str | Path,
+    *, plan_file: str, repo_root: str, workdir: str | Path,
     profile: str = prompt_profile.DEFAULT_PROFILE, advisories: Sequence[str] = (),
 ) -> str:
     template = prompt_profile.resolve("consolidate", workdir=workdir, profile=profile)
     return role_preamble.prefix(Template(template).substitute(
-        plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(), result_path=result_path,
+        plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(),
         advisories_block=_advisories_block(advisories),
-    ), "doc", role_preamble.Output.FILE)
+    ), "doc")
 
 
 def reformat_prompt(
-    *, source_file: str, repo_root: str, staging_dir: str, out_dir: str, result_path: str,
+    *, source_file: str, repo_root: str, staging_dir: str, out_dir: str,
     workdir: str | Path, scope: str | None = None, violations: list[str] | None = None,
     profile: str = prompt_profile.DEFAULT_PROFILE,
 ) -> str:
@@ -300,17 +300,17 @@ def reformat_prompt(
         items = "\n".join(f"- {v}" for v in violations)
         violations_block = (
             f"\nYour previous pass left files in {staging_dir} that failed these checks. Fix them there, "
-            f"in place, and write the RESULT block again:\n{items}\n"
+            f"in place, and give the RESULT block again:\n{items}\n"
         )
     return role_preamble.prefix(Template(template).substitute(
         source_file=source_file, repo_root=repo_root, staging_dir=staging_dir, out_dir=out_dir,
         scope_clause=scope_clause, plan_format_block=plan_format_block(),
-        violations_block=violations_block, result_path=result_path,
-    ), "doc", role_preamble.Output.FILE)
+        violations_block=violations_block,
+    ), "doc")
 
 
 def dev_fix_prompt(
-    *, plan_file: str, repo_root: str, cycle: int, blocking: list[Finding], result_path: str,
+    *, plan_file: str, repo_root: str, cycle: int, blocking: list[Finding],
     workdir: str | Path, profile: str = prompt_profile.DEFAULT_PROFILE, from_final_review: bool = False,
     non_blocking: list[str] | None = None,
 ) -> str:
@@ -333,13 +333,13 @@ def dev_fix_prompt(
         )
     return role_preamble.prefix(Template(template).substitute(
         plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(),
-        cycle=cycle, findings_block=findings_block, scope_clause=scope_clause, result_path=result_path,
+        cycle=cycle, findings_block=findings_block, scope_clause=scope_clause,
         non_blocking_block=non_blocking_block,
-    ), "doc", role_preamble.Output.FILE)
+    ), "doc")
 
 
 def final_review_prompt(
-    *, plan_file: str, repo_root: str, pass_number: int, result_path: str, workdir: str | Path,
+    *, plan_file: str, repo_root: str, pass_number: int, workdir: str | Path,
     profile: str = prompt_profile.DEFAULT_PROFILE, prior: ReviewResult | None = None, dev_changes: str | None = None,
     operator_decided: Sequence[str] = (), advisories: Sequence[str] = (),
 ) -> str:
@@ -349,6 +349,6 @@ def final_review_prompt(
         confirm_block = _final_confirm_regression_block(workdir=workdir, profile=profile, prior=prior, dev_changes=dev_changes)
     return role_preamble.prefix(Template(template).substitute(
         plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(),
-        pass_number=pass_number, result_path=result_path, confirm_regression_block=confirm_block,
+        pass_number=pass_number, confirm_regression_block=confirm_block,
         operator_decided=_operator_decided(operator_decided), advisories_block=_advisories_block(advisories),
-    ), "review", role_preamble.Output.FILE)
+    ), "review")

@@ -41,6 +41,7 @@ CHANGES: <one line: what was restructured; anything that could not be carried ov
 BASELINE: <N -- how many PRs/work-units the SOURCE has>
 FILES: <the file names you wrote into the staging directory, comma-separated>
 === END ===
-Write your result EXACTLY to this file (create it, overwrite if present): $result_path
+Give this block exactly as shown at the end of your final answer -- the driver reads it from your
+response text, never from a file.
 RESULT = FAIL only when the source is not a decomposed plan at all (say so in CHANGES) -- authoring
 one is `reasona refine-plan`'s job, not this pass's.

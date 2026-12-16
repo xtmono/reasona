@@ -3169,6 +3169,41 @@ to a file is not read; every `dispatch_role()` double answers through its log), 
 (the review prompt asks for the block in the final answer), `tests/test_role_preamble.py` (every kind
 is told only its final answer is read).
 
+## 3.387 refine-plan honors `reasona stop`
+
+`reasona stop <plan>` wrote its marker (`.reasona/log/dev/<plan>/stop.json`) for any plan, but only run-plan's
+loops read it. refine-plan's convergence loop (`plan.orchestrate.run()`) never did, so a stop aimed at a running
+refine-plan was a no-op: the run went on to its next cycle. The marker also stayed behind, since only
+`orchestrate.run_plan()` clears it, and the plan's next run-plan then stopped at its first boundary for a
+request nobody meant for it. Measured: project-b plan 019 (2026-12-16) -- a stop against a refine-plan
+started on a stale draft left the run in cycle 1 and a `stop.json` waiting for plan 019's run-plan.
+
+What changed:
+
+- **Behavior change:** refine-plan checks the marker at the top of every cycle, the boundary at which the
+  previous cycle has already checkpointed. A plain stop (`ledger.halts_in_flight()`) ends the run with the new
+  outcome `STOPPED`; the dev fix or review in flight finishes first. Example: a stop requested while cycle 0's
+  dev fix runs lets that fix finish, dispatches no cycle-1 review, and reports `STOPPED`. `reasona refine-plan`
+  exits 1, like every outcome other than `CONVERGED`.
+- **Behavior change:** refine-plan removes the marker it honored. It is a single consumer with no units, so
+  the race that made run-plan centralize the clear (`ledger`'s graceful-stop comment) does not arise here.
+- A plain re-run of `refine-plan` resumes from the checkpointed cycle, through the same `state.json` resume
+  every other interruption uses.
+- `stop --drain` and `stop --after-pr` act at run-plan's unit boundary only; refine-plan has none, so it
+  ignores them and leaves the marker for the run-plan it was meant for.
+
+Side effects:
+
+- If a refine-plan and a run-plan of the same plan run at once, a plain stop that refine-plan honors first is
+  removed before run-plan reads it, and run-plan keeps going. The two commands hold different run locks, so
+  this is possible, but no workflow starts run-plan before refine-plan has converged and ship-plan merged.
+- A plain stop left pending from before a refine-plan starts stops that run at its first cycle, the same way a
+  pending stop stops a future run-plan.
+
+Tests: `tests/plan/test_orchestrate.py` (a stop request ends refine-plan at the next cycle boundary and removes
+the marker; a stopped run resumes from its checkpoint; a `--drain` or `--after-pr` request does not end
+refine-plan and stays pending).
+
 ## 4. Directory structure
 
 ```

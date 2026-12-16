@@ -571,15 +571,18 @@ def read_plan_base(workdir: str | Path, plan_name: str) -> str | None:
 # record of WHY the run ended where it did. Every loop that already
 # re-resolves `dev-limits:` fresh at the top of each cycle (`run_plan()`'s
 # per-unit loop, `pr_cycle.run_pr_cycle()`'s review/scan loops,
-# `final_phase.py`'s round/sync/final-audit/ship loops) checks this same
+# `final_phase.py`'s round/sync/final-audit/ship loops, and refine-plan's
+# convergence loop -- `plan.orchestrate.run()`) checks this same
 # marker at that same point instead: the next cycle simply never starts, the
 # in-flight one always finishes and checkpoints normally, and the unit's
 # existing resume machinery picks it back up on a plain re-run -- no new
 # resume logic, this piggybacks on the checkpointing every one of those
 # loops already does for interruption recovery.
 #
-# Every one of those checks only READS `stop_requested()` -- none of them
-# clears it. `orchestrate.run_plan()` is the one place that does, once,
+# Every run-plan check only READS `stop_requested()` -- none of them
+# clears it. refine-plan's loop is the one exception: it is a single
+# consumer with no units, so it removes the marker it honored (§3.387).
+# Within run-plan, `orchestrate.run_plan()` is the one place that does, once,
 # after every unit in THIS run has settled. An earlier version had each
 # consumer clear it the moment it saw one (a genuine one-shot marker), which
 # raced the moment more than one consumer could see it: whichever unit's

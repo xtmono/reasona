@@ -50,7 +50,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from reasona import _shell, config_file, console, cycles_log, final_phase, open_decisions, plan_doc, plan_history, run_artifacts, session_store, worktree
+from reasona import _shell, config_file, console, cycles_log, final_phase, ledger, open_decisions, plan_doc, plan_history, run_artifacts, session_store, worktree
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
@@ -218,7 +218,7 @@ class RunPaths:
 
 @dataclass
 class RunResult:
-    outcome: str  # "CONVERGED" | "INCOMPLETE" | "ABORT" | "BLOCKED"
+    outcome: str  # "CONVERGED" | "INCOMPLETE" | "ABORT" | "BLOCKED" | "STOPPED"
     cycles: int
     reason: str = ""
     final_verdict: str | None = None
@@ -2228,6 +2228,22 @@ def run(
         state_mod.save(st, paths.state_path)
 
         while True:
+            # A plain `reasona stop` (§3.387) ends the run here, between two
+            # cycles: the previous one already checkpointed, so a plain re-run
+            # resumes from it. The marker is removed with it -- left behind,
+            # it would stop the plan's next run-plan at its first boundary.
+            # `--drain`/`--after-pr` act at run-plan's unit boundary alone.
+            if ledger.halts_in_flight(ledger.stop_requested(paths.workdir, paths.plan_name)):
+                ledger.clear_stop(paths.workdir, paths.plan_name)
+                state_mod.save(st, paths.state_path)
+                console.report(paths.plan_name, f"STOPPED -- `reasona stop` honored before cycle {st.cycle}; a plain re-run resumes here")
+                return RunResult(
+                    outcome="STOPPED", cycles=st.cycle, final_verdict=st.verdict or None,
+                    reason=f"`reasona stop` honored before cycle {st.cycle}",
+                    remaining_blocking=st.last_blocking, warnings=run_warnings,
+                    non_blocking_closed=nb_closed_log, paths=paths,
+                    worktree_path=_kept_worktree_path(paths), **result_kwargs,
+                )
             # Re-resolved per cycle, not once at entry -- see `run()`'s own
             # docstring. `st.max_cycles` is re-assigned rather than merely
             # compared so the dashboard and the INCOMPLETE reason below

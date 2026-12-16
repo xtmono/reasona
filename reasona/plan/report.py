@@ -147,6 +147,7 @@ def render(result: RunResult) -> str:
         "INCOMPLETE": "INCOMPLETE: max cycles",
         "ABORT": f"ABORT: {result.reason}",
         "BLOCKED": f"BLOCKED: {result.reason}",
+        "STOPPED": f"STOPPED: {result.reason}",
     }[result.outcome]
     if st and st.reviewers_configured and st.reviewers_answered < st.reviewers_configured:
         # PR 6: a CONVERGED (or INCOMPLETE/ABORT) outcome reached on fewer

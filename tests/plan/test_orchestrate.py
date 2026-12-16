@@ -5478,3 +5478,73 @@ def test_run_aborts_before_any_dispatch_when_the_profile_lacks_a_role(tmp_path, 
     assert result.outcome == "ABORT"
     assert "house-plan" in result.reason
     assert prompts == []
+
+
+def _stop_plan_run(tmp_path, monkeypatch, *, stop_mode=None, after_pr=None):
+    """A run whose cycle-0 review FAILs and whose cycle-0 dev fix files a
+    `reasona stop` request mid-dispatch, the way an operator in another
+    terminal would. Returns the run's result, the review cycles dispatched
+    and the plan path."""
+    from reasona import ledger
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    review_cycles = []
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-"):
+            review_cycles.append(cycle)
+            return review_fail("missing a negative test", ref=f"{plan}:9") if cycle == 0 else REVIEW_PASS
+        if role == "dev" and label == "dev" and cycle == 0:
+            kwargs = {"mode": stop_mode} if stop_mode else {}
+            ledger.request_stop(tmp_path, plan.stem, targets=after_pr, **kwargs)
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    return result, review_cycles, plan
+
+
+def test_a_stop_request_ends_refine_plan_at_the_next_cycle_boundary(tmp_path, monkeypatch):
+    """`reasona stop` against a plan refine-plan is converging: the dev fix
+    in flight finishes and checkpoints, no further review is dispatched,
+    and the run ends STOPPED. The marker it honored is removed, so a later
+    run-plan of the same plan does not stop on it."""
+    from reasona import ledger
+
+    result, review_cycles, plan = _stop_plan_run(tmp_path, monkeypatch)
+
+    assert result.outcome == "STOPPED"
+    assert result.cycles == 1
+    assert review_cycles == [0]
+    assert ledger.stop_requested(tmp_path, plan.stem) is None
+    assert "STOPPED" in plan_report.render(result)
+
+
+def test_a_stopped_refine_plan_resumes_from_its_checkpoint(tmp_path, monkeypatch):
+    """A plain re-run after a STOPPED run picks up at the cycle it stopped
+    at -- cycle 1's review -- rather than starting the loop over."""
+    result, review_cycles, plan = _stop_plan_run(tmp_path, monkeypatch)
+    assert result.outcome == "STOPPED"
+
+    resumed = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+
+    assert resumed.outcome == "CONVERGED"
+    assert review_cycles == [0, 1]
+
+
+@pytest.mark.parametrize("stop_kwargs", [{"stop_mode": "drain"}, {"after_pr": ["1"]}])
+def test_a_unit_boundary_stop_request_does_not_end_refine_plan(tmp_path, monkeypatch, stop_kwargs):
+    """`stop --drain` and `stop --after-pr` act at run-plan's unit boundary
+    alone (`ledger.halts_in_flight()`), which refine-plan has none of: the
+    run converges and leaves the marker for the run-plan it was meant for."""
+    from reasona import ledger
+
+    if "stop_mode" in stop_kwargs:
+        stop_kwargs = {"stop_mode": ledger.StopMode.DRAIN}
+    result, review_cycles, plan = _stop_plan_run(tmp_path, monkeypatch, **stop_kwargs)
+
+    assert result.outcome == "CONVERGED"
+    assert review_cycles == [0, 1]
+    assert ledger.stop_requested(tmp_path, plan.stem) is not None

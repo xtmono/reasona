@@ -87,14 +87,17 @@ Ctrl-C, or a `kill` of reasona itself, stops every command at once and
 takes the agents it started down with it -- each runs in a session of its
 own, which no signal to reasona reaches, so they used to keep running.
 
-To stop a running (or future) `run-plan` gracefully -- instead of watching
+To stop a running (or future) `run-plan` or `refine-plan` gracefully -- instead of watching
 its logs and killing the process, which can cut a dispatch off mid-turn --
 run `reasona stop docs/plans/<plan>.md --workdir .` from another
 terminal. It only leaves a marker every cycle/unit boundary already checks
 (the same points that re-read `reasona.yml` live), so the in-flight
 dispatch always finishes and checkpoints normally; nothing is killed. A
 plain re-run of `run-plan` afterward resumes exactly where it stopped, the
-same as any other interruption. `--clear` cancels a pending request instead
+same as any other interruption. refine-plan honors a plain stop between two
+review cycles, ends `STOPPED`, removes the marker, and a plain re-run of
+`refine-plan` resumes from that cycle; `--after-pr` and `--drain` act at
+run-plan's unit boundary only, so refine-plan ignores them. `--clear` cancels a pending request instead
 of making one. With no `--after-pr`, the stop is unconditional -- the next
 cycle/unit boundary anywhere honors it. `stop --after-pr <index>[,...]`
 scopes it instead: the named unit(s) and everything they depend on are left

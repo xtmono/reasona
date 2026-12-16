@@ -767,8 +767,9 @@ def _audit_decisions(workdir: Path, plan_name: str, plan_file: str) -> plan_hist
 
 
 def _cmd_stop(args: argparse.Namespace) -> int:
-    """Requests (or cancels) a graceful stop of a `run-plan` that may
-    currently be running against this same plan -- see `ledger.
+    """Requests (or cancels) a graceful stop of a `run-plan` or
+    `refine-plan` that may currently be running against this same plan --
+    refine-plan honors a plain stop only (§3.387) -- see `ledger.
     request_stop()`'s own module comment for the mechanism. Does not touch
     any process directly; it only leaves a marker every one of `run_plan()`'s
     own cycle-boundary checks reads fresh, so this exits immediately whether
@@ -827,7 +828,7 @@ def _cmd_stop(args: argparse.Namespace) -> int:
     else:
         print(
             f"reasona: stop requested for {plan_name!r} -- honored at the next "
-            "cycle/unit boundary a running (or future) run-plan checks, not immediately"
+            "cycle/unit boundary a running (or future) run-plan or refine-plan checks, not immediately"
         )
     return 0
 
@@ -1202,7 +1203,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_stop = sub.add_parser(
         "stop",
-        help="Request a running run-plan to stop gracefully at its next cycle/unit boundary",
+        help="Request a running run-plan or refine-plan to stop gracefully at its next cycle/unit boundary",
     )
     p_stop.add_argument("plan_file", help="Path to the same plan document run-plan was given")
     p_stop.add_argument("--workdir", default=None, help="Target repository root, resolved to an absolute path (default: cwd)")

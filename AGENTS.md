@@ -3,8 +3,8 @@
 Read `docs/ARCHITECTURE.md` before starting any work. Every agent uses this
 file — there is no tool-specific entry point.
 
-It is the **single source of truth** for this project's design, dispatch
-contract, and cycle-gate behavior.
+It is the overview of this project's design. The reasoning behind each behavior,
+including the dispatch contract and cycle-gate behavior, is in `docs/decisions/`.
 
 If any instruction conflicts with other files, `docs/ARCHITECTURE.md` takes
 precedence.
@@ -14,17 +14,18 @@ Read `CONTRIBUTING.md` for this repository's issue/PR/commit conventions.
 ## Repository rules
 
 - reasona is a general-purpose tool. Code, prompts, and reference files carry no target repository's
-  rules, lists, section numbers, or name. A measured source cited in `docs/ARCHITECTURE.md`
-  ("project-e plan 66-4 pr-48") is the exception.
+  rules, lists, section numbers, or name. A measured example in a document or comment describes its
+  source generically ("a Rust repository with 40 PR units"), never by name.
 - A change may alter an existing behavior when it has to. Explain to the developer, a person, what it
   alters and every side effect that follows, and state the altered behavior in its
-  `docs/ARCHITECTURE.md` section; a behavior change left unexplained is a defect. A change to prompt or
+  decision record; a behavior change left unexplained is a defect. A change to prompt or
   plan-format text names the roles that read it, and one that can move an LLM verdict is measured
   before it lands.
 - Docs describe the current behavior; a sentence the code no longer matches is fixed in the same
-  change. An earlier `docs/ARCHITECTURE.md` §3 section is a decision record and is not rewritten.
-- A behavior change adds a `docs/ARCHITECTURE.md` §3.N section: the problem, the change, and a
-  `Tests:` line naming the tests.
+  change. A record under `docs/decisions/` describes the code at the time of its decision and is not
+  rewritten. `docs/ARCHITECTURE.md` and the user docs are rewritten freely.
+- A behavior change adds a record `docs/decisions/3.N-<slug>.md` and a row in
+  `docs/decisions/README.md`: the problem, the change, and a `Tests:` line naming the tests.
 - A defect-free change comes before a faster one.
 - Test-first development done directly in this repository runs the tests for what it touched while
   editing, and the whole suite once before each commit: `python -m pytest -q -n auto`. A reasona

@@ -1,0 +1,21 @@
+# What `csharp-dev` supplies to the shared role templates (../../templates/).
+# Every profile gives every name; one with nothing to add gives "".
+# It covers C# on .NET.
+example_must_fix: "src/App/Sessions/SessionService.cs:142 RotateToken"
+example_advisory: "src/App/Config/TtlParser.cs:88 ParseTtl"
+
+# bugbot: defect forms particular to the language, beyond the general list.
+language_defects: |
+  These C# forms count as defects too: an async void method outside an
+  event handler, a `Task` neither awaited nor observed, `.Result` or
+  `.Wait()` on a task where a deadlock is possible, an `IDisposable`
+  created without `using`, a nullable reference dereferenced after a
+  null-forgiving `!`, and an `HttpClient` created per request.
+
+# bugbot, compliance: how the language spells a weakened check.
+weakened_checks: |
+  In C# these include `[Fact(Skip = ...)]`, `[Ignore]` or
+  `[Explicit]` on a test that used to run, a `#pragma warning disable`
+  or a `[SuppressMessage]` added to silence an analyzer, a warning
+  removed from `TreatWarningsAsErrors` or added to `NoWarn`, and an
+  analyzer rule lowered in `.editorconfig`.

@@ -1,0 +1,20 @@
+# What `ruby-dev` supplies to the shared role templates (../../templates/).
+# Every profile gives every name; one with nothing to add gives "".
+# It covers Ruby, with or without Rails.
+example_must_fix: "app/services/session_service.rb:142 rotate_token"
+example_advisory: "app/models/ttl_parser.rb:88 parse_ttl"
+
+# bugbot: defect forms particular to the language, beyond the general list.
+language_defects: |
+  These Ruby forms count as defects too: `rescue Exception` or a bare
+  `rescue` that swallows the error, a method called on a value that can
+  be `nil` without `&.` or a check, a database query run once per record
+  in a loop, SQL or a shell command built by string interpolation,
+  request parameters passed to a model without strong parameters, and a
+  mutable constant changed at runtime.
+
+# bugbot, compliance: how the language spells a weakened check.
+weakened_checks: |
+  In Ruby these include `skip`, `pending` or `xit` on a test that used to
+  run, a spec excluded by a tag or a pattern, a `# rubocop:disable`
+  comment, and a new entry in `.rubocop_todo.yml`.

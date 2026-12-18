@@ -1,0 +1,22 @@
+# What `kotlin-dev` supplies to the shared role templates (../../templates/).
+# Every profile gives every name; one with nothing to add gives "".
+# It covers Kotlin on the JVM and on Android.
+example_must_fix: "app/src/main/java/app/session/SessionRepository.kt:142 rotateToken"
+example_advisory: "app/src/main/java/app/config/TtlParser.kt:88 parseTtl"
+
+# bugbot: defect forms particular to the language, beyond the general list.
+language_defects: |
+  These Kotlin forms count as defects too: a `!!` on a value that can be
+  null, a coroutine launched in GlobalScope or in a scope that outlives
+  its screen, blocking I/O or a database call on the main thread, a
+  `CancellationException` caught and not rethrown, an Activity, Fragment
+  or View held by a ViewModel, a singleton or a static field, and a
+  `lateinit` property read before it is set.
+
+# bugbot, compliance: how the language spells a weakened check.
+weakened_checks: |
+  In Kotlin these include `@Ignore` from `kotlin.test`, or JUnit's
+  disable annotation, on a test that used to run, a `@Suppress` added to
+  silence a compiler or lint warning, a new entry in the Android
+  lint baseline or the detekt baseline, and a rule turned off in the
+  detekt or ktlint configuration.

@@ -144,7 +144,7 @@ reasona/
 │   │   ├── exhaustion.py     waits out a dispatch that failed on something time clears
 │   │   ├── worktree_guard.py detects and reverts a change a read-only role left in its worktree
 │   │   └── providers/        one module per CLI (agy, claude, codex, cursor, muse, ocr, omp, opencode), base.py, registry.py
-│   ├── reference/            packaged prompts/<profile>/ (go-dev, node-dev, php-dev, python-dev, rust-dev) + templates/<role>.md
+│   ├── reference/            packaged prompts/<profile>/ (one per language) + templates/<role>.md
 │   └── plan/                 the former standalone reasona-plan, merged in whole (Appendix A) — `reasona refine-plan`, `reasona make-prd`
 │       ├── orchestrate.py    dev↔review(s)↔final-audit convergence loop over ONE plan document (no PR units, no worktrees per unit)
 │       ├── roles.py          prompt builders (file-based templates) + RESULT-block parsers

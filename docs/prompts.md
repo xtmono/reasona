@@ -15,8 +15,8 @@ reasona/reference/templates/<role>.md                packaged default, one body 
   + reference/prompts/<profile>/fragments.yaml       filled with what the profile supplies
 ```
 
-Precedence is per file, not per profile directory. Only `python-dev`,
-`rust-dev`, `go-dev`, `node-dev` and `php-dev` ship packaged; a repo naming any other profile with neither
+Precedence is per file, not per profile directory. Only the packaged profiles (table below) ship
+with the install; a repo naming any other profile with neither
 layer configured gets `None` for that role and the cycle aborts rather
 than silently sliding onto a packaged default it never asked for. Drop a
 file at `<workdir>/.reasona/prompts/rust-dev/<role>.md` (or the global
@@ -64,9 +64,24 @@ refused at compile time — split it or set `profile:` explicitly.
 
 ## `prompts/<profile>/*.md` — role prompts
 
-`python-dev` (the default), `rust-dev`, `go-dev`, `node-dev` (JavaScript and TypeScript) and
-`php-dev` ship packaged; any
-other name missing from all three layers means `resolve_prompt` returns
+These profiles ship packaged. `python-dev` is the default; `reasona prompts` lists them too.
+
+| Language | Profile |
+|---|---|
+| Python | `python-dev` |
+| JavaScript, TypeScript (Node.js) | `node-dev` |
+| Java | `java-dev` |
+| Kotlin (JVM, Android) | `kotlin-dev` |
+| C# | `csharp-dev` |
+| C, C++ | `cpp-dev` |
+| Go | `go-dev` |
+| Rust | `rust-dev` |
+| PHP | `php-dev` |
+| Ruby | `ruby-dev` |
+| Swift (iOS, macOS) | `swift-dev` |
+| Elixir | `elixir-dev` |
+
+Any other name missing from all three layers means `resolve_prompt` returns
 `None` and the cycle aborts. A profile of your own needs 5 files: `review.md`, `recheck.md`,
 `bugbot.md`, `compliance.md`, `final_audit.md`.
 

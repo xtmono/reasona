@@ -9,8 +9,8 @@ mkdir -p ~/.reasona
 curl -fsSL https://raw.githubusercontent.com/xtmono/reasona/main/examples/reasona.yml.example \
   -o ~/.reasona/reasona.yml      # or: cp <reasona-clone>/examples/reasona.yml.example ~/.reasona/reasona.yml
 ```
-No prompts copy step -- `python-dev`, `rust-dev`, `go-dev`, `node-dev` and `php-dev` ship packaged with
-the install. Put a `<profile>/<role>.md` here only to override the packaged
+No prompts copy step -- one profile per supported language ships packaged with the install
+([list](prompts.md)). Put a `<profile>/<role>.md` here only to override the packaged
 default globally.
 
 ### `reasona.yml` — per-role models

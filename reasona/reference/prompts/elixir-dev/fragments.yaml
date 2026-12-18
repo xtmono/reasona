@@ -1,0 +1,19 @@
+# What `elixir-dev` supplies to the shared role templates (../../templates/).
+# Every profile gives every name; one with nothing to add gives "".
+# It covers Elixir, with or without Phoenix.
+example_must_fix: "lib/app/session/token.ex:142 rotate_token/1"
+example_advisory: "lib/app/config/ttl.ex:88 parse_ttl/1"
+
+# bugbot: defect forms particular to the language, beyond the general list.
+language_defects: |
+  These Elixir forms count as defects too: a process started outside a
+  supervision tree, a GenServer.call that can time out with no handling,
+  a `with` or `case` that drops an `{:error, _}` result, an atom created
+  from user input, a query run once per record in `Enum.map`, and a
+  long-running call made inside a GenServer callback.
+
+# bugbot, compliance: how the language spells a weakened check.
+weakened_checks: |
+  In Elixir these include `@tag :skip` or `@moduletag :skip` on a test
+  that used to run, a tag added to `exclude:` in `test_helper.exs`, a
+  `# credo:disable` comment, and a check turned off in `.credo.exs`.

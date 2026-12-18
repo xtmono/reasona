@@ -1,0 +1,20 @@
+# What `swift-dev` supplies to the shared role templates (../../templates/).
+# Every profile gives every name; one with nothing to add gives "".
+# It covers Swift on iOS and macOS.
+example_must_fix: "Sources/App/Session/SessionStore.swift:142 rotateToken"
+example_advisory: "Sources/App/Config/TtlParser.swift:88 parseTtl"
+
+# bugbot: defect forms particular to the language, beyond the general list.
+language_defects: |
+  These Swift forms count as defects too: a force unwrap or `try!` on a
+  value that can fail, a closure that captures `self` strongly and forms
+  a retain cycle, UI updated off the main actor, a data race that
+  `Sendable` or actor isolation should prevent, a `Task` whose error is
+  never observed, and a delegate held strongly.
+
+# bugbot, compliance: how the language spells a weakened check.
+weakened_checks: |
+  In Swift these include `XCTSkip` or `.disabled` on a test that used to
+  run, an `XCTExpectFailure` around an assertion that used to pass, a
+  test removed from the scheme or the test plan, and a
+  `// swiftlint:disable` comment.

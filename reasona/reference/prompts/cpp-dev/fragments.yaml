@@ -1,0 +1,22 @@
+# What `cpp-dev` supplies to the shared role templates (../../templates/).
+# Every profile gives every name; one with nothing to add gives "".
+# It covers C and C++.
+example_must_fix: "src/session/token.cpp:142 rotate_token"
+example_advisory: "src/config/ttl.cpp:88 parse_ttl"
+
+# bugbot: defect forms particular to the language, beyond the general list.
+language_defects: |
+  These C and C++ forms count as defects too: a use after free or a
+  double free, a read or write past a buffer's end, an uninitialized
+  variable, an integer overflow or a signed and unsigned mix in a size
+  computation, a raw `new` or `malloc` without a matching release on
+  every path, an iterator or reference used after its container changed,
+  a data race on shared state, and undefined behavior from a null or
+  dangling pointer.
+
+# bugbot, compliance: how the language spells a weakened check.
+weakened_checks: |
+  In C and C++ these include `GTEST_SKIP()` or a `DISABLED_` prefix on a
+  test that used to run, a test removed from the CMake or CTest list, a
+  `// NOLINT` comment, a sanitizer turned off, and a warning flag such
+  as `-Werror` or `-Wall` removed from the build.

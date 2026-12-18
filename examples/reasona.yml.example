@@ -42,9 +42,9 @@ plan-models:                       # refine-plan
   review: claude:opus:high         # reads it against the codebase; comma-separate to fan out
   final_audit: claude:opus:high    # the closing pass over the converged document
 
-# Which prompt profile the roles get. One name: a shipped one (`python-dev`,
-# `rust-dev`, `go-dev`, `node-dev`, `php-dev`) or a directory of your own under
-# `.reasona/prompts/<name>/`.
+# Which prompt profile the roles get. One name: a shipped one (`reasona prompts`
+# lists them: `python-dev`, `node-dev`, `java-dev`, ...) or a directory of your
+# own under `.reasona/prompts/<name>/`.
 dev-profile: python-dev
 
 # A repository with more than one language picks the profile per PR unit: each

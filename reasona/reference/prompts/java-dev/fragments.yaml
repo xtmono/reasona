@@ -1,0 +1,22 @@
+# What `java-dev` supplies to the shared role templates (../../templates/).
+# Every profile gives every name; one with nothing to add gives "".
+# It covers Java 17 and later, with or without Spring.
+example_must_fix: "src/main/java/app/session/SessionService.java:142 rotateToken"
+example_advisory: "src/main/java/app/config/TtlParser.java:88 parseTtl"
+
+# bugbot: defect forms particular to the language, beyond the general list.
+language_defects: |
+  These Java forms count as defects too: a stream, connection or lock
+  opened outside try-with-resources or a `finally`, `==` used on
+  `String` or boxed numbers, an `Optional.get()` with no presence check,
+  a caught exception that is swallowed or rethrown without its cause, a
+  shared mutable field read and written from several threads without
+  synchronization, and an `equals` overridden without `hashCode`.
+
+# bugbot, compliance: how the language spells a weakened check.
+weakened_checks: |
+  In Java these include `@Disabled`, or JUnit 4's `@Ignore`, on a test
+  that used to run, an `assumeTrue` that quietly skips it, a test class
+  excluded in the `maven-surefire-plugin` or Gradle test configuration,
+  a `@SuppressWarnings` added to silence a finding, and a rule removed
+  from the Checkstyle, PMD or SpotBugs configuration.

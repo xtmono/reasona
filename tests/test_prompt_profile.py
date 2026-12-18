@@ -5,7 +5,10 @@ from reasona.prompt_profile import available_profiles, resolve_profile_name, res
 
 #: Spelled out, not read back from the package: a profile that stopped
 #: shipping must fail here.
-PACKAGED = ["rust-dev", "python-dev", "go-dev", "node-dev", "php-dev"]
+PACKAGED = [
+    "rust-dev", "python-dev", "go-dev", "node-dev", "php-dev",
+    "java-dev", "kotlin-dev", "csharp-dev", "cpp-dev", "ruby-dev", "swift-dev", "elixir-dev",
+]
 
 
 def test_default_profile_when_nothing_set():
@@ -116,7 +119,9 @@ def test_bot_prompts_reject_a_fix_that_weakens_a_check(profile, role):
 #: to the rule above, and what must not leak into another profile's prompt.
 SKIP_SPELLING = {
     "rust-dev": "#[ignore]", "python-dev": "pytest.mark.skip", "go-dev": "t.Skip", "node-dev": "it.skip",
-    "php-dev": "markTestSkipped",
+    "php-dev": "markTestSkipped", "java-dev": "@Disabled", "kotlin-dev": "kotlin.test",
+    "csharp-dev": "[Fact(Skip", "cpp-dev": "GTEST_SKIP", "ruby-dev": "pending", "swift-dev": "XCTSkip",
+    "elixir-dev": "@tag :skip",
 }
 
 
@@ -362,24 +367,34 @@ def test_a_profile_map_layer_wins_whole_block_not_entry_by_entry():
 ROLES = ("review", "recheck", "bugbot", "compliance", "final_audit")
 
 
+#: The example finding each profile shows its reviewers, in its own language's shape.
+EXAMPLE_FINDING = {
+    "rust-dev": "src/session.rs:142 rotate_token",
+    "python-dev": "reasona/squash.py:142 guard",
+    "go-dev": "internal/session/token.go:142 rotateToken",
+    "node-dev": "src/session.js:142 rotateToken",
+    "php-dev": "app/Services/SessionService.php:142 rotateToken",
+    "java-dev": "src/main/java/app/session/SessionService.java:142 rotateToken",
+    "kotlin-dev": "app/src/main/java/app/session/SessionRepository.kt:142 rotateToken",
+    "csharp-dev": "src/App/Sessions/SessionService.cs:142 RotateToken",
+    "cpp-dev": "src/session/token.cpp:142 rotate_token",
+    "ruby-dev": "app/services/session_service.rb:142 rotate_token",
+    "swift-dev": "Sources/App/Session/SessionStore.swift:142 rotateToken",
+    "elixir-dev": "lib/app/session/token.ex:142 rotate_token/1",
+}
+
+
+@pytest.mark.parametrize("profile", PACKAGED)
 @pytest.mark.parametrize("role", ROLES)
-def test_a_packaged_prompt_shows_its_own_profiles_example_paths(role):
+def test_a_packaged_prompt_shows_its_own_profiles_example_paths(profile, role):
     """The example finding is the part a profile owns: a reviewer shown
     another language's paths copies their shape."""
-    rust = resolve_prompt(role, profile="rust-dev")
-    python = resolve_prompt(role, profile="python-dev")
-    go = resolve_prompt(role, profile="go-dev")
+    text = resolve_prompt(role, profile=profile)
 
-    assert "src/session.rs:142 rotate_token" in rust and "reasona/squash.py" not in rust
-    assert "reasona/squash.py:142 guard" in python and "src/session.rs" not in python
-    assert "internal/session/token.go:142 rotateToken" in go
-    assert "src/session.rs" not in go and "reasona/squash.py" not in go
-    node = resolve_prompt(role, profile="node-dev")
-    assert "src/session.js:142 rotateToken" in node
-    assert "src/session.rs" not in node and "internal/session/token.go" not in node
-    php = resolve_prompt(role, profile="php-dev")
-    assert "app/Services/SessionService.php:142 rotateToken" in php
-    assert "src/session.js" not in php and "reasona/squash.py" not in php
+    assert EXAMPLE_FINDING[profile] in text
+    for other, finding in EXAMPLE_FINDING.items():
+        if other != profile:
+            assert finding.split(":")[0] not in text, f"{profile} {role} shows {other}'s path"
 
 
 @pytest.mark.parametrize("profile", PACKAGED)
@@ -418,6 +433,31 @@ def test_php_bugbot_names_loose_comparison_defects_and_nothing_else_does():
         assert "without its strict flag" not in resolve_prompt(role, profile="php-dev")
 
 
+#: A defect form only one profile's bugbot hunts, per profile added after Go,
+#: Node.js and PHP (those three have their own tests above and below).
+DEFECT_MARKER = {
+    "java-dev": "try-with-resources",
+    "kotlin-dev": "GlobalScope",
+    "csharp-dev": "async void",
+    "cpp-dev": "use after free",
+    "ruby-dev": "rescue Exception",
+    "swift-dev": "retain cycle",
+    "elixir-dev": "GenServer.call",
+}
+
+
+@pytest.mark.parametrize("profile", sorted(DEFECT_MARKER))
+def test_bugbot_alone_names_its_languages_defect_forms(profile):
+    marker = DEFECT_MARKER[profile]
+    assert marker in resolve_prompt("bugbot", profile=profile)
+
+    for other in PACKAGED:
+        if other != profile:
+            assert marker not in resolve_prompt("bugbot", profile=other), f"{other} carries {marker}"
+    for role in ("review", "recheck", "compliance", "final_audit"):
+        assert marker not in resolve_prompt(role, profile=profile)
+
+
 def test_go_bugbot_names_go_defect_forms_and_nothing_else_does():
     """The defect list is Go's, and bugbot's: the hunt for them belongs to
     one role of one profile."""
@@ -437,6 +477,13 @@ WEAKENING_SPELLINGS = {
     "go-dev": ("_test.go", "//nolint", ".golangci.yml"),
     "node-dev": ("describe.skip", ".only", "testPathIgnorePatterns", "eslint-disable", "@ts-ignore"),
     "php-dev": ("markTestIncomplete", "phpunit.xml", "@phpstan-ignore", "phpcs:ignore"),
+    "java-dev": ("assumeTrue", "@SuppressWarnings", "maven-surefire-plugin"),
+    "kotlin-dev": ("detekt", "ktlint", "lint baseline"),
+    "csharp-dev": ("#pragma warning disable", "[SuppressMessage", "TreatWarningsAsErrors"),
+    "cpp-dev": ("DISABLED_", "NOLINT", "-Werror"),
+    "ruby-dev": ("rubocop:disable", ".rubocop_todo.yml"),
+    "swift-dev": ("XCTExpectFailure", "swiftlint:disable", ".disabled"),
+    "elixir-dev": ("@moduletag :skip", "credo:disable", "exclude:"),
 }
 
 

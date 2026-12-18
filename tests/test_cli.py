@@ -1,4 +1,5 @@
 import json
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -2101,3 +2102,53 @@ def test_bad_read_only_paths_do_not_keep_a_run_from_being_stopped(tmp_path):
     assert main(["stop", str(plan), "--workdir", str(workdir)]) == 0
 
     assert ledger.stop_requested(workdir, "plan")
+
+
+# --- a relative PWD inherited from the launching shell ---
+
+def _repo_with_post_checkout_hook(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"],
+        cwd=repo, check=True,
+    )
+    hook = repo / ".git" / "hooks" / "post-checkout"
+    hook.write_text(f"#!/bin/sh\necho ran >> {tmp_path / 'hook.log'}\n")
+    hook.chmod(0o755)
+    return repo
+
+
+def test_main_makes_a_relative_pwd_absolute(tmp_path, monkeypatch):
+    """A tmux shell started with `-c <dir>` can export `PWD=.`. git trusts
+    `$PWD` when it names the current directory, which `.` always does, so
+    it computed `./.git` and ran a new worktree's post-checkout hook as
+    `./.git/hooks/post-checkout` from inside the worktree, where `.git` is
+    a file."""
+    import os
+
+    from reasona import worktree
+
+    repo = _repo_with_post_checkout_hook(tmp_path)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("PWD", ".")
+
+    with pytest.raises(SystemExit):
+        main(["--version"])
+
+    assert os.environ["PWD"] == os.getcwd()
+    worktree._create_worktree_or_raise(repo, repo / ".worktrees" / "p" / "pr-1", "b1", "HEAD", "pr-1")
+    assert (tmp_path / "hook.log").read_text() == "ran\n"
+
+
+def test_main_leaves_an_absolute_pwd_alone(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PWD", "/somewhere/else")
+
+    with pytest.raises(SystemExit):
+        main(["--version"])
+
+    assert os.environ["PWD"] == "/somewhere/else"

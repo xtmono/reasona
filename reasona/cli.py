@@ -35,6 +35,7 @@ worktree/cycle-0 was already set up by hand.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -1403,6 +1404,23 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _absolute_pwd() -> None:
+    """Replace a relative `PWD` with the real working directory, so every
+    child process inherits an absolute one.
+
+    A shell started by `tmux new-session -c <dir>` can export `PWD=.`. git
+    takes `$PWD` as its working directory whenever it names the current
+    one, which `.` always does. `git worktree add` then ran the new
+    worktree's post-checkout hook as `./.git/hooks/post-checkout` from
+    inside that worktree, where `.git` is a file, and failed. An absolute
+    `PWD` naming another directory is left alone: git checks it and falls
+    back to the real one."""
+    pwd = os.environ.get("PWD")
+    if pwd is None or os.path.isabs(pwd):
+        return
+    os.environ["PWD"] = os.getcwd()
+
+
 def _apply_env(args: argparse.Namespace) -> str:
     """Set `env:` in this process's environment, before the command reads
     any of it, so every agent, gate, hook and `git`/`gh` call inherits it.
@@ -1464,6 +1482,7 @@ def main(argv: list[str] | None = None) -> int:
     from reasona import build_info, config_file, console
     from reasona.agent import runner
 
+    _absolute_pwd()
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

@@ -16,7 +16,7 @@ Without [uv](https://docs.astral.sh/uv/): `pip install git+https://github.com/xt
 
 ## 2. Run a sample
 
-Pick a language in [`examples/`](../examples/README.md): `python`, `node`, `rust` or `go`.
+Pick a language in [`examples/`](../examples/README.md): `python`, `node`, `rust`, `go` or `php`.
 
 ```bash
 git clone https://github.com/xtmono/reasona
@@ -42,7 +42,7 @@ reasona develops, reviews and scans the plan's two PR units, each in its own wor
 
    ```yaml
    # .reasona/reasona.yml
-   dev-profile: python-dev        # python-dev, node-dev, rust-dev or go-dev
+   dev-profile: python-dev        # python-dev, node-dev, rust-dev, go-dev or php-dev
    ci:
      fast: "make test"            # runs after every fix; a failure sends the fix back
    ```

@@ -1,0 +1,3 @@
+dev-profile: php-dev
+ci:
+  fast: "composer install --quiet --no-interaction && vendor/bin/phpunit"

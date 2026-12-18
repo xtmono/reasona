@@ -1170,7 +1170,7 @@ def test_stop_after_pr_rejects_an_unknown_index_without_writing_anything(tmp_pat
     assert ledger.stop_requested(workdir, "plan") is None
 
 
-def test_stop_after_pr_rejects_naming_only_one_branch_of_a_fork(tmp_path):
+def test_stop_after_pr_rejects_naming_only_one_branch_of_a_fork(tmp_path, capsys):
     """Same rule `--until-pr` enforces (`orchestrate.resolve_named_pr_
     closure()`, shared): pr-2 and pr-3 both depend on pr-1 but not on each
     other -- naming only pr-2 leaves pr-3 half-decided."""
@@ -1185,6 +1185,7 @@ def test_stop_after_pr_rejects_naming_only_one_branch_of_a_fork(tmp_path):
 
     assert rc == 1
     assert ledger.stop_requested(workdir, "plan") is None
+    assert "--skip-pr" not in capsys.readouterr().err, "stop has no --skip-pr to suggest"
 
 
 def test_stop_without_after_pr_is_unconditional(tmp_path):

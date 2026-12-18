@@ -1644,6 +1644,23 @@ def test_until_pr_naming_only_one_branch_of_a_fork_raises(tmp_path):
         _run(tmp_path, cycle_fn, ship_fn, until_pr=["2"])
 
 
+def test_until_pr_half_named_error_suggests_skipping_the_stray_branch(tmp_path):
+    cycle_fn, ship_fn = _recorder()
+    with pytest.raises(PlanError, match=r"--skip-pr 3"):
+        _run(tmp_path, cycle_fn, ship_fn, until_pr=["2"])
+
+
+def test_until_pr_half_named_error_names_only_the_stray_branch_s_root(tmp_path):
+    """pr-4 depends on pr-3: skipping pr-3 drops pr-4 too, so the hint
+    names pr-3 alone."""
+    plan = MIXED_PLAN.replace(
+        "---\n\n", '  - index: 4\n    title: "four"\n    depends_on: [3]\n---\n\n', 1,
+    ) + "\n## PR 4: four\n\n- [ ] x\n"
+    cycle_fn, ship_fn = _recorder()
+    with pytest.raises(PlanError, match=r"--skip-pr 3\.$"):
+        _run(tmp_path, cycle_fn, ship_fn, plan=plan, until_pr=["2"])
+
+
 def test_until_pr_naming_every_branch_of_a_fork_succeeds(tmp_path):
     cycle_fn, ship_fn = _recorder()
     result = _run(tmp_path, cycle_fn, ship_fn, until_pr=["2", "3"])

@@ -796,7 +796,9 @@ def _weakly_connected_components(units: list[UnitPlan]) -> list[set[str]]:
     return components
 
 
-def resolve_named_pr_closure(units: list[UnitPlan], targets: list[str], *, flag_name: str) -> set[str]:
+def resolve_named_pr_closure(
+    units: list[UnitPlan], targets: list[str], *, flag_name: str, skip_flag: str | None = None,
+) -> set[str]:
     """Shared validation for `run_plan()`'s own `until_pr` and `reasona
     stop --after-pr`: every named unit's transitive `depends_on` closure
     (the named units themselves included), with `--until-pr`'s own branch
@@ -806,7 +808,9 @@ def resolve_named_pr_closure(units: list[UnitPlan], targets: list[str], *, flag_
     rejected outright rather than guessed at. `flag_name` only changes the
     wording of the two errors below, so `stop --after-pr`'s CLI-time
     validation (`cli._cmd_stop()`) reports the flag a caller actually
-    typed, not a hardcoded `--until-pr`.
+    typed, not a hardcoded `--until-pr`. `skip_flag`, when the caller has
+    one (`resolve_run_scope()`'s `--skip-pr`), adds it to the half-named
+    branch error as the way to leave that branch out on purpose.
 
     Raises `PlanError` on an unknown index or an incomplete branch;
     returns the closure otherwise. Callers with no named targets should
@@ -834,8 +838,20 @@ def resolve_named_pr_closure(units: list[UnitPlan], targets: list[str], *, flag_
                 "downstream of anything named. Name each branch's own endpoint "
                 f"explicitly, or drop {sorted(component & included)} from "
                 f"{flag_name} if that branch should not run at all."
+                + (
+                    f" To run the named branch and leave the other out, add "
+                    f"{skip_flag} {','.join(_branch_roots(units, stray))}."
+                    if skip_flag else ""
+                )
             )
     return included
+
+
+def _branch_roots(units: list[UnitPlan], stray: set[str]) -> list[str]:
+    """The units of `stray` that depend on nothing else in it: skipping
+    them drops the rest with them. Example: PR 13 and PR 14 (which depends
+    on 13) are stray, so the roots are `["13"]`."""
+    return [u.index for u in units if u.index in stray and not set(u.unit.depends_on) & stray]
 
 
 def resolve_run_scope(
@@ -875,7 +891,7 @@ def resolve_run_scope(
 
     if not until_pr:
         return {u.index for u in kept}
-    return resolve_named_pr_closure(kept, until_pr, flag_name="--until-pr")
+    return resolve_named_pr_closure(kept, until_pr, flag_name="--until-pr", skip_flag="--skip-pr")
 
 
 @dataclass

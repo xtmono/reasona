@@ -87,22 +87,28 @@ PKG=$("$(head -1 "$(command -v reasona)" | cut -c3-)" -c \
 echo "$PKG/reference/plan-format.md"
 ```
 
-**Claude Code.** Link the file as a user rule. Its `paths:` header makes Claude load it only when it
-reads or edits a file under `docs/plans/`:
+Link the file into the agent's rules directory, then import it from the agent's global instructions
+file. A file in the rules directory is not read until that file imports it.
+
+**Claude Code.** Link the file, then add `@rules/plan-format.md` as a line of `~/.claude/CLAUDE.md`:
 
 ```bash
 mkdir -p ~/.claude/rules
 ln -sfn "$PKG/reference/plan-format.md" ~/.claude/rules/plan-format.md
+grep -qx '@rules/plan-format.md' ~/.claude/CLAUDE.md 2>/dev/null \
+  || echo '@rules/plan-format.md' >> ~/.claude/CLAUDE.md
 ```
 
-**Codex.** Codex has no path-scoped rules. Add one line to `~/.codex/AGENTS.md`, or to the target
-repository's `AGENTS.md`, with the path printed above:
+**Codex.** The same, with `~/.codex/AGENTS.md`:
 
-```text
-Before writing or editing a plan under docs/plans/, read /path/to/reasona/plan/reference/plan-format.md.
+```bash
+mkdir -p ~/.codex/rules
+ln -sfn "$PKG/reference/plan-format.md" ~/.codex/rules/plan-format.md
+grep -qx '@rules/plan-format.md' ~/.codex/AGENTS.md 2>/dev/null \
+  || echo '@rules/plan-format.md' >> ~/.codex/AGENTS.md
 ```
 
-Link or name the file; do not copy it. The format changes with reasona, and a copy keeps the old rules.
+Link the file; do not copy it. The format changes with reasona, and a copy keeps the old rules.
 
 ## Use from Claude Code or Codex (optional)
 

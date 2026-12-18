@@ -435,7 +435,11 @@ A skeleton not yet split into PRs goes straight to `refine-plan` instead, which 
 PKG=$("$(head -1 "$(command -v reasona)" | cut -c3-)" -c \
   'import reasona.plan, os; print(os.path.dirname(reasona.plan.__file__))')
 ln -sfn "$PKG/reference/plan-format.md" ~/.claude/rules/plan-format.md
+grep -qx '@rules/plan-format.md' ~/.claude/CLAUDE.md 2>/dev/null \
+  || echo '@rules/plan-format.md' >> ~/.claude/CLAUDE.md
 ```
+The link alone is not read: `~/.claude/CLAUDE.md` must import it. Codex uses `~/.codex/rules/` and
+`~/.codex/AGENTS.md` the same way.
 
 ### `make-prd <source-prd> --out <dir>`
 Only for an EXISTING free-form PRD written elsewhere (already split into PRs, any heading style):

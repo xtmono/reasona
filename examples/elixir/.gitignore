@@ -1,0 +1,4 @@
+.reasona/
+.worktrees/
+_build/
+deps/

@@ -1,0 +1,5 @@
+.reasona/
+.worktrees/
+.build/
+.swiftpm/
+Package.resolved

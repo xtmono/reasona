@@ -1,0 +1,3 @@
+dev-profile: kotlin-dev
+ci:
+  fast: "gradle test --quiet"

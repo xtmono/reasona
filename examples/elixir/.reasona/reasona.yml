@@ -1,0 +1,3 @@
+dev-profile: elixir-dev
+ci:
+  fast: "mix test"

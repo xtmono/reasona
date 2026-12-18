@@ -1,0 +1,3 @@
+dev-profile: csharp-dev
+ci:
+  fast: "dotnet test --nologo --verbosity quiet"

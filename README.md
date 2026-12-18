@@ -25,7 +25,8 @@ reasona run-plan docs/plans/hello-plan.md --workdir . --no-ship
 
 The sample plan has two PR units: a `slugify` function, then a command that uses it. reasona
 writes, reviews and scans each one, and `--no-ship` stops before opening PRs. Samples for
-[Python, Node.js, Rust, Go and PHP](examples/README.md) work the same way.
+[twelve languages](examples/README.md) work the same way: Python, Node.js, Java,
+Kotlin, C#, C/C++, Go, Rust, PHP, Ruby, Swift and Elixir.
 
 Next: [Getting started](docs/getting-started.md) puts reasona on your own repository in four steps.
 
@@ -59,7 +60,7 @@ draft ──▶ refine-plan ──▶ ship-plan (merges the plan document)
 | Read | For |
 |---|---|
 | [Getting started](docs/getting-started.md) | Install, a sample run, your own repository |
-| [Examples](examples/README.md) | Python, Node.js, Rust, Go and PHP samples; the config template |
+| [Examples](examples/README.md) | Samples in twelve languages; the config template |
 | [Usage](docs/usage.md) | Authoring, shipping, stopping and bounding runs |
 | [Configuration](docs/configuration.md) | Models per role, profiles, settings |
 | [CLI reference](docs/cli.md) | Commands and flags |

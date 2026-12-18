@@ -1,0 +1,3 @@
+dev-profile: java-dev
+ci:
+  fast: "mvn -q test"

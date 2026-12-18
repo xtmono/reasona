@@ -1,0 +1,3 @@
+dev-profile: swift-dev
+ci:
+  fast: "swift test --quiet"

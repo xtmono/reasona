@@ -1,0 +1,3 @@
+dev-profile: ruby-dev
+ci:
+  fast: "rake test"

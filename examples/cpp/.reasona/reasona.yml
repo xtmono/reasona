@@ -1,0 +1,3 @@
+dev-profile: cpp-dev
+ci:
+  fast: "cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug > /dev/null && cmake --build build && ctest --test-dir build --output-on-failure"

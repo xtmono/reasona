@@ -402,3 +402,4 @@ Start with these:
 | 3.386 | [refine-plan's roles answer in their final answer](3.386-refine-plan-s-roles-answer-in-their-final-answer.md) |
 | 3.387 | [refine-plan honors `reasona stop`](3.387-refine-plan-honors-reasona-stop.md) |
 | 3.388 | [The child env filter drops the retired skills' prefixes](3.388-the-child-env-filter-drops-the-retired-skills-p.md) |
+| 3.389 | [A `node-dev` profile ships for JavaScript and TypeScript](3.389-a-node-dev-profile-ships-for-javascript-and-type.md) |

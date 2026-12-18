@@ -8,8 +8,8 @@ Where reasona reads its settings, and how to set the model of each role.
 mkdir -p ~/.reasona
 cp    <reasona-repo>/reasona.yml.example ~/.reasona/reasona.yml
 ```
-No prompts copy step -- `python-dev`, `rust-dev` and `go-dev` ship packaged with the
-install. Put a `<profile>/<role>.md` here only to override the packaged
+No prompts copy step -- `python-dev`, `rust-dev`, `go-dev` and `node-dev` ship packaged with
+the install. Put a `<profile>/<role>.md` here only to override the packaged
 default globally.
 
 ### `reasona.yml` — per-role models

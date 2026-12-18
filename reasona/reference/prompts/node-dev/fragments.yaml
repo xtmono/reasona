@@ -1,0 +1,22 @@
+# What `node-dev` supplies to the shared role templates (../../templates/).
+# Every profile gives every name; one with nothing to add gives "".
+# It covers JavaScript and TypeScript run on Node.js.
+example_must_fix: "src/session.js:142 rotateToken"
+example_advisory: "src/config/ttl.js:88 parseTtl"
+
+# bugbot: defect forms particular to the language, beyond the general list.
+language_defects: |
+  These JavaScript and TypeScript forms count as defects too: a promise
+  that is neither awaited nor returned, an `async` callback passed to
+  `forEach`, a `catch` that drops the error, `==` where `===` was meant,
+  an event listener or timer that is never removed, and a `.then` callback
+  that does not return the promise it starts.
+
+# bugbot, compliance: how the language spells a weakened check.
+weakened_checks: |
+  In JavaScript and TypeScript these include `it.skip`, `test.skip`,
+  `describe.skip`, `xit` or `xdescribe` on a test that used to run, a
+  `.only` that leaves the other tests out, a `testPathIgnorePatterns` or
+  `exclude` entry that takes a test file out of the run, an
+  `// eslint-disable` comment, `@ts-ignore` or `@ts-expect-error`, and
+  removing a rule from the ESLint or TypeScript configuration.

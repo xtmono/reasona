@@ -5,7 +5,7 @@ from reasona.prompt_profile import available_profiles, resolve_profile_name, res
 
 #: Spelled out, not read back from the package: a profile that stopped
 #: shipping must fail here.
-PACKAGED = ["rust-dev", "python-dev", "go-dev"]
+PACKAGED = ["rust-dev", "python-dev", "go-dev", "node-dev"]
 
 
 def test_default_profile_when_nothing_set():
@@ -114,7 +114,9 @@ def test_bot_prompts_reject_a_fix_that_weakens_a_check(profile, role):
 
 #: How each language spells "this test no longer runs" -- what a profile adds
 #: to the rule above, and what must not leak into another profile's prompt.
-SKIP_SPELLING = {"rust-dev": "#[ignore]", "python-dev": "pytest.mark.skip", "go-dev": "t.Skip"}
+SKIP_SPELLING = {
+    "rust-dev": "#[ignore]", "python-dev": "pytest.mark.skip", "go-dev": "t.Skip", "node-dev": "it.skip",
+}
 
 
 @pytest.mark.parametrize("profile", PACKAGED)
@@ -371,6 +373,9 @@ def test_a_packaged_prompt_shows_its_own_profiles_example_paths(role):
     assert "reasona/squash.py:142 guard" in python and "src/session.rs" not in python
     assert "internal/session/token.go:142 rotateToken" in go
     assert "src/session.rs" not in go and "reasona/squash.py" not in go
+    node = resolve_prompt(role, profile="node-dev")
+    assert "src/session.js:142 rotateToken" in node
+    assert "src/session.rs" not in node and "internal/session/token.go" not in node
 
 
 @pytest.mark.parametrize("profile", PACKAGED)
@@ -387,12 +392,23 @@ def test_a_fragment_a_profile_leaves_empty_leaves_no_gap(profile, role):
     assert "\n\n\n" not in resolve_prompt(role, profile=profile)
 
 
+def test_node_bugbot_names_promise_defects_and_nothing_else_does():
+    """An unawaited promise is the JavaScript defect a generic hunt misses:
+    the call runs, and its failure surfaces nowhere."""
+    assert "neither awaited nor returned" in resolve_prompt("bugbot", profile="node-dev")
+
+    for profile in ("rust-dev", "python-dev", "go-dev"):
+        assert "neither awaited nor returned" not in resolve_prompt("bugbot", profile=profile)
+    for role in ("review", "recheck", "compliance", "final_audit"):
+        assert "neither awaited nor returned" not in resolve_prompt(role, profile="node-dev")
+
+
 def test_go_bugbot_names_go_defect_forms_and_nothing_else_does():
     """The defect list is Go's, and bugbot's: the hunt for them belongs to
     one role of one profile."""
     assert "goroutine" in resolve_prompt("bugbot", profile="go-dev")
 
-    for profile in ("rust-dev", "python-dev"):
+    for profile in ("rust-dev", "python-dev", "node-dev"):
         assert "goroutine" not in resolve_prompt("bugbot", profile=profile)
     for role in ("review", "recheck", "compliance", "final_audit"):
         assert "goroutine" not in resolve_prompt(role, profile="go-dev")
@@ -404,6 +420,7 @@ def test_go_bugbot_names_go_defect_forms_and_nothing_else_does():
 WEAKENING_SPELLINGS = {
     "python-dev": ("unittest.skip", "collect_ignore", "# noqa", "# type: ignore"),
     "go-dev": ("_test.go", "//nolint", ".golangci.yml"),
+    "node-dev": ("describe.skip", ".only", "testPathIgnorePatterns", "eslint-disable", "@ts-ignore"),
 }
 
 

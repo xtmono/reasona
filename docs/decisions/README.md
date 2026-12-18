@@ -401,3 +401,4 @@ Start with these:
 | 3.385 | [A role's preamble names the channel its report is read from](3.385-a-role-s-preamble-names-the-channel-its-report-i.md) |
 | 3.386 | [refine-plan's roles answer in their final answer](3.386-refine-plan-s-roles-answer-in-their-final-answer.md) |
 | 3.387 | [refine-plan honors `reasona stop`](3.387-refine-plan-honors-reasona-stop.md) |
+| 3.388 | [The child env filter drops the retired skills' prefixes](3.388-the-child-env-filter-drops-the-retired-skills-p.md) |

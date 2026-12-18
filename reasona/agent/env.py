@@ -31,12 +31,6 @@ Surveyed against a live reasona development session (2026-08-24):
     CLAUDE_CODE_ENTRYPOINT, CLAUDE_CODE_EXECPATH, CLAUDECODE
         Identify the PARENT invocation's entry point and binary path; a
         nested child reading these can misdetect its own launch context.
-    DEV_RALF_*_MODEL, PLAN_RALF_*_MODEL
-        Per-role model overrides for a DIFFERENT dispatcher (dev-ralf /
-        plan-ralf), present in this project's own development environment.
-        Harmless to most CLIs, but a target tool that happens to read a
-        same-named variable for its own config would silently pick up a
-        setting this project's `.reasona/reasona.yml` never made.
 
 Everything else in the parent's environment passes through unchanged --
 `PATH`, `HOME`, locale, the SSH agent socket, and any provider API key the
@@ -61,16 +55,10 @@ _DENY_EXACT: frozenset[str] = frozenset(
     }
 )
 
-_DENY_PREFIXES: tuple[str, ...] = ("DEV_RALF_", "PLAN_RALF_")
-
-
-def _is_denied(key: str) -> bool:
-    return key in _DENY_EXACT or key.startswith(_DENY_PREFIXES)
-
 
 def filtered_env(base: dict[str, str] | None = None) -> dict[str, str]:
     """A copy of `base` (default: `os.environ`) with nested-execution-hazard
     variables removed. Never mutates its input.
     """
     source = os.environ if base is None else base
-    return {k: v for k, v in source.items() if not _is_denied(k)}
+    return {k: v for k, v in source.items() if k not in _DENY_EXACT}

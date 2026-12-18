@@ -284,8 +284,6 @@ def test_filtered_env_strips_denylisted_vars_and_keeps_everything_else():
         "HOME": "/home/x",
         "CLAUDE_CODE_SESSION_ID": "s1",
         "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",
-        "DEV_RALF_DEV_MODEL": "claude:opus",
-        "PLAN_RALF_REVIEW_MODEL": "codex:o1",
         "SOME_OTHER_VAR": "kept",
     }
     result = filtered_env(base)

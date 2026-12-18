@@ -1,0 +1,23 @@
+# What `php-dev` supplies to the shared role templates (../../templates/).
+# Every profile gives every name; one with nothing to add gives "".
+# It covers PHP 8, with or without a framework such as Laravel.
+example_must_fix: "app/Services/SessionService.php:142 rotateToken"
+example_advisory: "app/Support/Ttl.php:88 parseTtl"
+
+# bugbot: defect forms particular to the language, beyond the general list.
+language_defects: |
+  These PHP forms count as defects too: `==` or `!=` where a string meets
+  a number, a boolean or null, `in_array` or `array_search`
+  without its strict flag, a `false` or `null` return from `strpos`,
+  `json_decode` or `file_get_contents` used without a check, an error
+  silenced with `@`, SQL built by string concatenation instead of bound
+  parameters, and request input passed whole into a model's mass
+  assignment.
+
+# bugbot, compliance: how the language spells a weakened check.
+weakened_checks: |
+  In PHP these include `markTestSkipped()` or `markTestIncomplete()` in a
+  test that used to run, a group or directory excluded in `phpunit.xml`, a
+  test method renamed so PHPUnit no longer collects it, an
+  `@phpstan-ignore` or `// phpcs:ignore` comment, a new entry in the
+  PHPStan baseline, and a lowered PHPStan level.

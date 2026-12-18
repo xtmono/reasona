@@ -5,7 +5,7 @@ from reasona.prompt_profile import available_profiles, resolve_profile_name, res
 
 #: Spelled out, not read back from the package: a profile that stopped
 #: shipping must fail here.
-PACKAGED = ["rust-dev", "python-dev", "go-dev", "node-dev"]
+PACKAGED = ["rust-dev", "python-dev", "go-dev", "node-dev", "php-dev"]
 
 
 def test_default_profile_when_nothing_set():
@@ -116,6 +116,7 @@ def test_bot_prompts_reject_a_fix_that_weakens_a_check(profile, role):
 #: to the rule above, and what must not leak into another profile's prompt.
 SKIP_SPELLING = {
     "rust-dev": "#[ignore]", "python-dev": "pytest.mark.skip", "go-dev": "t.Skip", "node-dev": "it.skip",
+    "php-dev": "markTestSkipped",
 }
 
 
@@ -376,6 +377,9 @@ def test_a_packaged_prompt_shows_its_own_profiles_example_paths(role):
     node = resolve_prompt(role, profile="node-dev")
     assert "src/session.js:142 rotateToken" in node
     assert "src/session.rs" not in node and "internal/session/token.go" not in node
+    php = resolve_prompt(role, profile="php-dev")
+    assert "app/Services/SessionService.php:142 rotateToken" in php
+    assert "src/session.js" not in php and "reasona/squash.py" not in php
 
 
 @pytest.mark.parametrize("profile", PACKAGED)
@@ -397,10 +401,21 @@ def test_node_bugbot_names_promise_defects_and_nothing_else_does():
     the call runs, and its failure surfaces nowhere."""
     assert "neither awaited nor returned" in resolve_prompt("bugbot", profile="node-dev")
 
-    for profile in ("rust-dev", "python-dev", "go-dev"):
+    for profile in ("rust-dev", "python-dev", "go-dev", "php-dev"):
         assert "neither awaited nor returned" not in resolve_prompt("bugbot", profile=profile)
     for role in ("review", "recheck", "compliance", "final_audit"):
         assert "neither awaited nor returned" not in resolve_prompt(role, profile="node-dev")
+
+
+def test_php_bugbot_names_loose_comparison_defects_and_nothing_else_does():
+    """PHP's loose comparison passes a test and fails on the first input of
+    another type: `in_array` without its strict flag matches `"1"` to `1`."""
+    assert "without its strict flag" in resolve_prompt("bugbot", profile="php-dev")
+
+    for profile in ("rust-dev", "python-dev", "go-dev", "node-dev"):
+        assert "without its strict flag" not in resolve_prompt("bugbot", profile=profile)
+    for role in ("review", "recheck", "compliance", "final_audit"):
+        assert "without its strict flag" not in resolve_prompt(role, profile="php-dev")
 
 
 def test_go_bugbot_names_go_defect_forms_and_nothing_else_does():
@@ -408,7 +423,7 @@ def test_go_bugbot_names_go_defect_forms_and_nothing_else_does():
     one role of one profile."""
     assert "goroutine" in resolve_prompt("bugbot", profile="go-dev")
 
-    for profile in ("rust-dev", "python-dev", "node-dev"):
+    for profile in ("rust-dev", "python-dev", "node-dev", "php-dev"):
         assert "goroutine" not in resolve_prompt("bugbot", profile=profile)
     for role in ("review", "recheck", "compliance", "final_audit"):
         assert "goroutine" not in resolve_prompt(role, profile="go-dev")
@@ -421,6 +436,7 @@ WEAKENING_SPELLINGS = {
     "python-dev": ("unittest.skip", "collect_ignore", "# noqa", "# type: ignore"),
     "go-dev": ("_test.go", "//nolint", ".golangci.yml"),
     "node-dev": ("describe.skip", ".only", "testPathIgnorePatterns", "eslint-disable", "@ts-ignore"),
+    "php-dev": ("markTestIncomplete", "phpunit.xml", "@phpstan-ignore", "phpcs:ignore"),
 }
 
 

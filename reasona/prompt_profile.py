@@ -49,7 +49,7 @@ on the grounds that these prompts are project- and language-specific with
 no safe universal default, and a third, invisible layer inside
 site-packages is one an operator cannot see or edit. That trade is no
 longer the one this project makes: a profile per supported language
-(`rust-dev`, `python-dev`, `go-dev`, `node-dev`) ships packaged, so an operator gets a
+(`rust-dev`, `python-dev`, `go-dev`, `node-dev`, `php-dev`) ships packaged, so an operator gets a
 working prompt for each out of the box, same as refine-plan's own
 `default-plan` default. A profile name that is neither packaged nor defined in either
 `.reasona/prompts/` layer still resolves to `None` for every role -- an

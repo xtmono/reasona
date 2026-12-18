@@ -66,7 +66,7 @@ Flags and examples: [CLI reference](docs/cli.md).
 | [Usage](docs/usage.md) | Running, resuming, stopping, authoring and shipping plans |
 | [Configuration](docs/configuration.md) | Config files, models, environment |
 | [CLI reference](docs/cli.md) | Commands and flags |
-| [Claude Code skill](docs/getting-started.md#use-from-claude-code-optional) | Driving the pipeline from Claude Code |
+| [Agent skill](docs/getting-started.md#use-from-claude-code-or-codex-optional) | Driving the pipeline from Claude Code or Codex |
 | [Architecture](docs/ARCHITECTURE.md) | How reasona is built |
 | [Decision records](docs/decisions/README.md) | Why each behavior is the way it is |
 | [Contributing](CONTRIBUTING.md) | Issues, commits, pull requests |

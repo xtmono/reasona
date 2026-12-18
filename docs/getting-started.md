@@ -75,20 +75,53 @@ stop at an open PR.
 If a run stops (network failure, killed process), run the same command again. It resumes
 where it stopped.
 
-## Use from Claude Code (optional)
+## Teach your coding agent the plan format
 
-`skills/reasona/` is a Claude Code skill. It drives the pipeline from a chat session: it launches each
+reasona reads the plan format from its own package. A coding agent you draft plans with does not. Point
+the agent at the same file, so a plan it writes passes `compile-plan` the first time. Find the file in
+your install:
+
+```bash
+PKG=$("$(head -1 "$(command -v reasona)" | cut -c3-)" -c \
+  'import reasona.plan, os; print(os.path.dirname(reasona.plan.__file__))')
+echo "$PKG/reference/plan-format.md"
+```
+
+**Claude Code.** Link the file as a user rule. Its `paths:` header makes Claude load it only when it
+reads or edits a file under `docs/plans/`:
+
+```bash
+mkdir -p ~/.claude/rules
+ln -sfn "$PKG/reference/plan-format.md" ~/.claude/rules/plan-format.md
+```
+
+**Codex.** Codex has no path-scoped rules. Add one line to `~/.codex/AGENTS.md`, or to the target
+repository's `AGENTS.md`, with the path printed above:
+
+```text
+Before writing or editing a plan under docs/plans/, read /path/to/reasona/plan/reference/plan-format.md.
+```
+
+Link or name the file; do not copy it. The format changes with reasona, and a copy keeps the old rules.
+
+## Use from Claude Code or Codex (optional)
+
+`skills/reasona/` is an agent skill. It drives the pipeline from a chat session: it launches each
 stage in `tmux`, triages a stalled run, and reports when a run ends or needs you. Link it into your
-skills directory:
+agent's skills directory:
 
 ```bash
 git clone https://github.com/xtmono/reasona
-ln -s "$PWD/reasona/skills/reasona" ~/.claude/skills/reasona
+ln -s "$PWD/reasona/skills/reasona" ~/.claude/skills/reasona   # Claude Code
+ln -s "$PWD/reasona/skills/reasona" ~/.codex/skills/reasona    # Codex
 ```
 
-Then ask Claude Code to run a plan, or type `/reasona run-plan docs/plans/<plan>.md`. The skill reads
-the plan format through `~/.claude/rules/plan-format.md`; its "Per-machine setup" section creates that
-link.
+A few steps name Claude Code tools (`ScheduleWakeup`, `PushNotification`). Under Codex, use its own
+equivalent or skip the step.
+
+Then ask the agent to run a plan, or type `/reasona run-plan docs/plans/<plan>.md` in Claude Code. The
+skill reads the plan format through `~/.claude/rules/plan-format.md`, the link made in the section
+above.
 
 ## Next steps
 

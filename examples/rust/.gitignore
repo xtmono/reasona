@@ -1,0 +1,4 @@
+.reasona/
+.worktrees/
+target/
+Cargo.lock

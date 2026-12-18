@@ -9,74 +9,62 @@ criteria. reasona takes each unit through its own git worktree: **develop → re
 scan → ship**. Every step is a plain CLI process. No model decides whether a unit
 ships. A Python driver decides, from the findings the reviewers return.
 
-## Why reasona
+## Quick start
 
-- **A finding contract.** Disposition and severity are separate. `INCONCLUSIVE` is
-  its own channel, not a code finding. A `MUST_FIX` carries evidence or is not counted.
-- **Bounded fixes.** A recheck reviews only the narrowed scope. A defect that survives
-  a fix gets one escalation to a stronger model, then the PR fails.
-- **Resumable.** Run the same command again after a crash. A ledger skips finished
-  work and resumes the interrupted review cycle.
-- **Any agent, any mix.** Each role (`dev`, `review`, `bugbot`, ...) names its own
-  `agent:model:effort`. Several reviewers can run side by side.
-- **Plan authoring included.** `refine-plan` converges a draft into a plan that
-  `run-plan` can parse.
-
-## Install
-
-Requires Python 3.12+, `git`, one logged-in agent CLI, and `gh` to open PRs.
+Needs Python 3.12+, `git`, `gh` (logged in), and one agent CLI you have logged in to.
 
 ```bash
 uv tool install git+https://github.com/xtmono/reasona
-reasona --version
+
+git clone https://github.com/xtmono/reasona
+cp -R reasona/examples/python ~/reasona-demo && cd ~/reasona-demo
+git init -b main && git add -A && git commit -m "Initial commit"
+gh repo create reasona-demo --private --source . --push
+reasona run-plan docs/plans/hello-plan.md --workdir . --no-ship
 ```
 
-## Quick start
+The sample plan has two PR units: a `slugify` function, then a command that uses it. reasona
+writes, reviews and scans each one, and `--no-ship` stops before opening PRs. Samples for
+[Python, Node.js, Rust and Go](examples/README.md) work the same way.
 
-```bash
-cd your-repo
-reasona compile-plan docs/plans/my-plan.md --workdir .            # validate the plan
-reasona run-plan docs/plans/my-plan.md --workdir . --no-ship      # develop, review, scan; no PR
-reasona run-plan docs/plans/my-plan.md --workdir .                # the same, then PR and merge
+Next: [Getting started](docs/getting-started.md) puts reasona on your own repository in four steps.
+
+## How it works
+
+```
+plan ──▶ compile-plan ──▶ run-plan, per unit:  develop → review → scan → PR → CI → merge
+          (validate)          ▲
+draft ──▶ refine-plan ──▶ ship-plan (merges the plan document)
 ```
 
-A complete example plan is in [`docs/examples/hello-plan.md`](docs/examples/hello-plan.md).
-Step by step: [Getting started](docs/getting-started.md).
+- **A finding contract.** Disposition and severity are separate. A `MUST_FIX` carries evidence or
+  is not counted.
+- **Bounded fixes.** A recheck reviews only the narrowed scope. A defect that survives a fix gets
+  one escalation to a stronger model, then the unit fails.
+- **Resumable.** Run the same command again after a crash. Finished work is skipped.
+- **Any agent, any mix.** Each role (`dev`, `review`, `bugbot`, ...) names its own
+  `agent:model:effort`. Several reviewers can run side by side.
 
-## Commands
+## Operating a run
 
-| Command | Purpose |
+| Task | Command |
 |---|---|
-| `run-plan` | Run every PR unit of a plan through develop, review, scan and ship |
-| `refine-plan` | Author and converge a plan document (dev ↔ reviewers ↔ final audit) |
-| `ship-plan` | Ship a converged plan document itself as a PR |
-| `make-prd` | Rewrite a free-form PRD into the strict plan format |
-| `compile-plan` | Validate a plan; dispatches nothing |
-| `stop` | Ask a running `run-plan` or `refine-plan` to stop at its next boundary |
-| `dashboard` | Local read-only graph of a run's units |
-| `cycles-report` | Attribution and budget statistics from past runs |
-
-Flags and examples: [CLI reference](docs/cli.md).
+| Watch | `tail -f .reasona/log/dev/<plan>/run.log` or `reasona dashboard <plan> --workdir .` |
+| Resume after a crash | the same `run-plan` command again |
+| Stop gracefully | `reasona stop <plan> --workdir .` |
+| Open PRs but do not merge | `run-plan ... --no-merge` |
 
 ## Documentation
 
 | Read | For |
 |---|---|
-| [Getting started](docs/getting-started.md) | Install, setup check, first run |
-| [Usage](docs/usage.md) | Running, resuming, stopping, authoring and shipping plans |
-| [Configuration](docs/configuration.md) | Config files, models, environment |
+| [Getting started](docs/getting-started.md) | Install, a sample run, your own repository |
+| [Examples](examples/README.md) | Python, Node.js, Rust and Go samples; the config template |
+| [Usage](docs/usage.md) | Authoring, shipping, stopping and bounding runs |
+| [Configuration](docs/configuration.md) | Models per role, profiles, settings |
 | [CLI reference](docs/cli.md) | Commands and flags |
-| [Agent skill](docs/getting-started.md#use-from-claude-code-or-codex-optional) | Driving the pipeline from Claude Code or Codex |
-| [Architecture](docs/ARCHITECTURE.md) | How reasona is built |
-| [Decision records](docs/decisions/README.md) | Why each behavior is the way it is |
+| [Architecture](docs/ARCHITECTURE.md) and [decision records](docs/decisions/README.md) | How and why it is built this way |
 | [Contributing](CONTRIBUTING.md) | Issues, commits, pull requests |
-
-More configuration pages: [prompt profiles](docs/prompts.md),
-[caps and timeouts](docs/caps-and-timeouts.md),
-[gates and hooks](docs/gates-and-hooks.md),
-[session reuse](docs/session-reuse.md),
-[failure contract](docs/failure-contract.md),
-[run-log naming](docs/run-log-naming.md).
 
 ## Development
 

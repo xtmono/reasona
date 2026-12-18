@@ -406,7 +406,7 @@ the run that follows still skips anything GitHub shows as merged. Use it
 only when the plan document itself changed, not for a plain retry.
 
 To parse and validate a plan without dispatching anything, `compile-plan`
-still works standalone (see [Getting started](getting-started.md#check-the-setup)).
+still works standalone (see [Getting started](getting-started.md#3-use-it-on-your-repository)).
 
 ### Authoring a plan (`refine-plan`) -- worktree, delivery, and the guard
 

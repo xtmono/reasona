@@ -1,0 +1,3 @@
+dev-profile: rust-dev
+ci:
+  fast: "cargo test --quiet"

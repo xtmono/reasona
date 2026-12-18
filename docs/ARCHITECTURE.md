@@ -86,7 +86,7 @@ place whenever the command runs from outside the target repository. Decision rec
 reasona/
 ├── docs/ARCHITECTURE.md      the overview
 ├── docs/                     user and design documentation
-├── reasona.yml.example
+├── examples/reasona.yml.example   config template with every setting at its default
 ├── reasona/
 │   ├── cli.py                the actual `reasona` executable entry point ([project.scripts]) — the only place flags are actually entered
 │   ├── plan_compile.py       parses and validates a plan document into PR units (`only_index` for a single unit) (§3.11.2)

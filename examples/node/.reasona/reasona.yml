@@ -1,0 +1,3 @@
+dev-profile: node-dev
+ci:
+  fast: "npm test --silent"

@@ -725,7 +725,7 @@ def test_every_tunable_key_is_spelled_out_in_the_example():
     import yaml
 
     example = yaml.safe_load(
-        (Path(__file__).resolve().parents[1] / "reasona.yml.example").read_text(encoding="utf-8")
+        (Path(__file__).resolve().parents[1] / "examples" / "reasona.yml.example").read_text(encoding="utf-8")
     )
     for scope in (config_file.RUN_PLAN, config_file.REFINE_PLAN, config_file.SHIP_PLAN):
         section = example.get(scope.section) or {}
@@ -741,7 +741,7 @@ def test_the_example_states_each_shipped_default_value():
     import yaml
 
     example = yaml.safe_load(
-        (Path(__file__).resolve().parents[1] / "reasona.yml.example").read_text(encoding="utf-8")
+        (Path(__file__).resolve().parents[1] / "examples" / "reasona.yml.example").read_text(encoding="utf-8")
     )
     for scope in (config_file.RUN_PLAN, config_file.REFINE_PLAN, config_file.SHIP_PLAN):
         section = example.get(scope.section) or {}
@@ -761,7 +761,7 @@ def test_the_example_states_each_shipped_default_model():
     from reasona.plan import model_config as plan_model_config
 
     example = yaml.safe_load(
-        (Path(__file__).resolve().parents[1] / "reasona.yml.example").read_text(encoding="utf-8")
+        (Path(__file__).resolve().parents[1] / "examples" / "reasona.yml.example").read_text(encoding="utf-8")
     )
     dev = model_config.resolve_all(load_config_files=False, env={})
     plan = plan_model_config.resolve_all(load_config_files=False, env={})

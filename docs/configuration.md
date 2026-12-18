@@ -6,7 +6,8 @@ Where reasona reads its settings, and how to set the model of each role.
 
 ```bash
 mkdir -p ~/.reasona
-cp    <reasona-repo>/reasona.yml.example ~/.reasona/reasona.yml
+curl -fsSL https://raw.githubusercontent.com/xtmono/reasona/main/examples/reasona.yml.example \
+  -o ~/.reasona/reasona.yml      # or: cp <reasona-clone>/examples/reasona.yml.example ~/.reasona/reasona.yml
 ```
 No prompts copy step -- `python-dev`, `rust-dev`, `go-dev` and `node-dev` ship packaged with
 the install. Put a `<profile>/<role>.md` here only to override the packaged

@@ -38,7 +38,8 @@ alone that the branch is still safe to push to or merge, so it is reported
 <index>[,<index>...]` stops the run after those units ship (inclusive), for
 bounding one invocation's blast radius -- a plan whose units fork into
 independent branches needs one index per branch, and naming only some of
-a touched branch is an error rather than a guess; `--skip-dev` is a manual
+a touched branch is an error rather than a guess (`--skip-pr` leaves a
+branch out on purpose, see below); `--skip-dev` is a manual
 override for the rare
 case cycle-0 ran by hand; `--restart` develops every not-yet-shipped unit
 again from scratch -- closing its open PR, removing its worktree, clearing
@@ -397,6 +398,11 @@ unit outside the named unit(s)' own `depends_on` closure is dropped from
 the run entirely. A plan whose units fork into independent branches needs
 one index per branch; naming only part of a branch that shares a
 `depends_on` path with a named unit is an error, not a guess.
+`--skip-pr <index>[,<index>...]` leaves a branch out on purpose: it drops
+the named units and everything depending on them before `--until-pr` is
+resolved. With PR 2 and PR 3 both depending on PR 1, `--until-pr 2` alone
+is refused, while `--until-pr 2 --skip-pr 3` runs PR 1 and PR 2. A later
+run without the flag picks PR 3 up.
 `--skip-dev` manually overrides the ledger when cycle-0 was run by hand
 (the worktree is still created either way). `--restart` develops every unit
 that has not already shipped again from scratch: for each of those it closes

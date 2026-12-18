@@ -271,7 +271,7 @@ held is held again. Both take a comma list (`INDEX[,INDEX...]`, like
 worktree and ledger state a resolution reads), and refuse at startup —
 before any dispatch — when the named unit is not actually held, appears
 under both flags, does not match any PR unit in the plan, or falls
-outside a named `--until-pr` closure. `--reject-plan-change` also refuses
+outside this run's scope (`--until-pr`/`--skip-pr`). `--reject-plan-change` also refuses
 when the unit's worktree is gone (nothing left to restore in);
 `--accept-plan-change` also refuses when the held blob cannot be read, its
 text does not parse or validate, or carries no unit at that index.

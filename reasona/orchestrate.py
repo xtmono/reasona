@@ -838,6 +838,46 @@ def resolve_named_pr_closure(units: list[UnitPlan], targets: list[str], *, flag_
     return included
 
 
+def resolve_run_scope(
+    units: list[UnitPlan], until_pr: list[str] | None, skip_pr: list[str] | None,
+) -> set[str] | None:
+    """The unit indexes one `run-plan` invocation may dispatch, or `None`
+    when neither flag narrows it.
+
+    `--skip-pr` removes the named units and everything downstream of them
+    (`_descendants_of()`): a unit depending on a skipped one cannot be built.
+    `--until-pr` then takes its closure over what is left, so a branch the
+    operator skipped is no longer a half-named sibling for
+    `resolve_named_pr_closure()` to refuse. Example: PR 2 and PR 3 both
+    depend on PR 1; `--until-pr 2` alone is refused, `--until-pr 2
+    --skip-pr 3` runs PR 1 and PR 2."""
+    if not until_pr and not skip_pr:
+        return None
+
+    kept = units
+    if skip_pr:
+        known = {u.index for u in units}
+        unknown = sorted(set(skip_pr) - known)
+        if unknown:
+            raise PlanError(
+                f"--skip-pr {unknown!r} does not match any PR unit in this plan "
+                f"(have: {', '.join(u.index for u in units)})"
+            )
+        skipped = _descendants_of(units, set(skip_pr))
+        kept = [u for u in units if u.index not in skipped]
+        needed = sorted(_ancestor_closure(units, set(until_pr or [])) & skipped)
+        if needed:
+            raise PlanError(
+                f"--until-pr {sorted(until_pr)!r} needs {needed!r}, which --skip-pr removes "
+                "(a skipped unit, or one depending on it) -- drop it from --skip-pr, or "
+                "name a different --until-pr."
+            )
+
+    if not until_pr:
+        return {u.index for u in kept}
+    return resolve_named_pr_closure(kept, until_pr, flag_name="--until-pr")
+
+
 @dataclass
 class _PlanChangeResolutions:
     """docs/plans/07-contract-gate.md PR 4: `--accept-plan-change`/
@@ -864,7 +904,7 @@ class _PlanChangeResolutions:
 def _resolve_plan_change_flags(
     *, workdir: Path, plan_name: str, units: list[UnitPlan],
     accept: list[str] | None, reject: list[str] | None,
-    until_pr_closure: set[str] | None,
+    run_scope: set[str] | None,
 ) -> _PlanChangeResolutions:
     """Startup validation and resolution for `--accept-plan-change`/
     `--reject-plan-change` (docs/plans/07-contract-gate.md PR 4) -- every
@@ -894,12 +934,12 @@ def _resolve_plan_change_flags(
             f"in this plan (have: {', '.join(u.index for u in units)})"
         )
 
-    if until_pr_closure is not None:
-        outside = sorted((accept_set | reject_set) - until_pr_closure)
+    if run_scope is not None:
+        outside = sorted((accept_set | reject_set) - run_scope)
         if outside:
             raise PlanError(
                 f"--accept-plan-change/--reject-plan-change {outside!r} falls outside this run's "
-                "--until-pr closure -- name it in --until-pr too, or resolve it in a separate run."
+                "scope (--until-pr/--skip-pr) -- bring it into scope, or resolve it in a separate run."
             )
 
     resolution_by_index: dict[str, plan_contract.PlanChangeResolution] = {}
@@ -2395,6 +2435,7 @@ def run_plan(
     ship: bool = False,
     merge: bool = False,
     until_pr: list[str] | None = None,
+    skip_pr: list[str] | None = None,
     accept_plan_change: list[str] | None = None,
     reject_plan_change: list[str] | None = None,
     skip_dev: bool = False,
@@ -2503,6 +2544,11 @@ def run_plan(
     branches (no `depends_on` path between them) needs one per branch --
     naming only the branch(es) you want built.
 
+    `skip_pr`, when given, removes the named units and everything
+    downstream of them from this run before `until_pr` is resolved
+    (`resolve_run_scope()`), so a branch skipped on purpose is not a
+    half-named one.
+
     **`accept_plan_change`/`reject_plan_change`** (docs/plans/
     07-contract-gate.md PR 4) resolve a unit `final_phase.run_final_stage()`
     held over a plan-contract change -- validated at THIS startup, before
@@ -2555,12 +2601,12 @@ def run_plan(
 
     # docs/plans/07-contract-gate.md PR 4: `--accept-plan-change`/
     # `--reject-plan-change`, resolved and validated now, before any
-    # dispatch. The startup closure serves only the "falls outside a
-    # named --until-pr closure" refusal.
-    startup_closure = resolve_named_pr_closure(units, until_pr, flag_name="--until-pr") if until_pr else None
+    # dispatch. The startup scope serves only the "falls outside this
+    # run's scope" refusal.
+    startup_scope = resolve_run_scope(units, until_pr, skip_pr)
     plan_change = _resolve_plan_change_flags(
         workdir=workdir, plan_name=plan_name, units=units,
-        accept=accept_plan_change, reject=reject_plan_change, until_pr_closure=startup_closure,
+        accept=accept_plan_change, reject=reject_plan_change, run_scope=startup_scope,
     )
     # `--accept-plan-change` REPLACES the accepted unit's `UnitPlan` in the
     # scheduling list itself -- `order_units()`/`_at_source_cap()`
@@ -2576,7 +2622,7 @@ def run_plan(
     # half-named branch is refused with every worktree untouched.
     if plan_change.accepted_units:
         units = order_units([plan_change.accepted_units.get(u.index, u) for u in units])
-    until_pr_closure = resolve_named_pr_closure(units, until_pr, flag_name="--until-pr") if until_pr else None
+    run_scope = resolve_run_scope(units, until_pr, skip_pr)
     # `--reject-plan-change`'s own restore commit -- a preparation step,
     # the same shape `restart_units()` already is for `--restart`, run
     # before the unit is resumed so the forced re-review
@@ -2597,15 +2643,15 @@ def run_plan(
     # measured case and for why this is not the "never reset MID-PR"
     # invariant it looks like it contradicts.
     #
-    # Scoped to every unit this plan resolves to, before `until_pr`
-    # narrows what actually runs. An allowance is not state a unit can
+    # Scoped to every unit this plan resolves to, before `until_pr` and
+    # `skip_pr` narrow what actually runs. An allowance is not state a unit can
     # lose by being reset wider than it is run -- unlike `restart_units()`,
     # which destroys work and is therefore scoped to exactly what the
     # operator asked to redo.
     ledger.reset_allowances(workdir, plan_name, [u.stage_name for u in units])
 
-    if until_pr:
-        units = [u for u in units if u.index in until_pr_closure]
+    if run_scope is not None:
+        units = [u for u in units if u.index in run_scope]
 
     known = {u.index for u in units}
     # B-4: ONE `gh pr list --state merged` fetch for the whole run, never

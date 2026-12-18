@@ -8492,7 +8492,7 @@ def test_an_oversized_reported_only_delta_never_holds_the_unit(tmp_path, monkeyp
         with pytest.raises(PlanError, match="no hold record"):
             orchestrate._resolve_plan_change_flags(
                 workdir=tmp_path, plan_name="plan", units=units, accept=accept, reject=reject,
-                until_pr_closure=None,
+                run_scope=None,
             )
 
     # The merge failed and the unit is re-run: it is not held, and the

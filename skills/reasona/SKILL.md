@@ -478,6 +478,9 @@ plan.
   the ledger automatically.
 - `--until-pr INDEX[,...]` — stop after specific units ship; everything else in this run is
   dropped entirely (not merely deferred).
+- `--skip-pr INDEX[,...]` — leave these units and everything depending on them out of this run.
+  Resolved before `--until-pr`, so `--until-pr 10 --skip-pr 13` runs PR 10's branch while PR 13's
+  sibling branch waits.
 - `--accept-plan-change` / `--reject-plan-change INDEX` — resolves a plan-contract HOLD. Accept on your
   own only under §3's "wording in line with code" row; a HOLD that changes scope, contract, or a decision
   is the operator's (§3's "changes scope/contract" row) — do not pick a side yourself.

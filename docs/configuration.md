@@ -301,7 +301,7 @@ merge requires that check (`docs/ARCHITECTURE.md` §3.109), and `job`, so concur
 retuned without killing the run.
 
 Flags that select what *this invocation does* rather than what value it
-uses — `--restart`, `--skip-dev`, `--until-pr`, `--accept-plan-change`,
+uses — `--restart`, `--skip-dev`, `--until-pr`, `--skip-pr`, `--accept-plan-change`,
 `--reject-plan-change` — are deliberately not options. A standing
 `restart: true` in a config file is a footgun with no use case, and an
 acceptance that outlives the run that granted it (a standing

@@ -68,7 +68,7 @@ run_plan:
   The time limits are caps, with a flag and an env var each (`--setup-timeout-s`,
   `REASONA_RUN_PLAN_SETUP_TIMEOUT_S`).
 - `plan_complete` checks what the whole plan merged:
-  - It runs only when every unit the run was asked for (`--until-pr` included) has shipped, and before
+  - It runs only when every unit the run was asked for (`--until-pr` and `--skip-pr` included) has shipped, and before
     `teardown`. A run that stops or fails short of that gets one `not run -- pr-4 not shipped` summary line.
   - It also gets `REASONA_PLAN_BASE_SHA` (the base branch's commit just before the plan's first squash merge,
     kept in the plan's ledger for later runs), `REASONA_PLAN_HEAD_SHA` (the plan's last squash merge) and

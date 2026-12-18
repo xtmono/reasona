@@ -775,6 +775,45 @@ def test_run_plan_restart_is_scoped_by_until_pr(tmp_path, monkeypatch):
     assert reset["stages"] == ["pr-1", "pr-2"], "PR 3 is outside the closure and must be left alone"
 
 
+def test_run_plan_skip_pr_reaches_orchestrate_as_a_list(tmp_path, monkeypatch):
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    seen = {}
+
+    def _fake_run_plan(**kw):
+        seen["skip_pr"] = kw["skip_pr"]
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+    assert main(["run-plan", str(plan), "--workdir", str(workdir), "--skip-pr", "2, 3"]) == 0
+    assert seen == {"skip_pr": ["2", "3"]}
+
+
+def test_run_plan_restart_leaves_a_skipped_unit_alone(tmp_path, monkeypatch):
+    from reasona import orchestrate
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(
+        "## PR 1: bootstrap\ntype: feat\ndepends_on: none\n\n- [ ] x\n\n"
+        "## PR 2: consumer\ntype: feat\ndepends_on: 1\n\n- [ ] y\n\n"
+        "## PR 3: sibling\ntype: feat\ndepends_on: 1\n\n- [ ] z\n"
+    )
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+    reset = {}
+
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: _shipped_result())
+    monkeypatch.setattr(
+        orchestrate, "restart_units",
+        lambda workdir, plan_name, units, **kw: reset.setdefault("stages", [u.stage_name for u in units]),
+    )
+
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--restart", "--until-pr", "2", "--skip-pr", "3"])
+    assert rc == 0
+    assert reset["stages"] == ["pr-1", "pr-2"]
+
+
 # --- docs/plans/07-contract-gate.md PR 4: --accept-plan-change / --reject-plan-change ---
 
 def test_run_plan_accept_plan_change_reaches_orchestrate_as_a_list(tmp_path, monkeypatch):
@@ -1865,6 +1904,21 @@ def test_run_plan_scopes_plan_complete_to_until_pr(tmp_path, monkeypatch, comple
     main(["run-plan", str(plan), "--workdir", str(workdir), "--until-pr", "1"])
 
     assert completion.calls[0]["units"] == ["pr-1", "pr-2"]
+    assert completion.calls[0]["scope"] == ["pr-1"]
+
+
+def test_run_plan_scopes_plan_complete_to_skip_pr(tmp_path, monkeypatch, completion):
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    plan.write_text(
+        "## PR 1: bootstrap\ntype: feat\ndepends_on: none\n\n- [ ] x\n\n"
+        "## PR 2: follow-up\ntype: feat\ndepends_on: 1\n\n- [ ] y\n"
+    )
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: _shipped_result())
+
+    main(["run-plan", str(plan), "--workdir", str(workdir), "--skip-pr", "2"])
+
     assert completion.calls[0]["scope"] == ["pr-1"]
 
 

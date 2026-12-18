@@ -590,6 +590,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             print(f"reasona: WARNING: {stale}", file=sys.stderr)
 
         until_pr = [p.strip() for p in args.until_pr.split(",") if p.strip()] if args.until_pr else None
+        skip_pr = [p.strip() for p in args.skip_pr.split(",") if p.strip()] if args.skip_pr else None
         accept_plan_change = _unit_indexes(args.accept_plan_change)
         reject_plan_change = _unit_indexes(args.reject_plan_change)
         for flag, value in (("--accept-plan-change", accept_plan_change), ("--reject-plan-change", reject_plan_change)):
@@ -617,13 +618,14 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         # unfinished units and the run below then resumes normally, which is
         # what lets it skip what already merged (`orchestrate.restart_units()`
         # on why `resume` must stay on). Scoped to the units this run will
-        # actually execute: `--until-pr` names a closure, and discarding a
-        # worktree or closing a PR outside it is not what was asked for.
+        # actually execute: `--until-pr`/`--skip-pr` name a scope, and
+        # discarding a worktree or closing a PR outside it is not what was
+        # asked for.
         if args.restart:
             try:
                 units = orchestrate.resolve_plan_units(plan_text, workdir)
-                if until_pr:
-                    included = orchestrate.resolve_named_pr_closure(units, until_pr, flag_name="--until-pr")
+                included = orchestrate.resolve_run_scope(units, until_pr, skip_pr)
+                if included is not None:
                     units = [u for u in units if u.index in included]
             except PlanError as exc:
                 print(f"reasona: {exc}", file=sys.stderr)
@@ -657,12 +659,13 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
                 job=None,
                 head=opts["head"],
                 until_pr=until_pr,
+                skip_pr=skip_pr,
                 accept_plan_change=accept_plan_change,
                 reject_plan_change=reject_plan_change,
                 plan_path=plan_file,
             )
             # Before the teardown, which may clean what the check reads.
-            completion = _plan_complete(plan_file, until_pr, {**unit_args, "stopped": result.stopped})
+            completion = _plan_complete(plan_file, until_pr, skip_pr, {**unit_args, "stopped": result.stopped})
         except PlanError as exc:
             print(f"reasona: {exc}", file=sys.stderr)
             return 1
@@ -736,7 +739,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         lock.__exit__(None, None, None)
 
 
-def _plan_complete(plan_file: str, until_pr: list[str] | None, unit_args: dict):
+def _plan_complete(plan_file: str, until_pr: list[str] | None, skip_pr: list[str] | None, unit_args: dict):
     """`orchestrate.complete_plan()` over the plan on disk after the run,
     as the teardown report below reads it: a unit can amend its own
     manifest entry, and that lands in the plan file once the unit ships."""
@@ -746,7 +749,7 @@ def _plan_complete(plan_file: str, until_pr: list[str] | None, unit_args: dict):
     workdir = unit_args["workdir"]
     try:
         units = orchestrate.resolve_plan_units(_read_plan_file(plan_file), workdir)
-        included = orchestrate.resolve_named_pr_closure(units, until_pr, flag_name="--until-pr") if until_pr else None
+        included = orchestrate.resolve_run_scope(units, until_pr, skip_pr)
     except (PlanError, PlanFileNotFoundError):
         units, included = [], None
     scope = [u.stage_name for u in units if included is None or u.index in included]
@@ -1149,7 +1152,7 @@ def build_parser() -> argparse.ArgumentParser:
             "behind as the evidence of a failure. A unit whose PR cannot be closed is left "
             "untouched instead. A shipped unit is not touched at all, and the run that "
             "follows still skips anything GitHub shows as merged. Per-dispatch logs are "
-            "rotated to .prev<N>, never deleted. Scoped by --until-pr when given. Use when "
+            "rotated to .prev<N>, never deleted. Scoped by --until-pr/--skip-pr when given. Use when "
             "the plan itself changed since the last run, not for a plain retry after an "
             "interruption -- a plain re-run of the same command already resumes "
             "automatically."
@@ -1163,9 +1166,20 @@ def build_parser() -> argparse.ArgumentParser:
             "entirely -- not attempted, not reported. A plan whose units fork into "
             "independent branches needs one index per branch you want built -- "
             "naming only one and leaving a branch it shares a depends_on path with "
-            "un-named is an error, not a guess. Where to resume needs no flag of "
+            "un-named is an error, not a guess -- unless --skip-pr leaves that branch "
+            "out. Where to resume needs no flag of "
             "its own: a plain re-run always picks up at the first not-yet-shipped "
             "unit, checking both the ledger and GitHub's actual merged PRs."
+        ),
+    )
+    p_run.add_argument(
+        "--skip-pr", default=None, metavar="INDEX[,INDEX...]",
+        help=(
+            "Leave these PR unit(s), and every unit depending on them, out of this "
+            "run. Resolved before --until-pr, so a branch skipped here is not a "
+            "half-named one: with PR 2 and PR 3 both depending on PR 1, "
+            "--until-pr 2 --skip-pr 3 runs PR 1 and PR 2. A later run without the "
+            "flag picks the skipped units up."
         ),
     )
     p_run.add_argument(

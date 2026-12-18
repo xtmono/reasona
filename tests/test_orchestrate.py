@@ -1656,6 +1656,43 @@ def test_until_pr_with_an_unknown_index_raises(tmp_path):
         _run(tmp_path, cycle_fn, ship_fn, until_pr=["99"])
 
 
+def test_skip_pr_lets_until_pr_leave_a_skipped_branch_out(tmp_path):
+    """`MIXED_PLAN` forks at pr-1 into pr-2 and pr-3. `--until-pr 2` alone is
+    refused because pr-3 is left half-named; skipping pr-3 says on purpose
+    that its branch is not part of this run."""
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, until_pr=["2"], skip_pr=["3"])
+    assert [c["stage_name"] for c in cycle_fn.calls] == ["pr-1", "pr-2"]
+    assert {o.stage_name for o in result.outcomes} == {"pr-1", "pr-2"}
+
+
+def test_skip_pr_alone_runs_everything_else(tmp_path):
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, skip_pr=["2"])
+    assert {o.stage_name for o in result.outcomes} == {"pr-1", "pr-3"}
+
+
+def test_skip_pr_also_drops_what_depends_on_the_skipped_unit(tmp_path):
+    """pr-3 depends on pr-2: with pr-2 skipped it cannot be built."""
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=LINEAR_PLAN, skip_pr=["2"])
+    assert {o.stage_name for o in result.outcomes} == {"pr-1"}
+
+
+def test_until_pr_needing_a_skipped_unit_raises(tmp_path):
+    """pr-3 depends on pr-2, so it cannot ship while pr-2 is skipped."""
+    cycle_fn, ship_fn = _recorder()
+    with pytest.raises(PlanError, match="skip-pr"):
+        _run(tmp_path, cycle_fn, ship_fn, plan=LINEAR_PLAN, until_pr=["3"], skip_pr=["2"])
+    assert cycle_fn.calls == []
+
+
+def test_skip_pr_with_an_unknown_index_raises(tmp_path):
+    cycle_fn, ship_fn = _recorder()
+    with pytest.raises(PlanError, match="skip-pr"):
+        _run(tmp_path, cycle_fn, ship_fn, skip_pr=["99"])
+
+
 # --- graceful stop (`reasona stop`) --------------------------------------
 
 def test_a_pending_stop_marks_every_unit_stopped_without_dispatching(tmp_path):
@@ -4380,7 +4417,7 @@ def test_no_flags_resolves_to_nothing(tmp_path):
     workdir = _repo(tmp_path)
     units = resolve_plan_units(MIXED_PLAN, workdir)
     result = orchestrate._resolve_plan_change_flags(
-        workdir=workdir, plan_name="testplan", units=units, accept=None, reject=None, until_pr_closure=None,
+        workdir=workdir, plan_name="testplan", units=units, accept=None, reject=None, run_scope=None,
     )
     assert result.resolution_by_index == {}
     assert result.accepted_units == {}
@@ -4392,7 +4429,7 @@ def test_a_unit_under_both_flags_is_refused(tmp_path):
     units = resolve_plan_units(MIXED_PLAN, workdir)
     with pytest.raises(PlanError, match="both"):
         orchestrate._resolve_plan_change_flags(
-            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=["1"], until_pr_closure=None,
+            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=["1"], run_scope=None,
         )
 
 
@@ -4401,17 +4438,17 @@ def test_an_unknown_unit_is_refused(tmp_path):
     units = resolve_plan_units(MIXED_PLAN, workdir)
     with pytest.raises(PlanError, match="does not match any PR unit"):
         orchestrate._resolve_plan_change_flags(
-            workdir=workdir, plan_name="testplan", units=units, accept=["99"], reject=None, until_pr_closure=None,
+            workdir=workdir, plan_name="testplan", units=units, accept=["99"], reject=None, run_scope=None,
         )
 
 
-def test_a_unit_outside_a_named_until_pr_closure_is_refused(tmp_path):
+def test_a_unit_outside_the_run_scope_is_refused(tmp_path):
     workdir = _repo(tmp_path)
     units = resolve_plan_units(MIXED_PLAN, workdir)
     _ledger_mod.save_contract_hold(workdir, "testplan", "pr-3", _hold_record())
-    with pytest.raises(PlanError, match="until-pr closure"):
+    with pytest.raises(PlanError, match="outside this run's scope"):
         orchestrate._resolve_plan_change_flags(
-            workdir=workdir, plan_name="testplan", units=units, accept=None, reject=["3"], until_pr_closure={"1", "2"},
+            workdir=workdir, plan_name="testplan", units=units, accept=None, reject=["3"], run_scope={"1", "2"},
         )
 
 
@@ -4420,7 +4457,7 @@ def test_reject_with_no_hold_record_is_refused(tmp_path):
     units = resolve_plan_units(MIXED_PLAN, workdir)
     with pytest.raises(PlanError, match="no hold record"):
         orchestrate._resolve_plan_change_flags(
-            workdir=workdir, plan_name="testplan", units=units, accept=None, reject=["1"], until_pr_closure=None,
+            workdir=workdir, plan_name="testplan", units=units, accept=None, reject=["1"], run_scope=None,
         )
 
 
@@ -4429,7 +4466,7 @@ def test_accept_with_no_hold_record_is_refused(tmp_path):
     units = resolve_plan_units(MIXED_PLAN, workdir)
     with pytest.raises(PlanError, match="no hold record"):
         orchestrate._resolve_plan_change_flags(
-            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, run_scope=None,
         )
 
 
@@ -4440,7 +4477,7 @@ def test_reject_with_no_worktree_left_is_refused(tmp_path):
     # No worktree at all under `.worktrees/testplan/pr-1` -- never created.
     with pytest.raises(PlanError, match="no worktree left"):
         orchestrate._resolve_plan_change_flags(
-            workdir=workdir, plan_name="testplan", units=units, accept=None, reject=["1"], until_pr_closure=None,
+            workdir=workdir, plan_name="testplan", units=units, accept=None, reject=["1"], run_scope=None,
         )
 
 
@@ -4450,7 +4487,7 @@ def test_accept_with_no_worktree_left_is_refused(tmp_path):
     _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record())
     with pytest.raises(PlanError, match="held blob cannot be read"):
         orchestrate._resolve_plan_change_flags(
-            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, run_scope=None,
         )
 
 
@@ -4481,7 +4518,7 @@ def test_accept_reads_validates_and_resolves_the_held_text(tmp_path):
     _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record(head_blob=blob))
 
     result = orchestrate._resolve_plan_change_flags(
-        workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+        workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, run_scope=None,
     )
 
     assert result.resolution_by_index == {"1": PlanChangeResolution.ACCEPT}
@@ -4504,7 +4541,7 @@ def test_an_accepted_plan_change_joins_the_authorized_plan(tmp_path):
     _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record(head_blob=head, base_blob=base))
 
     orchestrate._resolve_plan_change_flags(
-        workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+        workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, run_scope=None,
     )
 
     assert plan_history.authorized(workdir, "testplan") == accepted_text
@@ -4519,7 +4556,7 @@ def test_an_unreadable_base_blob_still_accepts_but_authorizes_nothing(tmp_path):
     _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record(head_blob=head))
 
     result = orchestrate._resolve_plan_change_flags(
-        workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+        workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, run_scope=None,
     )
 
     assert result.resolution_by_index == {"1": PlanChangeResolution.ACCEPT}
@@ -4534,7 +4571,7 @@ def test_accept_with_a_blob_that_does_not_parse_is_refused(tmp_path):
 
     with pytest.raises(PlanError, match="does not parse"):
         orchestrate._resolve_plan_change_flags(
-            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, run_scope=None,
         )
 
 
@@ -4549,7 +4586,7 @@ def test_accept_with_no_unit_at_the_named_index_is_refused(tmp_path):
 
     with pytest.raises(PlanError, match="carries no unit at index"):
         orchestrate._resolve_plan_change_flags(
-            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, run_scope=None,
         )
 
 
@@ -4562,7 +4599,7 @@ def test_accept_with_an_undecided_open_decision_is_refused(tmp_path):
 
     with pytest.raises(PlanError, match="does not validate"):
         orchestrate._resolve_plan_change_flags(
-            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, run_scope=None,
         )
 
 

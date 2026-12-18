@@ -75,6 +75,21 @@ stop at an open PR.
 If a run stops (network failure, killed process), run the same command again. It resumes
 where it stopped.
 
+## Use from Claude Code (optional)
+
+`skills/reasona/` is a Claude Code skill. It drives the pipeline from a chat session: it launches each
+stage in `tmux`, triages a stalled run, and reports when a run ends or needs you. Link it into your
+skills directory:
+
+```bash
+git clone https://github.com/xtmono/reasona
+ln -s "$PWD/reasona/skills/reasona" ~/.claude/skills/reasona
+```
+
+Then ask Claude Code to run a plan, or type `/reasona run-plan docs/plans/<plan>.md`. The skill reads
+the plan format through `~/.claude/rules/plan-format.md`; its "Per-machine setup" section creates that
+link.
+
 ## Next steps
 
 - Write your own plans: [usage](usage.md#authoring-a-plan-refine-plan) and

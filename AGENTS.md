@@ -34,10 +34,9 @@ Read `CONTRIBUTING.md` for this repository's issue/PR/commit conventions.
 - A test that fails intermittently is investigated, not rerun until it passes. If the cause lies
   outside the change at hand, report it.
 
-## Rules that do not live here
+## Contribution rules
 
-The general (language-agnostic) coding guide and the git workflow are **not**
-in this repository — they come from your agent configuration and apply to
-every project you touch. This repository does not restate them; where
-this file, `docs/ARCHITECTURE.md`, or `CONTRIBUTING.md` states a stricter
-or repository-specific rule, that one wins.
+Tests, code removal and renames, commit messages, and pull requests follow
+`CONTRIBUTING.md`. Your agent configuration may carry more general rules;
+where this file, `docs/ARCHITECTURE.md`, or `CONTRIBUTING.md` states a
+stricter or repository-specific rule, that one wins.

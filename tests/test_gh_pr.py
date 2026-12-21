@@ -487,7 +487,7 @@ def test_generate_pr_summary_logs_to_cycles_log_when_given_a_stage_name(tmp_path
 
 # --- validate_pr_meta (P1-P10) -------------------------------------------------
 
-def _valid_body(issue_num=1):
+def _valid_body():
     return "## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n\n## Plan reference\nnone\n\nCloses #1\n"
 
 

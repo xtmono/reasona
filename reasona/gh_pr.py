@@ -1911,9 +1911,10 @@ def run_gh_pr(
     `repo_workdir`); off, the PR opens from the branch checked out in
     `workdir` and `GhPrResult.issue_num` stays `None`.
 
-    `repo_workdir`, when given, is the top-level target repo -- used only
-    for the `ci: full:` command lookup below, same `workdir`-is-this-
-    unit's-own-worktree / `repo_workdir`-is-the-source-of-truth split
+    `repo_workdir`, when given, is the top-level target repo -- the one
+    every `.reasona/` read below resolves against (the `ci:` commands, the
+    caps, `pr.issue`, the ledger), same `workdir`-is-this-unit's-own-
+    worktree / `repo_workdir`-is-the-source-of-truth split
     `pr_cycle.run_pr_cycle()` and `final_phase.run_sync_cycle()` already
     make. Defaults to `workdir` when not given.
 

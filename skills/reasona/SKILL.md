@@ -118,6 +118,10 @@ tmux new-session -d -s reasona-<plan-name> \
 Name the copy `<plan>-<command>.log` for `refine-plan` and `ship-plan` too. Keep it under the repository,
 never `/tmp`: a reboot clears `/tmp`.
 
+Launch one stage per tmux command. A pipeline's exit status is `tee`'s, so `ship-plan … | tee … &&
+run-plan …` starts `run-plan` even when `ship-plan` failed; if you must chain stages, begin the command
+with `set -o pipefail;`.
+
 Poll with `tmux capture-pane -pt reasona-<plan-name>` or
 `tail -f <repo-root>/.reasona/log/console/<plan>-<command>.log` — never block this chat session waiting on
 the tmux session directly.

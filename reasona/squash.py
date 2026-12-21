@@ -1,10 +1,9 @@
 """Deterministic squash-merge message builder + guard.
 
-Ports dev-ralf's `squash_build.py` / `squash_guard.py` split: the builder is
+A builder/guard split: the builder is
 the only thing allowed to construct a message, the guard re-checks the
 builder's own output by re-deriving it independently. A violation means the
-two disagree with each other, never "go fix the message by hand"
-(dev-ralf worker.md -> *Squash merge*).
+two disagree with each other, never "go fix the message by hand".
 """
 
 from __future__ import annotations
@@ -37,7 +36,7 @@ _FORBIDDEN_IN_TITLE = (
     re.compile(r"#\d+"),            # no closing-ref anywhere
 )
 
-# dev-ralf squash_build.py / squash_guard.py B2_RE -- the full trailer list.
+# B2 -- the full trailer list.
 # `co-authored-by` and `generated (with|by)` alone missed `signed-off-by`,
 # `assisted-by`, `created-by`, `made-with`, and the bare tool name `cursor`.
 _TRAILER_WORDS = (
@@ -46,15 +45,14 @@ _TRAILER_WORDS = (
 )
 _TRAILER_LINE = re.compile(rf"(?i)^\s*({_TRAILER_WORDS})\b.*$")
 _TRAILER_INLINE = re.compile(rf"(?i)({_TRAILER_WORDS})\b[^\n]*")
-# dev-ralf squash_build.py _CLOSING / squash_guard.py B1_RE.
+# B1 -- a closing reference (`closes #N`).
 _CLOSING_REF = re.compile(r"\b(close[sd]?|fix(es|ed)?|resolve[sd]?)\s+#\d+", re.I)
 
-# dev-ralf squash_build.py BODY_LIMIT -- squash.md B3: DISPLAY COLUMNS per
-# line. Columns, not codepoints: a wide glyph costs two, so a Korean line used
-# to reach the cap at roughly 180 columns. dev-ralf changed the unit after
-# measuring its own history (bullet width climbed from a 64-column median in
-# 2026-04 to 83 in 2026-08, 32% of them past 100 columns, the widest at 168);
-# this module tracks that change so one limit does not mean two things.
+# B3: DISPLAY COLUMNS per line. Columns, not codepoints: a wide glyph costs
+# two, so under a codepoint cap a Korean line reached roughly 180 columns.
+# Measured on one repository's history: bullet width climbed from a 64-column
+# median in 2026-04 to 83 in 2026-08, 32% of them past 100 columns, the widest
+# at 168.
 _BODY_LINE_LIMIT = 100
 
 # Same budget and unit (display columns) as `_BODY_LINE_LIMIT` and
@@ -69,8 +67,7 @@ def display_width(s: str) -> int:
     """Terminal columns -- East Asian Wide/Fullwidth glyphs occupy two."""
     return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in s)
 
-# dev-ralf squash_build.py `_HEADLINE_TAIL`/`_FRAGMENT_BULLET` + squash_guard.py
-# `B7_RE`. GitHub splits a commit's first line at its headline budget: the
+# `_HEADLINE_TAIL`/`_FRAGMENT_BULLET` and guard code `B7`. GitHub splits a commit's first line at its headline budget: the
 # GraphQL `messageHeadline` keeps the head with a trailing ellipsis and the
 # REMAINDER of that same line opens `messageBody`, prefixed with the same
 # ellipsis. A builder reading only `messageBody` takes that tail for content and
@@ -80,9 +77,8 @@ def display_width(s: str) -> int:
 #
 # This project's own `body_lines` come from the LLM-written `CHANGES` section
 # (`gh_pr.generate_pr_summary()`), never from `gh pr view --json commits`, so the
-# fragment has no path in today -- the rule is carried anyway because this module
-# exists to stay a faithful port, and because the shape is worthless in a squash
-# body no matter which layer produced it.
+# fragment has no path in today -- the rule is carried anyway because the shape
+# is worthless in a squash body no matter which layer produced it.
 #
 # The trailing `\S` is what separates a split-subject fragment from an ellipsis
 # a human wrote (`... 그리고`): GitHub splits mid-token, so a fragment always
@@ -90,16 +86,15 @@ def display_width(s: str) -> int:
 _FRAGMENT_BULLET = re.compile(r"^(?:\u2026|\.\.\.)\S")
 _B7_LINE = re.compile(r"(?m)^\s*[-*]\s+(?:\u2026|\.\.\.)\S")
 
-# dev-ralf squash_guard.py `B8_RE` -- a bullet ends in a NOUN (`갱신`/`명시`/
-# `추가`), never a declarative verb (`도입한다`/`고쳤다`). The house rule is
-# ~/.claude/rules/document.md §7 ("제목은 명사구"), and it held unenforced until
-# it stopped: declarative bullets were 0% of every month through 2026-06, 8% in
+# B8 -- a bullet ends in a NOUN (`갱신`/`명시`/`추가`), never a declarative
+# verb (`도입한다`/`고쳤다`). The house rule is that a heading is a noun
+# phrase ("제목은 명사구"), and it held unenforced until it stopped: declarative bullets were 0% of every month through 2026-06, 8% in
 # July, 22% in August.
 _B8_TAIL = re.compile(r"다[.]?$")
 _BULLET_LINE = re.compile(r"^\s*[-*]\s+\S")
 _CONT_LINE = re.compile(r"^\s+\S")
 
-# dev-ralf squash_guard.py `B5_RE` -- a commit message never carries a plan's
+# B5 -- a commit message never carries a plan's
 # `docs/plans/*.md` path. Another plan's path is rewritten to its name
 # (`_plan_name_for()`); this unit's own plan is not named at all
 # (`_own_plan_re()`) -- the PR body's `## Plan reference` carries it.
@@ -136,10 +131,7 @@ LOCAL_PATH_MARK = "<local path>"
 # follows a name directly (`plan 66-3의`), and `\w` would refuse that match.
 _NAME_EDGE = "A-Za-z0-9_-"
 
-#: Codes reported without downgrading a merge -- see `classify()`. Must stay
-#: identical to dev-ralf squash_guard.py's own `RECORD_ONLY`: a code that means
-#: one thing in one tool and another in the other is the drift this port exists
-#: to avoid.
+#: Codes reported without downgrading a merge -- see `classify()`.
 RECORD_ONLY = ("B8",)
 
 
@@ -231,7 +223,7 @@ def scrub(text: str, plan_name: str | None = None) -> str:
 
 
 def _strip_noise(line: str) -> str:
-    """dev-ralf squash_build.py `_strip_noise` -- drop a trailer or a
+    """Drop a trailer or a
     closing-ref embedded mid-line, rewrite another plan's path into its name,
     mask a local path, and drop a unit or plan label, without dropping the
     line itself. Every body rule the builder CAN repair by substitution is
@@ -249,7 +241,7 @@ def _strip_noise(line: str) -> str:
 
 def _wrap(text: str, first: str = "- ", cont: str = "  ") -> list[str]:
     """Fit `text` under `_BODY_LINE_LIMIT` by continuing it onto indented
-    lines, never truncating -- dev-ralf squash_build.py `_wrap`. Truncation
+    lines, never truncating. Truncation
     would silently drop what the line actually said."""
     out: list[str] = []
     prefix, budget = first, _BODY_LINE_LIMIT - display_width(first)
@@ -289,9 +281,9 @@ def build(
 ) -> SquashMessage:
     """The ONLY place a squash message is constructed.
 
-    Title MUST be `<type>: <subject>` with no `#NUM` prefix -- the
-    compliance bot in this org non-deterministically FAILs `#NUM type:`
-    (dev-ralf worker.md -> *Ship via /gh-pr*).
+    Title MUST be `<type>: <subject>` with no `#NUM` prefix -- a PR-checking
+    bot in one target repository failed `#NUM type:` titles
+    non-deterministically.
 
     Body lines carrying a trailer (Co-Authored-By, Signed-off-by, ...) are
     dropped outright, and so is a line citing a unit number or `plan_name`'s
@@ -303,8 +295,7 @@ def build(
     line that is a truncated-headline fragment (`_FRAGMENT_BULLET`) is
     dropped so `guard()`'s own `B7` can never fire on this function's output;
     every surviving line is wrapped at `_BODY_LINE_LIMIT` codepoints instead
-    of being merged in raw -- dev-ralf squash_build.py
-    `clean_body`/`_commit_bullets`/`_wrap`.
+    of being merged in raw (`_wrap`).
 
     A unit number or plan name in the TITLE is not repaired: removing it
     leaves a broken subject, so `guard()` fails it as `T4` and the caller's
@@ -361,7 +352,7 @@ def guard(msg: SquashMessage, plan_name: str | None = None) -> list[str]:
                 f"B3: body line {display_width(line)} columns > {_BODY_LINE_LIMIT}: {line[:40]!r}"
             )
             break
-    # dev-ralf squash_guard.py `B4_RE` -- the body must consist of `- `
+    # B4 -- the body must consist of `- `
     # bullets only, a prose line mixed in is a violation. Reuses
     # `_BULLET_LINE`/`_CONT_LINE` (defined above for `_logical_bullets()`'s
     # `B8` use): a continuation line only stays exempt while it follows a
@@ -423,7 +414,7 @@ def _logical_bullets(body: str) -> list[str]:
 
 
 def classify(violations: list[str]) -> str:
-    """PASS | PASS_WITH_NOTES | TITLE_ONLY | FAIL -- worker.md -> *Squash merge*.
+    """PASS | PASS_WITH_NOTES | TITLE_ONLY | FAIL.
 
     `PASS_WITH_NOTES` means every violation is in `RECORD_ONLY`: report it,
     merge the body as built.

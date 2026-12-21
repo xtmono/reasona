@@ -18,9 +18,9 @@ output is a table for a person to decide from, never a recommendation.
 asks whether a finding mattered, using the proxy "a later commit touched the
 same file" (`--effective` in the CLI). That is a genuine heuristic: a commit
 can touch a file for unrelated reasons, and a finding can matter without
-producing a commit at all. The original analysis this project draws on ran
-into precisely this and warned that a comparable measure carried a base rate
-high enough to be uninformative on its own -- so it is off by default,
+producing a commit at all. An earlier analysis found that a comparable
+measure carried a base rate high enough to be uninformative on its own --
+so it is off by default,
 reported separately, and never mixed into the exact counts.
 
 **Reading the output.** The question the numbers are for is not "which role
@@ -400,8 +400,8 @@ class FixAccountReport:
         silence. That is the same defect as every other one in this
         sequence, and the fix is the same: put the meaning where a reader
         cannot miss it. `render()` multiplies for display; nothing else
-        does. `target-dev-plugins` reports the fraction, so the two numbers
-        can now be set beside each other -- as far as `population` allows.
+        does. Another project's dev pipeline reports the fraction, so the two
+        numbers can be set beside each other -- as far as `population` allows.
 
         `None`, never `0.0`, when nothing was accounted for at all: "no fix
         dispatch has reported a line yet" and "every reported line was a

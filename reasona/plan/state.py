@@ -1,11 +1,10 @@
-"""`state.json` persistence -- SKILL.md "State & recovery".
+"""`state.json` persistence -- state and recovery.
 
-Durable truth, in priority order (SKILL.md): ① the plan file itself
+Durable truth, in priority order: ① the plan file itself
 (the dev's edits are committed to disk each cycle) ② this state ③
 `cycles.jsonl` (finding_key's convergence substrate) ④ `draft.orig.md`.
 This module owns only ②: `cycle`/`phase`/`verdict`/`consolidated`, plus
-per-role PRIOR RESULT text (SKILL.md's session reuse is replaced by
-threading that text into the next prompt),
+per-role PRIOR RESULT text (threaded into the next prompt),
 and `escalated_keys` (the set the escalation-drop string-matches against).
 
 A corrupt/missing file is treated as "no state yet" -- reasona's own
@@ -41,8 +40,8 @@ class State:
     final_last_blocking: list[str] = field(default_factory=list)
     dev_last_changes: str = ""
     # the raw `key` string (no `[key: ]` wrapper) of every finding already
-    # escalated to `## Open decisions (human)` -- SKILL.md "Escalation drop
-    # (A)": a re-raised escalated key demotes to NON_BLOCKING.
+    # escalated to `## Open decisions (human)` -- escalation drop: a
+    # re-raised escalated key demotes to NON_BLOCKING.
     escalated_keys: list[str] = field(default_factory=list)
     # the `finding_key.KEY_SCHEMA` value `escalated_keys` above was recorded
     # under. Defaults to "" rather than the current schema -- a value no
@@ -57,21 +56,21 @@ class State:
     # comment for why "new run" must never be spelled the same way as
     # "snapshot from before this field".
     key_schema: str = ""
-    # accumulated (never overwritten) across the WHOLE run -- SKILL.md
-    # Report's "Unaddressed NON_BLOCKING (F)" lists everything never folded
+    # accumulated (never overwritten) across the WHOLE run -- the
+    # Report's "Unaddressed NON_BLOCKING" lists everything never folded
     # in over the run's lifetime, not just the latest cycle's suggestions.
     # Also carries code-scope-demoted findings (item F's other half).
     unaddressed_non_blocking: list[str] = field(default_factory=list)
     # every distinct BLOCKING item raised across the whole run (post
     # escalation-drop dedup, pre code-scope demotion) -- the denominator
-    # SKILL.md's escalation-overflow warning uses ("escalated > ~1/3 of all
-    # BLOCKING raised across the run"), never `open_decisions.entries`.
+    # the escalation-overflow warning uses (escalated > ~1/3 of all
+    # BLOCKING raised across the run), never `open_decisions.entries`.
     total_blocking_raised: int = 0
     # whichever phase most recently produced BLOCKING -- report.py's
     # INCOMPLETE section reads this instead of `final_last_blocking` alone,
     # which is empty when a run exhausts `max_cycles` in the review phase.
     last_blocking: list[str] = field(default_factory=list)
-    # SKILL.md "boundary_reached ...": "Fires once per run" -- once the
+    # `boundary_reached` fires once per run -- once the
     # code-detail treadmill boundary has fired one deferral entry, never
     # fire another for the rest of the run.
     codedepth_deferred: bool = False
@@ -90,7 +89,7 @@ class State:
     # overwrites: report.py lists these so a plan that converged with a
     # reviewer missing from any cycle says so.
     reviewers_left_out: list[str] = field(default_factory=list)
-    # SKILL.md "State & recovery": a review/final-audit verdict is durable
+    # A review/final-audit verdict is durable
     # the moment it is computed, but `run()` used to only persist it
     # bundled with the FOLLOWING dev_fix's own result -- a kill -9 mid
     # dev_fix then lost an already-completed (and already `cycles.jsonl`-

@@ -1,5 +1,5 @@
 """Multi-reviewer + OCR co-reviewer dispatch in `pr_cycle.run_pr_cycle`'s
-FULL-route review cycle -- items 2 and 4 of the dev-ralf parity gap
+FULL-route review cycle
 (docs/ARCHITECTURE.md). Both share the same mechanism: dispatch every
 requested reviewer CONCURRENTLY (PR 9; sequential through PR 5/PR 8) -- an
 `ocr` reviewer is just an ordinary `review_all` element whose adapter
@@ -388,8 +388,8 @@ def test_review_all_fan_out_dispatches_concurrently_not_sequentially(tmp_path, r
 
 def test_recheck_all_fan_out_dispatches_concurrently_not_sequentially(tmp_path, rust_dev_prompts, monkeypatch):
     """Same property as the FULL route's fan-out, for the BOUNDED recheck
-    fan-out (`recheck_all`) -- worker.md: a `bounded` recheck fans out
-    "the same fan-out as *Multi-reviewer (N >= 2)*"."""
+    fan-out (`recheck_all`) -- a `bounded` recheck fans out to every recheck
+    reviewer, the same way the FULL route fans out to every reviewer."""
     monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: "BOUNDED")
     resolved = dict(_RESOLVED_BASE)
     resolved["recheck_all"] = [
@@ -420,7 +420,7 @@ def test_recheck_all_fan_out_dispatches_concurrently_not_sequentially(tmp_path, 
 
 
 def test_merge_never_runs_before_the_whole_fan_out_returns(tmp_path, rust_dev_prompts):
-    """Negative path for worker.md's "Barrier before merge": one reviewer
+    """Negative path for the barrier before merge: one reviewer
     is slow (a `threading.Event` held until released), the other is
     instant and reports a MUST_FIX. If the merge ran over a partial
     fan-out, it could evaluate before the slow reviewer's PASS is even

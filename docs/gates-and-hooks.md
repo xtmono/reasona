@@ -8,7 +8,7 @@ Commands of your own that run inside a `run-plan`. Both are opt-in.
 # <repo>/.reasona/reasona.yml
 ci:
   fast: "cargo check --workspace --all-targets"   # after every dev fix -- revert on failure
-  full: "make ci"                                  # once, right before /gh-pr creates anything
+  full: "make ci"                                  # once, right before the PR is created
 ```
 
 Unconfigured (no `ci:` key, the default) is a no-op on both — nothing changes for a repo that

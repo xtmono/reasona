@@ -1,5 +1,4 @@
-"""Ports `/gh-review`'s auto-fix loop (`target-dev-plugins/
-plugins/dev/skills/gh-review/SKILL.md` §3): poll `gh_review_watch`'s three
+"""The gh-review auto-fix loop: poll `gh_review_watch`'s three
 signals (CI, Compliance Review, Claude BugBot Analysis) on the PR's
 current head SHA, dispatch dev against whatever is actionable, push once,
 re-poll -- bounded by both a wall-clock budget and a cycle-count budget.
@@ -30,12 +29,10 @@ costing real wall time to dispatch and re-run CI on, could exhaust the
 budget purely by making progress, so the better-converging PR died first.
 Actually dispatching a fix IS the same kind of resource every
 other stage in this pipeline spends -- and it is charged to the **`review`
-stage**, not a stage of its own (worker.md -> *Fix budget accounting*:
-"After `/gh-review` returns, call `spend --stage review` once per reported
-`FIX_COMMITS`"; dev-ralf's `budget.py` has exactly five stages and
-gh-review is not one of them). How many cycles ONE invocation may run is
-`FixBudget.gh_review_cap()` -- `min(GH_REVIEW_MAX_CYCLE, remaining pool)`,
-dev-ralf's `gh_review_cap()` verbatim. A watcher call that produces no fix
+stage**, once per fix commit, not a stage of its own (the budget has
+exactly five stages and gh-review is not one of them). How many cycles
+ONE invocation may run is `FixBudget.gh_review_cap()` --
+`min(GH_REVIEW_MAX_CYCLE, remaining pool)`. A watcher call that produces no fix
 commit spends nothing, so the charge happens once the push has actually
 landed a commit, never on merely entering an actionable cycle.
 
@@ -50,12 +47,10 @@ as a code-quality verdict this deep in the pipeline; see
 applied to ship_gate's own bounded fix loop.
 
 **One push per cycle, after every actionable signal in that cycle is
-handled** -- `/gh-review` SKILL.md §3.3's own rule: a single new head SHA
-re-triggers every workflow at once, so batching avoids re-triggering CI
-multiple times for findings that arrived in the same snapshot. Unlike the
-original skill (which runs "in the dispatching agent" and writes its own
-prose replies to compliance/bugbot comments after reading their content),
-this dispatches `reasona.pr_cycle.run_role`'s `backend` role to make
+handled** -- a single new head SHA re-triggers every workflow at once,
+so batching avoids re-triggering CI multiple times for findings that
+arrived in the same snapshot. The loop does not fix anything itself: it
+dispatches `reasona.pr_cycle.run_role`'s `backend` role to make
 the actual fix, then pushes deterministically itself -- the same split
 `reasona.final_phase`'s sync-conflict/ship-gate fix loops already use.
 The reply's bullets are not a second, separate dispatch: the SAME fixing
@@ -503,8 +498,8 @@ MAX_GH_RERUNS = config_file.RUN_PLAN_DEFAULTS["gh_rerun_attempts"]
 GH_RERUN_INTERVAL_S = config_file.RUN_PLAN_DEFAULTS["gh_rerun_interval_s"]
 
 #: How much of a failing check's log a prompt carries -- its END, where a
-#: test runner prints which tests failed. Context economy -- matches the
-#: original skill's own note. The whole log is kept beside the run.
+#: test runner prints which tests failed. Context economy. The whole log is
+#: kept beside the run.
 _CI_LOG_LINES = 300
 
 #: How many failing checks one prompt carries. Same reason.

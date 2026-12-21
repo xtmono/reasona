@@ -1,4 +1,4 @@
-"""Deterministic plan parser — port of plan-ralf's `tools/parse_plan.py`.
+"""Deterministic plan parser.
 
 Parses the strict standard plan format `reference/plan-format.md` pins: a
 YAML frontmatter `pr_units` manifest + per-PR `## PR <index>: <title>`
@@ -7,8 +7,8 @@ this module is an ordinary pure function, zero tokens.
 
 A plan without a parseable frontmatter manifest is reported as
 `has_manifest: false` rather than raised as an error — `orchestrate.setup()`
-treats that as a hard blocker (SKILL.md: "Draft has no PRs and no
-discernible intent"), not a parser bug.
+treats that as a hard blocker (a draft with no PRs and no
+discernible intent), not a parser bug.
 """
 
 from __future__ import annotations

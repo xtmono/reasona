@@ -42,8 +42,8 @@ def _gate_then_discard(repo, command, pre, *, preserve_dir=None, **kw):
 
 
 def test_default_timeouts_match_the_dev_ralf_parity_agreement():
-    """docs/ARCHITECTURE.md §3.22 -- fast/full CI gate timeouts agreed with
-    dev-ralf's own Bash-timeout guidance during a timeout-parity survey."""
+    """docs/ARCHITECTURE.md §3.22 -- fast/full CI gate timeouts long enough
+    for `make ci`/`cargo build`."""
     assert ci_gate.DEFAULT_FAST_TIMEOUT == 300
     assert ci_gate.DEFAULT_FULL_TIMEOUT == 1200
 

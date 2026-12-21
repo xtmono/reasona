@@ -15,17 +15,12 @@ runs review/scan/final-phase/gh-pr/gh-review against that same checkout.
 Nothing else in this pipeline shares it with another unit, so there is
 nothing left to interleave.
 
-**Branch naming is unit-based, not issue-based, on purpose.** `/gh-pr`
-(`target-dev-plugins/plugins/dev/skills/gh-pr/SKILL.md` §6) names
-its branch `issue/<N>-<slug>` because it can be invoked as a standalone
-skill against whatever the caller already has checked out, so it has to
-create its OWN branch from scratch. reasona never calls its gh-pr port
-standalone -- it is always the tail of a pipeline that already created this
-unit's worktree -- so there is no issue number yet when the worktree is
-created (the issue is a `gh-pr`-stage artifact). The worktree/branch is
+**Branch naming is unit-based, not issue-based, on purpose.** An
+issue-based name (`issue/<N>-<slug>`) needs an issue number, and there is
+none yet when the worktree is created (the issue is a `gh-pr`-stage
+artifact). The worktree/branch is
 named by the PR unit itself; with `pr.issue` on, `gh_pr.py` renames it in
-place (`git branch -m`) once the issue exists, the same "on a feature/temp
-branch: rename" path `/gh-pr` itself takes when it is not sitting on base.
+place (`git branch -m`) once the issue exists.
 Off, the default, the PR is opened from this unit-named branch as it is.
 
 **`.reasona/` is never synced into a unit worktree, on purpose.** Every
@@ -359,8 +354,8 @@ def base_checkout(workdir: str | Path, plan_name: str, sha: str) -> Iterator[Pat
 
 def _reap_worktree_processes(path: Path) -> None:
     """Best-effort: kill anything still running inside this worktree before
-    it is removed out from under it -- worker.md's post-merge cleanup
-    (`pkill -9 -f "$worktree_path/"`), needed once a local CI command
+    it is removed out from under it (`pkill -9 -f "$worktree_path/"`),
+    needed once a local CI command
     (`ci_gate.py`) can leave a build/test child process behind. Never
     raises; `git worktree remove --force` right after this is the real
     guarantee, this step only avoids handing a process a yanked cwd.

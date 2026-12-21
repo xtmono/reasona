@@ -24,7 +24,7 @@ What reasona adds on top of the agent CLIs is the **finding contract**:
 ## Layers
 
 ```
-[0] PRD/plan authoring — reasona/plan/ (make-prd, refine-plan; successor to plan-ralf)
+[0] PRD/plan authoring — reasona/plan/ (make-prd, refine-plan)
         │  Human + LLM collaboration; the Open Decisions Gate settles undecided items
         ▼
 [1] Plan compiler — reasona/plan_compile.py
@@ -92,13 +92,13 @@ reasona/
 │   ├── plan_compile.py       parses and validates a plan document into PR units (`only_index` for a single unit) (§3.11.2)
 │   ├── orchestrate.py        plan-unit execution — worktree creation, per-unit cycle-0 dispatch, dependency order, per-unit profiles (§3.11, §3.11.1)
 │   ├── worktree.py           one git worktree per PR unit, from before cycle-0 through squash-merge/cleanup (§3.11.1)
-│   ├── pr_cycle.py           reproduces worker.md — deterministic develop → review → bug+compliance scan driver (§3.5.4)
+│   ├── pr_cycle.py           deterministic develop → review → bug+compliance scan driver (§3.5.4)
 │   ├── acceptance.py         executable acceptance criteria — runs the manifest's acceptance: deterministically right before merge (§3.7.3)
 │   ├── ship_gate.py          the single pre-merge verdict — review AND acceptance, logical AND; called FROM final_phase, with its own bounded dev-fix loop (§3.7.8, §3.9.4, §3.9.5)
 │   ├── final_phase.py        gh check → final phase (sync ↔ conflict-fix → final_audit passes → ship_gate ↔ acceptance-fix, re-verified as a round) → gh-pr → gh-review → squash-merge (§3.9, §3.12, §3.13)
-│   ├── gh_pr.py              `/gh-pr` port — issue → branch rename (both only with `pr.issue`, §3.395) → push+create PR → structural validate/repair (§3.12)
-│   ├── gh_review_watch.py    `/gh-review`'s watcher ported near-verbatim — CI/compliance/bugbot GraphQL snapshot + classify (§3.13)
-│   ├── gh_review.py          `/gh-review`'s auto-fix loop — dispatch dev against actionable signals, one push per cycle, budget-bounded (§3.13)
+│   ├── gh_pr.py              issue → branch rename (both only with `pr.issue`, §3.395) → push+create PR → structural validate/repair (§3.12)
+│   ├── gh_review_watch.py    CI/compliance/bugbot GraphQL snapshot + classify (§3.13)
+│   ├── gh_review.py          the PR review auto-fix loop — dispatch dev against actionable signals, one push per cycle, budget-bounded (§3.13)
 │   ├── cycles_log.py         per-cycle finding measurement (.reasona/log/cycles.jsonl) — the basis for attribution measurement (§3.7.6)
 │   ├── cycles_query.py       attribution/budget/AC-coverage queries — turns the log into judgment (§3.7.9)
 │   ├── memory.py             per-repo prior-observation notes generated from cycles.jsonl, file-scoped retrieval (§3.7.7)
@@ -106,14 +106,14 @@ reasona/
 │   ├── model_config.py       the per-role model priority chain (flag > env > project cfg > global cfg > fallback > default), CONDUCTOR-COLLAPSE audit trail
 │   ├── model_spec.py         the single authority for the `agent[:model[:effort]]` grammar (§3.38)
 │   ├── config_file.py        reasona's own two-layer cfg (~/.reasona → <workdir>/.reasona, reasona.yml)
-│   ├── ci_gate.py            local CI gate (ci.fast after every dev fix, ci.full before /gh-pr, ci.doc replaces either for markdown-only units) — B-5, §3.14.10, §3.40
+│   ├── ci_gate.py            local CI gate (ci.fast after every dev fix, ci.full before the PR is created, ci.doc replaces either for markdown-only units) — B-5, §3.14.10, §3.40
 │   ├── ci_fix.py             bounded CI-fix rounds — hand dev a failing gate's output, re-run the gate
 │   ├── base_ci.py            whether a CI failure is the base's own rather than the unit's
 │   ├── merge_ci.py           post-merge CI verdicts for a finished `run-plan`
 │   ├── open_decisions.py     the Open Decisions Gate — refuses an undecided plan entry before dispatch — B-1, §3.14.10
 │   ├── finding_adapter.py    parser for the `||` text contract + the external-skill KV contract (`parse_kv_contract`)
 │   ├── fix_account.py        reads dev's own `fixed:` / `not fixed:` account of a fix cycle
-│   ├── cycle_gate.py         result-invariant verification (inherited from dev-ralf's cycle_gate.py)
+│   ├── cycle_gate.py         result-invariant verification
 │   ├── recurrence_judge.py   prompt and answer parsing for pairing restated MUST_FIX with the previous cycle's (§3.275)
 │   ├── role_preamble.py      the invariant preamble every dispatched role prompt opens with (§3.36)
 │   ├── session_store.py      per-plan, per-unit, per-role session-id store for resumed provider sessions (§3.39)

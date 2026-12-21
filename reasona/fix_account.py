@@ -4,11 +4,10 @@ read.
 
 **Why this is worth its own module.** Those lines were fully specified and
 fully produced, and no code consumed them, so they did nothing while
-failing nothing. `target-dev-plugins` hit the identical shape twice in two
-days -- a `## Plan reference` line its `/gh-pr` wrote and its own P8 gate
-checked the HEADING of without ever reading the line (§3.43), and before
-that an escalation key file its worker hand-built in a format the tool
-comparing it could not match. Its own summary of the second one is the
+failing nothing. Another PR pipeline hit the identical shape twice in
+two days -- a `## Plan reference` line whose HEADING a gate checked
+without ever reading the line (§3.43), and before that an escalation key
+file hand-built in a format the tool comparing it could not match. The
 rule this module exists under: a check that confirms an artifact is
 PRESENT proves neither that it is correct nor that anything uses it. The
 `fixed:`/`not fixed:` contract was this project's copy of that shape.
@@ -57,12 +56,9 @@ from reasona.finding_adapter import Disposition, Finding, section_heading
 
 #: `fixed: <loc>` / `not fixed: <loc> -- <why>`, at the start of a line and
 #: tolerant of the bullet or bold marker a model reaches for unprompted.
-#: `•` is in the bullet class on `target-dev-plugins`' request and has been
-#: seen in NEITHER project's logs: a model writing a prose list reaches for
-#: it, and a reader that accepts only the shapes its own corpus happens to
-#: contain is calibrated to an accident (the principle that put this
-#: project's bold marker into that project's reader, at zero occurrences
-#: there).
+#: `•` is in the bullet class although no log has shown it yet: a model
+#: writing a prose list reaches for it, and a reader that accepts only the
+#: shapes its own corpus happens to contain is calibrated to an accident.
 #: `<loc>` stops at the first ` -- ` (also an em/en dash, since a model
 #: asked for `--` in a prose paragraph frequently types one) so a reason
 #: never lands in the location.
@@ -128,7 +124,7 @@ class AccountLine:
     location: str  # as dev wrote it -- `path`, `path:line`, `a.rs, b.rs:94`, ...
     # Every file `location` names, line numbers and symbols stripped. More
     # than one when a single line accounts for several files at once, which
-    # `target-dev-plugins` measured at 19 of its own lines; matching on the
+    # another PR pipeline measured at 19 lines of its log; matching on the
     # first alone silently reported the rest unaccounted.
     paths: list[str] = field(default_factory=list)
     reason: str | None = None  # the `-- <why>` half of a `not fixed:` line
@@ -297,16 +293,13 @@ def _classify_lines(
     `"must_fix"`, N being the MUST_FIX findings there, and the rest
     `"advisory"`. Path alone cannot tell them apart: `PR title` and
     `PR body` both cut to `PR`, and one file carries both kinds. Reading
-    every such line as `"must_fix"` (the `target-dev-plugins` port, `102f844`)
-    counted project-d's reason-less ADVISORY lines as MUST_FIX
+    every such line as `"must_fix"` counted project-d's reason-less ADVISORY lines as MUST_FIX
     `reason_missing` in 30 cycles of one plan, and let an ADVISORY line
     account for a MUST_FIX dev never mentioned.
 
     `"unclassified"` -- a path naming neither -- is `extra_paths`'
     per-line mirror: that field names the PATHS, this bucket carries
-    their fixed/not_fixed counts, the same two views `target-dev-plugins`
-    keeps of the identical set (its own `unclassified` bucket, this
-    project's own `extra_paths`).
+    their fixed/not_fixed counts.
     """
     must_fix_paths = {f.path for f in must_fix}
     advisory_paths = {f.path for f in advisory}
@@ -391,27 +384,22 @@ def reconcile(parsed: ParsedAccount, findings: list[Finding], advisory: list[Fin
     pulled in is ordinary and expected. An account for a finding that was
     never dispatched is dev reporting work on something nothing asked
     for -- the one failure mode a report of one's own work can have that
-    counting only the reported items cannot see. Ported from
-    `target-dev-plugins`' own `reconcile`, which added it for the same reason.
+    counting only the reported items cannot see.
 
     **`population`/`by_disposition`, and why the top level is no longer
     MUST_FIX-only.** `fix_task()` used to dispatch only MUST_FIX, so every
     top-level count here answered for a blocking finding and none for an
-    advisory one -- while `target-dev-plugins` asked its dev to account for
+    advisory one -- while another PR pipeline asked its dev to account for
     both, and the two `rejection_rate`s built the same way from different
-    populations were not comparable (§3.48/rationale.md's own "Accounting
-    lines" measurement). §3.51 is the negotiated fix, not a unilateral one:
+    populations were not comparable (§3.48). §3.51 is the fix:
     ADVISORY now gets the same per-item `fixed:`/`not fixed:` demand (never
     `-- <why>`, which stays MUST_FIX-only), and this function's top level
     now spans BOTH (`population: "mixed"` whenever any `advisory` finding
     was passed, `"must_fix"` when none was -- the exact pre-§3.51 shape,
     kept for a caller that never adopts advisory accounting at all).
     `by_disposition.must_fix`/`by_disposition.advisory` (`_bucket()`) are
-    the decomposed subsets `target-dev-plugins` already reports under the
-    identical name -- the two projects' `by_disposition.must_fix.
-    rejection_rate` are the one pair of numbers actually comparable end to
-    end, regardless of whether either project's advisory policy ever
-    changes again.
+    the decomposed subsets: `by_disposition.must_fix.rejection_rate` stays
+    comparable across pipelines whatever their advisory policy.
     """
     lines = parsed.lines
     advisory = advisory or []
@@ -445,8 +433,7 @@ def reconcile(parsed: ParsedAccount, findings: list[Finding], advisory: list[Fin
             # No `findings` population backs this one (a path naming
             # neither list), so no `unaccounted`/`reason_missing` --
             # `extra_paths` above already names the paths themselves;
-            # this is that same set's fixed/not_fixed counts, the two
-            # views `target-dev-plugins` keeps of it too.
+            # this is that same set's fixed/not_fixed counts.
             "unclassified": {
                 "fixed": sum(1 for ln in classified["unclassified"] if ln.outcome == "fixed"),
                 "not_fixed": sum(1 for ln in classified["unclassified"] if ln.outcome == "not_fixed"),

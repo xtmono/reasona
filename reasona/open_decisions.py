@@ -17,10 +17,6 @@ contract `refine-plan`'s own report already describes to the human
 decided: <choice> tag") -- until this landed, nothing here actually
 refused.
 
-(The rule and its parsing were ported from the retired `dev-ralf` and
-`plan-ralf` skills; see `docs/ARCHITECTURE.md` on why those names still
-appear in provenance notes and nowhere else.)
-
 Absent entirely: a plan with no `## Open decisions (human)` section at all
 has nothing to check here (a well-authored plan may legitimately need no
 open decisions; `plan_report.py`'s own completeness sweep, not this gate,

@@ -1,13 +1,9 @@
 """codex CLI provider.
 
-dev-ralf's cycle invocation (`codex exec resume ... -o "$tmpfile"`) writes the
-final answer to a SEPARATE file from the streamed PTY output, because its
-warmup phase captured a `thread_id` to `resume` and dev-ralf's orchestrator
-needs to watch a live stream in a terminal. The two-file split does not
-apply here: nothing in this project watches a terminal, so `build_command`
-always streams JSONL to stdout over PIPE and never needs `-o` or a PTY, on a
-first dispatch or a resumed one alike. dev-ralf's own WARMUP invocation is
-what `build_warmup_command` below is ported from:
+Nothing in this project watches a live stream in a terminal, so
+`build_command` never writes the final answer to a separate file (`-o`) and
+never needs a PTY: it always streams JSONL to stdout over PIPE, on a first
+dispatch or a resumed one alike. A warmup uses the same first-dispatch shape:
 
     codex exec --dangerously-bypass-approvals-and-sandbox ${model:+-m "$model"} --json "$prompt"
 

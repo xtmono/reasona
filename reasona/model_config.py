@@ -1,17 +1,12 @@
 """Per-role model/adapter/effort resolution with priority chains and recorded provenance.
 
-Matches dev-ralf's CURRENT `SKILL.md` model-resolution table exactly, not
-an earlier `dev-ralf-renewal-*.md` design that has since been superseded
-(SKILL.md line 133: "**Each row is self-contained: no row's resolution
-ever consults another row's flag or env var** ... there is no cross-role
-fallback anywhere in this table"; `rationale.md` -> *Role resolution*
-records the two earlier drafts that DID chain across roles -- a `bugbot`/
-`dev-escalation`/`final-audit` fallback to `compliance`'s slot, and a
-`recheck` fallback to `review`'s resolved outcome -- and why both were
-abandoned: "it coupled unrelated roles' configuration, and made the
-effective model of any one role a function of three variables instead of
-one"). This module used to implement exactly those two abandoned designs;
-it no longer does. Every role, including `recheck`, `bugbot` and
+Each row is self-contained: no row's resolution ever consults another
+row's flag or env var, and there is no cross-role fallback. Two designs
+that DID chain across roles -- a `bugbot`/`dev-escalation`/`final-audit`
+fallback to `compliance`'s slot, and a `recheck` fallback to `review`'s
+resolved outcome -- were rejected: they coupled unrelated roles'
+configuration, and made the effective model of any one role a function
+of three variables instead of one. Every role, including `recheck`, `bugbot` and
 `final_audit`, resolves through the SAME flat chain:
 
     flag > own env var > project config file > global config file > own hardcoded default
@@ -38,7 +33,7 @@ comma, named by role (see `resolve()`).
 
 This module is the single source of truth for every dispatch's
 adapter/model/effort. Resolving everything here IS what keeps the run
-"dev-ralf-faithful": whatever this module picks is exactly what executes,
+reproducible: whatever this module picks is exactly what executes,
 nothing adaptive, nothing hardcoded downstream.
 
 CONDUCTOR-COLLAPSE guard: every resolution records not just the value but
@@ -61,13 +56,13 @@ from reasona import config_file, model_spec
 # default may be written as a literal in this project. Every consumer
 # (plan_compile.py, pr_cycle.py, plugin.py) reads a ResolvedModel
 # instead of naming an adapter or effort itself. `recheck` has its OWN
-# entry here (SKILL.md's own default: claude:sonnet:high) -- it does not
+# entry here (claude:sonnet:high) -- it does not
 # borrow review's.
 _DEFAULTS: dict[str, tuple[str, str, str]] = {
     "dev": ("sonnet", "claude", "high"),
     "review": ("opus", "claude", "high"),
     "recheck": ("sonnet", "claude", "high"),
-    # SKILL.md's own measured default (docs/ARCHITECTURE.md §3.5.0).
+    # A measured default (docs/ARCHITECTURE.md §3.5.0).
     "bugbot": ("opus", "claude", "high"),
     "compliance": ("sonnet", "claude", "high"),
     "final_audit": ("opus", "claude", "high"),
@@ -155,9 +150,9 @@ def resolve(
     """Resolve one single-value role: flag -> its OWN env var -> project
     cfg -> global cfg -> its OWN hardcoded default. Every role takes this
     exact same path -- no role's resolution ever reads another role's flag,
-    env var, or resolved value (SKILL.md: "no cross-role fallback anywhere
-    in this table"; see the module docstring for the two designs that used
-    to do this and were abandoned).
+    env var, or resolved value (no cross-role fallback anywhere; see the
+    module docstring for the two designs that used to do this and were
+    abandoned).
 
     `env` defaults to `os.environ`; `project_cfg`/`global_cfg` default to
     loading nothing (`{}`) rather than touching the filesystem, so tests
@@ -214,7 +209,7 @@ def resolve_spec_list(
     value given as a YAML list is taken element-wise
     (`config_file.model_specs_for`) with no further comma-splitting.
 
-    `flags` mirrors dev-ralf's own repeatable `--review` convention: each
+    `flags` follows the repeatable `--review` convention: each
     element may itself carry a comma (`"codex:o1:max,ocr"` is two specs),
     so every element is split before parsing. Falls through to the next
     layer only when a layer resolves to zero specs, not merely when
@@ -255,9 +250,9 @@ def resolve_review_list(
     project_cfg: dict | None = None,
     global_cfg: dict | None = None,
 ) -> list[ResolvedModel]:
-    """One `ResolvedModel` per `--review` flag given (repeatable, dev-ralf's
-    own multi-reviewer convention -- `--review` is the only role flag
-    dev-ralf itself allows more than once). Thin wrapper over
+    """One `ResolvedModel` per `--review` flag given (repeatable, the
+    multi-reviewer convention -- `--review` is the only role flag
+    `run-plan` allows more than once). Thin wrapper over
     `resolve_spec_list("review", ...)`, kept as its own name since it
     predates `recheck` gaining the same list resolution.
     """

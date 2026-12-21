@@ -554,7 +554,7 @@ def resolve_pr_issue(project_cfg: dict, global_cfg: dict) -> IssueLink:
 #: `run-plan`: plan compile -> per-unit dev/review/recheck cycles -> final
 #: phase -> gh-pr -> gh-review -> squash-merge.
 RUN_PLAN_DEFAULTS: dict[str, int] = {
-    # Was 8, dev-ralf's STAGE_CAPS value. Two of 68 target-repo
+    # Was 8. Two of 68 target-repo
     # units reached it (docs/ARCHITECTURE.md §3.118), and `escalations` 5 with
     # `convergence_window` 5 now needs exactly 10 at the outside.
     "review_cycles": 10,
@@ -734,10 +734,10 @@ REFINE_PLAN_DEFAULTS: dict[str, int] = {
     # `review_cycles`, and the two are deliberately separate numbers: one
     # bounds review rounds on a code unit, the other on a document.
     "cycles": 8,
-    # FORMAT_GATE fixes per cycle (SKILL.md FORMAT_GATE) --
+    # FORMAT_GATE fixes per cycle --
     # `plan.orchestrate._drive_format_gate()`'s `max_attempts`.
     "format_fixes": 3,
-    # worker.md:129's "up to 3 attempts total" for ONE dispatch, and the
+    # Up to 3 attempts total for ONE dispatch, and the
     # same budget a tripped step-level worktree guard retries within.
     # `run-plan` spells its own version of this rule differently (an
     # Inconclusive budget checked before it increments, so up to 4

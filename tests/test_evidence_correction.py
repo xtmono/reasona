@@ -1,7 +1,7 @@
-"""worker.md -> *Incomplete evidence*: a MUST_FIX finding reported without a
+"""Incomplete evidence: a MUST_FIX finding reported without a
 complete contract/scenario/fix earns ONE re-query before it ever reaches a
-dev-fix or recheck prompt -- never a silent downgrade to ADVISORY. Item 2 of
-the dev-ralf source-level parity re-check (docs/ARCHITECTURE.md §3.14.6).
+dev-fix or recheck prompt -- never a silent downgrade to ADVISORY
+(docs/ARCHITECTURE.md §3.14.6).
 """
 
 from pathlib import Path
@@ -141,8 +141,8 @@ def test_a_successful_correction_fills_in_the_evidence_fields_sent_to_dev(tmp_pa
 
 
 def test_the_finding_stays_must_fix_even_when_the_correction_cannot_supply_evidence(tmp_path, rust_dev_prompts):
-    """worker.md: 'regardless of the response, the ORIGINAL finding stays
-    in must_fix' -- a correction reply that supplies no evidence must
+    """Regardless of the response, the ORIGINAL finding stays
+    in must_fix -- a correction reply that supplies no evidence must
     never downgrade the finding to ADVISORY or drop it."""
     fn, calls = _fn({
         "reviewer": parse_text_contract(INCOMPLETE_MUST_FIX_TEXT),
@@ -169,7 +169,7 @@ def test_the_finding_stays_must_fix_even_when_the_correction_cannot_supply_evide
 
 
 def test_the_scan_stage_also_corrects_incomplete_bugbot_findings(tmp_path, rust_dev_prompts):
-    """Unlike dev-ralf's external target-bugbot (a KV shape with no evidence
+    """Unlike an external bugbot skill (the KV shape, with no evidence
     fields at all), this project's own `rust-dev` profile asks bugbot
     for the same evidence contract as review -- so the correction round
     applies here too (see the code comment at the scan-cycle call site)."""

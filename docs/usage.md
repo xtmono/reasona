@@ -354,19 +354,19 @@ actions on the target repo's real GitHub state, so opt OUT explicitly
 (`--no-ship`/`--no-merge`) when that is not what you want. `--ship` runs
 `gh_pr.py` (issue creation with `pr: issue: true`, structural title/body
 validation and repair) then `gh_review.py` (CI/compliance/bugbot watching
-with an auto-fix loop) -- ports of dev-ralf's `/gh-pr`/`/gh-review`, see
-docs/ARCHITECTURE.md §3.12/§3.13. `--gh-review-max-wait SECONDS` (default
-1200) bounds how long the gh-review watch loop can go with NO progress --
+with an auto-fix loop), see docs/ARCHITECTURE.md §3.12/§3.13.
+`--gh-review-max-wait SECONDS` (default 1200) bounds how long
+the gh-review watch loop can go with NO progress --
 it is a stall budget, reset by any changed CI/compliance/bugbot signal or
 a pushed fix, not a cumulative total, so a PR needing several genuinely
 converging fix cycles is never charged for its own progress.
 
 **A plan's own `acceptance:` criteria are the only build/test gate
-anywhere in this pipeline** (docs/ARCHITECTURE.md §3.7.3) -- unlike
-dev-ralf's unconditional `make ci`/`cargo test` step, reasona runs
-nothing if the plan declares nothing. Every PR unit whose `files:` touch
+anywhere in this pipeline** (docs/ARCHITECTURE.md §3.7.3) -- reasona
+runs no build or test command of its own, so nothing runs if the plan
+declares nothing. Every PR unit whose `files:` touch
 source should declare an acceptance criterion running this repo's own
-build/test command to get equivalent behavior.
+build/test command to get a build/test gate.
 
 **Resume an interrupted run** (network failure, killed process) by running
 the exact same command again:

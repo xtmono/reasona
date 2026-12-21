@@ -73,7 +73,7 @@ _RESULT_BACK_ANCHOR = {
 
 @pytest.mark.parametrize("role", list(_RESULT_BACK_ANCHOR))
 def test_every_result_producing_role_states_the_output_shape_up_front_too(tmp_path, role):
-    """§3.76: the `=== plan-ralf-... RESULT ===` shape used to be stated only
+    """§3.76: the `=== reasona-plan-... RESULT ===` shape used to be stated only
     at the very end of each of these prompts -- `dev_fix` worst of all, with
     over 60 lines of standing rules between its findings and the format.
     Stated again near the top now, same convention as run-plan's own

@@ -40,8 +40,8 @@ session store, which is what settles it as its own module.
 
 **The key is `(plan_name, stage_name, phase, role, index)`, not
 `(plan_name, stage_name, role, index)`.** Several reviewers can run one role
-(`review`, `recheck`) at once, each its own conversation -- the sources
-give each of them "its own session id and tmpfile namespace" -- so the
+(`review`, `recheck`) at once, each its own conversation with its own
+session id and tmpfile namespace -- so the
 index is part of the key from the start rather than bolted on once a
 second reviewer shows up. `phase` (docs/plans/03-run-log-naming.md's own
 naming scheme, `main`/`bugbot`/`compliance`/...) joined the key later

@@ -1,5 +1,5 @@
-"""Deterministic edit-invariant finding keys -- port of plan-ralf's
-`tools/finding_key.py` (SKILL.md convergence policy A / H substrate).
+"""Deterministic edit-invariant finding keys -- the substrate refine-plan's
+recurrence and escalation policies run on.
 
 The plan is re-edited every cycle, so a plan LINE NUMBER is not a stable
 identity for "is this the same finding as last cycle". This module derives
@@ -451,7 +451,7 @@ def append_cycle(
 
     The caller passes `{ref?, desc, reviewer?}` and this function derives
     `key`/`tokens`/`scope`/`pr_index` -- never accept those fields
-    pre-assembled from a caller. plan-ralf's own rationale.md measured this:
+    pre-assembled from a caller. A tool that let callers assemble them measured this:
     across 22 hand-assembled runs / 377 findings, `tokens` was missing on
     4.2% of records (one run lost all 5) -- a SILENT failure, since `recur`
     matches by Jaccard over `tokens`, so a record without them can never

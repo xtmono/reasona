@@ -1,6 +1,5 @@
 """Per-role model/adapter/effort resolution -- reasona-plan's own version of
-`reasona.model_config`, narrowed to plan-ralf's three roles (SKILL.md
-"Parse input"):
+`reasona.model_config`, narrowed to refine-plan's three roles:
 
     flag > env var > project config > global config > default
 
@@ -8,15 +7,14 @@
     review:       --review (list)-> REASONA_PLAN_REVIEW_MODEL (,-split) -> [claude:opus:high]
     final_audit:  --final-audit  -> REASONA_PLAN_FINAL_AUDIT_MODEL  -> claude:opus:high
 
-`final_audit` does NOT inherit `--dev` -- SKILL.md line 68: "a cheaper `dev`
-default cannot silently weaken the last-line full-plan audit." `internal`
+`final_audit` does NOT inherit `--dev`: a cheaper `dev`
+default must not silently weaken the last-line full-plan audit. `internal`
 lands here ONLY if the user typed it; a defaulted role is always external,
 because an omitted flag becoming `internal` would run the role on the
 orchestrator's own model and defeat reviewer independence (same rule).
 
-`--review` is repeatable (plan-ralf's own convention -- SKILL.md: "each adds
-one independent reviewer"; reasona's own `--review` repeatability was
-ported FROM here). A `--review` flag present even once overrides
+`--review` is repeatable: each one adds
+one independent reviewer. A `--review` flag present even once overrides
 `REASONA_PLAN_REVIEW_MODEL` entirely (no merging flag + env lists).
 
 Every raw spec (flag, env var, or config-file entry) is parsed by the shared
@@ -189,7 +187,7 @@ def resolve_review_list(
 
 
 def independence_warning(dev: ResolvedModel, reviewers: list[ResolvedModel], final_audit: ResolvedModel) -> str | None:
-    """SKILL.md "Cross-vendor warning (E)": if every reviewer and
+    """Cross-vendor warning: if every reviewer and
     `final_audit` share `dev`'s adapter (vendor), this is a WARNING, never a
     hard failure -- a single-vendor run is a legitimate, explicit choice.
     """

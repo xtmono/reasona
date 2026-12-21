@@ -177,18 +177,18 @@ class PlanRunResult:
 
 
 def plan_upstream_warning(workdir: str | Path, plan_path: str | Path, *, base: str = "origin/main") -> str | None:
-    """dev-ralf preflight P2 ("plan already merged into `base`"),
-    downgraded here from a hard ABORT to a warning. `worktree.py`'s
+    """Preflight check "plan already merged into `base`", a warning
+    rather than a hard ABORT. `worktree.py`'s
     `ensure_unit_worktree()` always cuts a unit's worktree from `base`, so
     anything a dispatched role reads from the checked-out TREE is invisible
     if the plan is only local -- but `pr_cycle.py`'s `_pr_unit_context_block()`
     (A-1) now passes each unit's own PR-section text by value, not by
     reading the plan file from the worktree, which removed the primary
-    reason dev-ralf hard-blocks on this. The remaining risk is narrower:
+    reason to hard-block on this. The remaining risk is narrower:
     something ELSE the plan implicitly relies on being present in the tree
     (a referenced doc, a schema file the plan describes but does not
     declare in `files:`). A hard ABORT would also wrongly refuse a
-    perfectly normal case dev-ralf's own worker never has to handle:
+    perfectly normal case:
     `--workdir` pointing at a repo with no pushed `origin/main` state for
     this plan at all, e.g. a plan still being iterated on locally.
 
@@ -320,9 +320,7 @@ def resolve_plan_units(plan_text: str, workdir: str | Path) -> list[UnitPlan]:
     if not units:
         units = parse_plan_units(plan_text)
 
-    # B-1: the Open Decisions Gate -- dev-ralf's own hard blocker
-    # (worker.md), never ported until now even though plan-ralf's own
-    # Report already tells the human reasona enforces it. Every entry
+    # B-1: the Open Decisions Gate, a hard blocker. Every entry
     # in `## Open decisions (human)` must carry `decided: <choice>` before
     # a single agent is dispatched -- a `default-if-unresolved` silently
     # taking effect because nobody decided is exactly the failure this
@@ -414,7 +412,7 @@ def order_units(units: list[UnitPlan]) -> list[UnitPlan]:
 def _at_source_cap(
     up: UnitPlan, running: list[UnitPlan], cap: int, root: Path, exempt: tuple[str, ...] = (),
 ) -> bool:
-    """dev-ralf's implicit DAG edge (execution-plan.md), widened: whether
+    """An implicit DAG edge, widened: whether
     some `files:` entry of `up` that holds source (not docs/config) is
     already declared by `cap` running units with no explicit `depends_on`
     between them -- `_run_units_concurrently()` dispatches purely by
@@ -1442,9 +1440,9 @@ def _process_unit(
     # gating on the plan it started under.
     _write_acceptance_file(workdir, up.stage_name, up.unit.acceptance, plan_name)
 
-    # RESUME-MERGE MODE (dev-ralf's own term, worker.md: "this PR already
-    # passed all pre-ship gates -- that's why an open PR exists. SKIP
-    # develop/review/scan/gh-pr entirely; START at /gh-review"). A known
+    # RESUME-MERGE MODE: an open PR means this unit already passed all
+    # pre-ship gates, so develop/review/scan/gh-pr are skipped and the
+    # unit starts at gh-review. A known
     # `pr_url` in the ledger can only exist if `gh_pr.run_gh_pr()` already
     # succeeded in an earlier run of this exact command -- meaning review,
     # scan, and gh-pr all already passed on THIS unit's diff -- under the
@@ -1637,16 +1635,15 @@ def _process_unit(
                 workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
             )
             return outcome
-        # N-A: worker.md -> *Develop & review*, Cycle 0: "① dispatch the
-        # skeleton ② verify $CI_FAST is green -- else PR ABORT." This was
+        # N-A: cycle 0 dispatches the skeleton, then requires `ci.fast` to
+        # be green -- else the unit aborts. This was
         # the one hole B-5's own coverage left: `ci_gate` only reached the
         # review/scan/final-audit fix loops (`pr_cycle._run_dev_fix()`) and
-        # the pre-`/gh-pr` full gate, never cycle-0 itself, so a skeleton
+        # the full gate before gh-pr, never cycle-0 itself, so a skeleton
         # that does not even compile used to sail straight into review. No
         # revert here (unlike a later fix cycle) -- cycle-0 IS the first
         # commit on this unit's branch, there is no prior state to revert
-        # to, and worker.md itself does not revert on this failure either,
-        # it aborts.
+        # to, so the unit aborts.
         #
         # `mark_dev_dispatched` is deliberately NOT called until AFTER this
         # gate passes: marking it right after `dispatch_cycle0_fn()` (as an
@@ -1693,7 +1690,7 @@ def _process_unit(
             ),
             subject=up.stage_name, what="cycle-0 CI",
         )
-        # Fix rounds before the unit is handed back. "`$CI_FAST` is green,
+        # Fix rounds before the unit is handed back. "`ci.fast` is green,
         # else abort" collapses two states a reviewer treats very
         # differently: a tree that does not build is not reviewable, but a
         # tree that builds with an assertion red is the SHARPEST review
@@ -1810,8 +1807,8 @@ def _process_unit(
     # including a `--no-merge` unit whose PR merely sat open, or a
     # `blocked` unit whose only problem was gh-review's own wall-clock or an
     # unrelated infra hiccup) redid a full review+scan pass for no reason:
-    # the PR's own diff had not changed at all. This closes that gap for the
-    # case dev-ralf itself names explicitly; a `carried_budget=None`
+    # the PR's own diff had not changed at all. This closes that gap for an
+    # already-open PR; a `carried_budget=None`
     # synthetic PASS is safe here because nothing downstream re-reads
     # `review_cycles`/`scan_cycles` off a resume-merge cycle result --
     # `final_stage_fn`'s own pre-ship sync independently re-verifies the
@@ -1942,7 +1939,7 @@ def _process_unit(
             _persist_budget(workdir, plan_name, up.stage_name, final_stage_budget)
             if tail.status == final_phase_mod.NEEDS_REVIEW:
                 # `run_sync_cycle()` resolved a SUBSTANTIVE conflict this
-                # unit's own review/scan never saw (worker.md's mechanical/
+                # unit's own review/scan never saw (the mechanical/
                 # substantive rule, docs/ARCHITECTURE.md §3.14.4) -- gh-pr/
                 # gh-review/squash-merge never ran (or, if this itself was a
                 # resync retry, ran again on a diff whose validity this
@@ -1951,19 +1948,12 @@ def _process_unit(
                 # into an already-"passed" phase and skip the re-review
                 # this exists to force), then retry the final stage.
                 #
-                # Unconditional, not round-capped -- dev-ralf itself has no
-                # numbered bound here (worker.md §228/§277 just say
-                # "re-enter ... loop back to retry"); reasona used to
-                # cap this at `MAX_SUBSTANTIVE_RESYNC_ROUNDS` retries, but
-                # ALSO reset the shared fix-cycle budget on every retry via
-                # this same `clear_progress()` call -- a divergence from
-                # dev-ralf's own design (`BUDGET_STATE` "is never reset
-                # mid-PR", worker.md's *Result block*) that let a unit spend
-                # up to `MAX_SUBSTANTIVE_RESYNC_ROUNDS` full fresh 16-cycle
-                # budgets instead of one 16-cycle budget for its whole life.
-                # `carried_budget=cycle.budget` below closes that: the pool
-                # keeps draining across retries, so the real, dev-ralf-
-                # matching backstop against runaway retries is the shared
+                # Unconditional, not round-capped. The shared fix-cycle
+                # budget is never reset mid-PR: `carried_budget=cycle.budget`
+                # below keeps the pool draining across retries, so a unit
+                # spends one 16-cycle budget for its whole life rather than
+                # a fresh one per retry. The real backstop against runaway
+                # retries is the shared
                 # budget itself running out (`run_sync_cycle()` refuses a
                 # conflict-fix dispatch once `can_spend("sync")` is False,
                 # returning `blocked` -- not `needs_review` -- which this

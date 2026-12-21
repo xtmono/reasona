@@ -3,7 +3,7 @@
 **Why generation is the whole design.** A memory directory is the same kind
 of surface a skill document is, and skill documents bloat for a reason that
 has nothing to do with their format: every entry is easy to add and nobody
-owns deleting one. dev-ralf's own SKILL.md reached 472 lines, a large share
+owns deleting one. One measured skill document reached 472 lines, a large share
 of it prose explaining why superseded revisions were wrong, and all of it
 loaded into every agent's context on every run. Relocating that habit into
 `.reasona/log/memory/*.md` would reproduce it exactly.

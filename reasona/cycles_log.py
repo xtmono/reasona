@@ -1,7 +1,7 @@
 """Append-only per-cycle finding log -- the measurement substrate every
 later budget decision rests on.
 
-**Why this exists.** dev-ralf's 3.5-month production record showed a 30%
+**Why this exists.** An earlier pipeline's 3.5-month production record showed a 30%
 follow-up-plan rate despite a 16-fix-cycle budget spread over five review
 roles, which means the marginal return of the last reviewer was already
 near zero -- but there was no way to tell WHICH role was carrying its
@@ -311,9 +311,9 @@ def record_decision(
             "action": action,
             "reason": reason,
             "escalated_model": escalated_model,
-            # WHICH deterministic trigger escalated -- worker.md's three
-            # (`cross_reviewer_convergence` | `observed_recurrence` |
-            # `scope_exceeded`) plus this project's own fourth, `diverging`
+            # WHICH deterministic trigger escalated -- one of
+            # `cross_reviewer_convergence` | `observed_recurrence` |
+            # `scope_exceeded` | `diverging`
             # (`cycle_gate.RecurrenceTracker.escalation_decision()`), None
             # when nothing did. `escalated_model` alone says only THAT a
             # swap happened -- attribution needs the signal, which is

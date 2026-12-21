@@ -1,15 +1,11 @@
-"""The last third of worker.md: pre-ship sync -> `gh-pr` -> `gh-review` ->
+"""The last third of a unit's pipeline: pre-ship sync -> `gh-pr` -> `gh-review` ->
 final phase (`sync -> final_audit -> ship_gate`, one self-verifying loop) ->
 squash-merge -- this module's own `run_final_stage()` composes them in that
-order, matching worker.md's *Ship via /gh-pr* / *Final phase* sections. A
+order. A
 merging unit defers its `gh-review` watch until the final phase has pushed,
-so GitHub CI is waited on once, for the head that is merged (§3.374). (An
-earlier revision of this module ran the WHOLE round loop BEFORE gh-pr/
-gh-review, ordering itself around a `run_final_phase()` design that
-predated gh-pr/gh-review's own port -- found and fixed once that inversion
-was checked against worker.md directly: a gh-review fix commit was never
-re-verified by anything before squash-merge, see docs/ARCHITECTURE.md
-§3.14.5.)
+so GitHub CI is waited on once, for the head that is merged (§3.374). The
+round loop runs AFTER gh-pr/gh-review so that a gh-review fix commit is
+re-verified before squash-merge, see docs/ARCHITECTURE.md §3.14.5.
 
 **Why ship_gate moved behind sync and final_audit.** `ship_gate.evaluate()`
 runs `acceptance.run_all()` against whatever is on disk at call time. Both
@@ -68,11 +64,9 @@ ability to fix by editing files, so each still returns a `blocked` status
 immediately rather than entering a fix loop that could never converge.
 
 **A PR that has fallen behind base at the final pre-merge check, or a
-squash-merge race, is DIFFERENT -- worker.md classifies these as the SAME
-race class the final phase's own sync already handles** (§ *Squash merge*,
-"gh pr merge non-zero -- classify": "re-enter the Final phase round loop at
-round+1 rather than hand-rolling a one-off retry here"), so
-`run_final_stage()` retries the WHOLE final phase (sync -> final
+squash-merge race, is DIFFERENT -- these are the SAME race class the
+final phase's own sync already handles**, so they re-enter the round
+loop at round+1: `run_final_stage()` retries the WHOLE final phase (sync -> final
 audit -> ship_gate) from the top, bounded by the SAME
 `MAX_FINAL_PHASE_ROUNDS` -- never a bare one-off retry of just the merge
 call. Any OTHER merge failure (auth/permission, PR state) still blocks
@@ -157,8 +151,7 @@ class TailResult:
     # The files this unit ACTUALLY changed, `git diff --name-only
     # <base>...HEAD`. Captured before the squash-merge, because
     # `orchestrate.py` removes a merged unit's worktree straight afterwards
-    # and it can no longer be computed then -- the same reason worker.md's
-    # *Squash merge* says "Capture `changed_files` FIRST". Feeds
+    # and it can no longer be computed then. Feeds
     # `plan_report.scope_divergence()`; empty when the capture failed or
     # the unit never reached the merge step.
     changed_files: list[str] = field(default_factory=list)
@@ -435,7 +428,7 @@ def run_sync_cycle(
     was self-reported (`parse_conflict_kind()`) as substantive rather than
     mechanical -- `run_final_phase()` uses it to force a full
     `pr_cycle.run_pr_cycle()` re-review before the unit is allowed past
-    this tail (worker.md's mechanical/substantive distinction,
+    this tail (the mechanical/substantive distinction,
     `docs/ARCHITECTURE.md` §3.14.4).
     """
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
@@ -619,8 +612,8 @@ def run_sync_cycle(
             kind = "substantive"  # no output at all -- same fail-safe default
         substantive = substantive or (kind == "substantive")
 
-        # N-B: worker.md's *Sync* section: "Mechanical -> $CI_FAST -> commit
-        # -> retry merge." The conflict-resolution commit just made must
+        # N-B: a mechanical conflict runs $CI_FAST, commits, then retries
+        # the merge. The conflict-resolution commit just made must
         # itself pass $CI_FAST before this cycle counts as resolved. Unlike
         # the fix gate, which discards a fix its repair rounds could not save
         # (`ci_gate.discard()`), reverting here would be wrong -- there is no
@@ -1695,8 +1688,8 @@ def create_pr(
     missed, without ever trusting a stale ledger over a live one.
 
     `head`/`base`, when given, are passed to `gh pr create` explicitly
-    (`gh_pr.py` always supplies both -- `/gh-pr` SKILL.md §8: "never rely on
-    `gh` detecting the current branch from CWD", which breaks whenever the
+    (`gh_pr.py` always supplies both -- never rely on `gh` detecting the
+    current branch from CWD, which breaks whenever the
     caller's working directory differs from the branch's own worktree,
     exactly the shape this project's per-unit worktrees have).
 
@@ -2013,11 +2006,10 @@ def await_merge_readiness(
     return state, state in _PENDING_MERGE_STATES
 
 
-# `gh pr merge`'s own text for the two race shapes worker.md names ("not
+# `gh pr merge`'s own text for the two race shapes ("not
 # mergeable", "Base branch was modified") plus the generic "conflict" a
-# local auto-merge failure would report -- worker.md's own classification
-# (§ *Squash merge*, "gh pr merge non-zero -- classify") distinguishes this
-# class (re-enter the final phase) from everything else (auth/permission,
+# local auto-merge failure would report -- the classification of a
+# non-zero `gh pr merge` distinguishes this class (re-enter the final phase) from everything else (auth/permission,
 # PR state -- block immediately). Matched case-insensitively against
 # `gh`'s actual stderr/stdout text, so this is inherently a best-effort
 # classifier, not a guarantee -- a misclassified race still blocks
@@ -4090,22 +4082,15 @@ def run_final_stage(
     CI is waited on once (docs/ARCHITECTURE.md §3.374). `--no-merge` keeps
     the watch before the final phase.
 
-    Ordering matches worker.md's actual pipeline (`target-dev-plugins/
-    plugins/dev/skills/dev-ralf/reference/worker.md` -> *Ship via
-    /gh-pr* / *Final phase*), not the order this function used
-    to run in. worker.md syncs main TWICE: once here, before gh-pr/gh-review
-    even start ("sync to main FIRST -- before any CI runs"), and once more
+    The stage syncs main TWICE: once here, before gh-pr/gh-review
+    even start (sync to main FIRST -- before any CI runs), and once more
     INSIDE the final phase's round loop, positioned deliberately AFTER
     gh-review -- specifically to catch "main moving DURING this PR's
     gh-pr+gh-review CI window", and specifically so `final_audit`/
     `ship_gate` re-verify whatever fix commits `gh_review.run_gh_review()`
-    just made. This function used to run the WHOLE round loop (including
-    final_audit/ship_gate) before gh-pr/gh-review ever ran -- an ordering
-    bug found and fixed after gh-pr/gh-review were ported onto an already-
-    settled final-phase design without re-checking worker.md's real
-    position for them: a gh-review fix commit was never re-verified by
-    anything before squash-merge. See docs/ARCHITECTURE.md §3.9/§3.12/
-    §3.13/§3.14.5.
+    just made; run before gh-pr/gh-review, a gh-review fix commit would
+    never be re-verified before squash-merge. See docs/ARCHITECTURE.md
+    §3.9/§3.12/§3.13/§3.14.5.
 
     Named separately from `run_final_phase()` because it is a superset: `gh`
     availability, the pre-ship sync, gh-pr/gh-review, and squash-merge are
@@ -4365,9 +4350,8 @@ def run_final_stage(
         # for the CALLER (`orchestrate.py`'s `_process_unit()`) to re-run
         # `pr_cycle.run_pr_cycle()` and retry this WHOLE stage from the top
         # -- which naturally redoes gh-pr (idempotent, reuses the existing
-        # PR) and gh-review too, matching worker.md's own substantive branch
-        # ("re-enter review+scan on the resolved diff first ... commit ->
-        # push -> re-run /gh-review -> loop back to retry the merge").
+        # PR) and gh-review too: review+scan re-run on the resolved diff
+        # first, then commit -> push -> gh-review -> retry the merge.
         result = TailResult(
             stage_name=stage_name, status=NEEDS_REVIEW, reason=reason,
             role_results=dispatches, ship_decision=decision, pr_url=pr_url,
@@ -4457,8 +4441,7 @@ def run_final_stage(
     # --- Final phase: sync (catches main moving DURING the gh-pr+gh-review
     # CI window) -> final_audit -> ship_gate, round-bounded --
     # then the squash-merge attempt itself, all sharing ONE outer bound
-    # (`MAX_FINAL_PHASE_ROUNDS`). worker.md's own squash-merge failure
-    # classification (§ *Squash merge*, "gh pr merge non-zero -- classify"):
+    # (`MAX_FINAL_PHASE_ROUNDS`). Squash-merge failure classification:
     # a not-up-to-date / merge-conflict race (main moved again in the tiny
     # window since the final phase's own sync last checked) is the SAME
     # class `run_final_phase()`'s sync already handles, so it re-enters
@@ -4610,10 +4593,8 @@ def run_final_stage(
         # (a merging unit skipped that watch above), or the push just made,
         # which is a `pull_request` synchronize event that re-runs GitHub CI
         # and wakes the review bots (`bugbot`/`compliance`). One bounded
-        # watch reads it. dev-ralf pairs its own equivalent push with
-        # exactly this ("Push the fix… Re-run /gh-review"); the port dropped
-        # the re-run, which is how a pushed state could reach the merge with
-        # its bot findings unread.
+        # watch reads it; without that re-run a pushed state could reach the
+        # merge with its bot findings unread.
         #
         # A fix that watch makes is pushed by `run_gh_review()` itself and
         # is code `final_audit`/`ship_gate` have never seen, so the round
@@ -4928,8 +4909,7 @@ def run_final_stage(
 
         # BEFORE the merge: `orchestrate.py` removes a merged unit's
         # worktree immediately after this returns, and the branch's own
-        # diff cannot be computed once it is gone (worker.md's *Squash
-        # merge*: "Capture `changed_files` FIRST").
+        # diff cannot be computed once it is gone.
         changed_files = capture_changed_files(workdir, base=base)
         declared_files = live_manifest() if live_manifest else []
         _report_undeclared_files(stage_name, unit, changed_files, declared_files)

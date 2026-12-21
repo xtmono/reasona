@@ -523,7 +523,7 @@ def test_kv_contract_gate_is_fix_required():
 
 
 def test_kv_contract_must_fix_marked_contract_incomplete():
-    # worker.md's KV wire shape has no contract/scenario/fix breakdown --
+    # The KV wire shape has no contract/scenario/fix breakdown --
     # every MUST_FIX from it is inherently missing that evidence.
     mf = parse_kv_contract(KV_SAMPLE).must_fix[0]
     assert mf.contract_incomplete is True
@@ -545,8 +545,8 @@ def test_kv_contract_zero_findings_pass():
 
 
 def test_kv_contract_missing_block_is_error_not_pass():
-    # worker.md -> *RESULT parsing*: "Missing block ... -> cycle FAIL" --
-    # must never silently read as a clean pass.
+    # A missing block fails the cycle -- it must never silently read as a
+    # clean pass.
     r = parse_kv_contract("some garbled or truncated output with no RESULT block\n")
     assert r.role_status is RoleStatus.ERROR
     assert r.gate() == "ERROR"
@@ -616,7 +616,7 @@ def test_kv_contract_is_still_detected():
 def test_a_malformed_kv_block_still_fails_as_kv_not_reread_as_prose():
     """Detection must not turn a broken KV block into a silent text parse --
     a `=== RESULT ===` header with no JSON arrays is a parse failure, and
-    worker.md says a missing block is a cycle FAIL, never 'zero findings'."""
+    a missing block is a cycle FAIL, never 'zero findings'."""
     from reasona.finding_adapter import parse_role_output
 
     broken = "=== ext-bugbot RESULT ===\nVERDICT: PASS\n=== END ===\n"
@@ -846,8 +846,8 @@ def test_prior_location_context_marks_a_symbolless_hit_as_file_level():
     more readily than a real symbol hit -- the reader has to be able to
     weigh the two differently. All 39 of this repo's own measured matches
     were symbol-level, but 15 of its 208 MUST_FIX findings carry no symbol,
-    so the weaker form is reachable here and is the common case in
-    `target-dev-plugins`' corpus."""
+    so the weaker form is reachable here and was the common case in
+    another repository's findings."""
     prior = parse_text_contract(_NO_SYMBOL).must_fix
     current = parse_text_contract(
         _NO_SYMBOL.replace("must not import from the transport layer", "must stay transport-free")

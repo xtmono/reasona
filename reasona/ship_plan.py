@@ -1876,7 +1876,7 @@ def run_ship_plan(
     # (`test_a_commit_carrying_a_second_path_fails_before_the_issue_and_the_pr`
     # pins that). The branch below therefore cannot be named from the issue
     # number at creation time, which is what the rename right after this
-    # block is for -- `/gh-pr` SKILL.md §6's own second arm.
+    # block is for.
     issue_num: int | None
     if issue_link is config_file.IssueLink.NONE:
         issue_num = None
@@ -2225,8 +2225,8 @@ def run_ship_plan(
         # has read -- the last `run_gh_review()` above ran before it. Reading
         # their verdict is the only thing that makes the wakeup worth its cost,
         # so one more bounded watch runs over it, the same pairing
-        # `run_final_stage()` uses for its own pre-merge push and the same one
-        # dev-ralf states ("Push the fix… Re-run /gh-review").
+        # `run_final_stage()` uses for its own pre-merge push: push the fix,
+        # then watch again.
         #
         # Skipped when the push was an "Everything up-to-date" no-op: no event
         # was raised, so there is no new verdict to read and a watch would only

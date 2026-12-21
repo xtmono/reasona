@@ -90,7 +90,7 @@ def test_a_markdown_table_is_invisible_to_this_parser_same_as_reasona_plans():
     reason: a decision written as a table row is invisible to the parser
     and goes uncounted by both sides of the contract. This gate only sees
     genuine bullet entries, so a table-form section reports NOTHING
-    undecided here (plan-ralf's own format gate is what rejects the table
+    undecided here (refine-plan's format gate is what rejects the table
     shape outright, before this gate ever runs)."""
     assert undecided_entries(PLAN_TABLE_FORM) == []
 

@@ -1,6 +1,5 @@
-"""End-to-end coverage for worker.md's `cross_reviewer_convergence` and
-`scope_exceeded` escalation triggers through `pr_cycle.run_pr_cycle()` --
-item 3 of the dev-ralf source-level parity re-check
+"""End-to-end coverage for the `cross_reviewer_convergence` and
+`scope_exceeded` escalation triggers through `pr_cycle.run_pr_cycle()`
 (docs/ARCHITECTURE.md §3.14.6). `observed_recurrence` (the third trigger)
 was already covered by the pre-existing recurrence tests.
 """
@@ -34,7 +33,7 @@ MUST_FIX_TEXT = (
 
 
 def test_two_independent_reviewers_agreeing_escalates_on_the_first_cycle(tmp_path, rust_dev_prompts):
-    """worker.md's `cross_reviewer_convergence`: this is the ONLY trigger
+    """`cross_reviewer_convergence`: this is the ONLY trigger
     that can fire on cycle 1 -- `observed_recurrence` needs a prior
     completed fix to have already happened."""
     resolved = dict(_RESOLVED)
@@ -96,7 +95,7 @@ def test_a_single_reviewer_finding_never_escalates_on_the_first_cycle(tmp_path, 
 
 
 def test_scope_exceeded_escalates_when_the_full_route_follows_a_fix(tmp_path, rust_dev_prompts, monkeypatch):
-    """worker.md's `scope_exceeded`: the recheck route came back FULL
+    """`scope_exceeded`: the recheck route came back FULL
     (the previous fix's diff spilled outside the files its findings
     named) -- this cycle's fix earns the same one-time escalation."""
     monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: "FULL")
@@ -119,8 +118,8 @@ def test_scope_exceeded_escalates_when_the_full_route_follows_a_fix(tmp_path, ru
         # a different key each cycle rules the other trigger out; that is
         # false here, because `RecurrenceTracker.record_post_fix()` counts
         # EVERY must_fix present from cycle 2 on as "survived", including a
-        # brand-new one (dev-ralf's own `finding_merge.escalate` instead
-        # intersects the current keys with the PRIOR cycle's). So both
+        # brand-new one, not only the keys the PRIOR cycle also held.
+        # So both
         # triggers fire together on cycle 2 and this asserts only that an
         # escalation happens, not which signal produced it -- see
         # docs/ARCHITECTURE.md §3.14.7.

@@ -93,8 +93,7 @@ def test_every_kind_is_told_to_read_agents_md():
     (AGENTS.md/agent-guide.md...)" -- outside the `<!-- BEGIN/END
     ROLE-INVARIANTS -->` fence `plan_format_block()` actually injects into
     the dispatched prompt, so that line never reached the role it was
-    written for until this. `plan-ralf`'s own `plan-format.md` carries the
-    identical sentence at the identical fence boundary -- ARCHITECTURE.md
+    written for until this. ARCHITECTURE.md
     records this as a genuine gap, not a deliberate exclusion, unlike the
     prior state this test used to assert."""
     for kind in ("dev", "review", "doc"):

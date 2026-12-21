@@ -116,8 +116,8 @@ def test_a_title_violation_blocks_rather_than_being_repaired():
 
 
 def test_a_trailer_only_body_is_cleaned_by_the_builder_not_the_guard():
-    # squash.build() strips a trailer line outright (dev-ralf squash_build.py
-    # clean_body step 5), so guard() finds nothing left to object to -- the
+    # squash.build() strips a trailer line outright while cleaning the
+    # body, so guard() finds nothing left to object to -- the
     # body ends up empty either way, but via the builder doing its job, not
     # via the TITLE_ONLY fallback below.
     msg, reason = build_squash_message(
@@ -3632,8 +3632,8 @@ def test_run_sync_cycle_stops_before_the_conflict_fix_dispatch_when_a_stop_is_pe
 
 
 def test_a_substantive_pre_ship_sync_stops_before_gh_pr_or_gh_review_run(tmp_path, monkeypatch):
-    """A SUBSTANTIVE conflict at the PRE-ship sync (worker.md's "sync to
-    main FIRST -- before any CI runs") must stop `run_final_stage()` right
+    """A SUBSTANTIVE conflict at the PRE-ship sync (the sync to main
+    that runs FIRST, before any CI) must stop `run_final_stage()` right
     there -- gh-pr/gh-review/squash-merge must never run against code
     review/scan never saw."""
     monkeypatch.setattr(final_phase, "gh_available", lambda w: None)
@@ -3652,8 +3652,8 @@ def test_a_substantive_pre_ship_sync_stops_before_gh_pr_or_gh_review_run(tmp_pat
 
 
 def test_a_substantive_final_phase_sync_stops_before_squash_merge(tmp_path, monkeypatch):
-    """A SUBSTANTIVE conflict at the FINAL PHASE's own sync (worker.md's
-    residual-race catcher, now positioned after gh-pr/gh-review) must also
+    """A SUBSTANTIVE conflict at the FINAL PHASE's own sync (the
+    residual-race catcher, positioned after gh-pr/gh-review) must also
     surface as `NEEDS_REVIEW` -- even though gh-pr/gh-review already ran by
     the time it is found."""
     _stub(monkeypatch)
@@ -3877,7 +3877,7 @@ def test_a_failed_merge_call_blocks_rather_than_reporting_success(tmp_path, monk
 
 
 def test_a_merge_race_that_clears_on_retry_succeeds(tmp_path, monkeypatch):
-    """worker.md's *Squash merge* classification: a not-up-to-date /
+    """The squash-merge classification: a not-up-to-date /
     merge-conflict race re-enters the final phase round loop rather than
     failing outright -- if the SECOND attempt finds base no longer moving,
     it merges. `run_final_phase` is called once per retry, proving the
@@ -4497,8 +4497,8 @@ def test_a_gh_review_fix_commit_is_re_verified_by_the_final_audit(tmp_path, monk
     (a CI failure / compliance fail / bugbot found repair) used to reach
     squash-merge with NOTHING re-verifying it -- the sync/final_audit/
     ship_gate round loop ran BEFORE gh-pr/gh-review, not after. Confirms
-    the audit now runs after gh-review and before merge, matching worker.md's
-    *Final phase* position (docs/ARCHITECTURE.md §3.14.5)."""
+    the audit now runs after gh-review and before merge
+    (docs/ARCHITECTURE.md §3.14.5)."""
     _stub(monkeypatch, real_audit=True)
 
     def _gh_review_that_made_a_fix(**kw):
@@ -4527,8 +4527,8 @@ def test_a_gh_review_fix_commit_is_re_verified_by_the_final_audit(tmp_path, monk
 
 
 def test_a_failing_audit_blocks_the_squash_but_the_pr_already_exists(tmp_path, monkeypatch, rust_dev_prompts):
-    """`final_audit` now runs AFTER gh-pr/gh-review (worker.md's actual
-    *Final phase* position, docs/ARCHITECTURE.md §3.14.5) -- so a failing
+    """`final_audit` now runs AFTER gh-pr/gh-review (docs/ARCHITECTURE.md
+    §3.14.5) -- so a failing
     audit blocks the SQUASH-MERGE, not PR creation. The PR itself legitimately
     exists by the time the audit runs."""
     _stub(monkeypatch, real_audit=True)
@@ -5664,8 +5664,8 @@ def test_ci_checks_gh_skips_a_final_round_sync_ci(tmp_path, monkeypatch):
 
 
 def test_sync_cycle_retries_the_fix_when_ci_fast_fails_after_resolution(tmp_path, monkeypatch):
-    """N-B: worker.md's *Sync*: "Mechanical -> $CI_FAST -> commit -> retry
-    merge." A conflict resolution that passes but leaves the branch
+    """N-B: a mechanical sync runs $CI_FAST, commits, then retries the
+    merge. A conflict resolution that passes but leaves the branch
     CI-red must not be accepted as resolved -- and, unlike a normal dev
     fix cycle, must NOT be reverted (that would destroy the merge
     resolution itself). Simulate one CI failure followed by a pass."""

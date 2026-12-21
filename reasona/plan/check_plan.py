@@ -1,4 +1,4 @@
-"""Deterministic format-structure validator — port of plan-ralf's `tools/check_plan.py`.
+"""Deterministic format-structure validator.
 
 Zero-LLM structural checks against `reference/plan-format.md`:
   1. YAML frontmatter manifest present (plan / index_family / pr_units).

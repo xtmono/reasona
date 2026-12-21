@@ -1,7 +1,6 @@
 """Per-project review/bugbot/compliance prompt profiles.
 
-dev-ralf's actual review/bugbot/compliance prompts (worker.md -> *Verify
-cycles* / *Role I/O*) are project- and language-specific -- a Rust
+Review/bugbot/compliance prompts are project- and language-specific -- a Rust
 monorepo's are Rust-aware (`agent/rust-rules.md`, cargo-specific bug
 classes) and dispatch to that project's own skills (`ext-bugbot`,
 `ext-review`). A different project
@@ -56,8 +55,8 @@ box, same as refine-plan's own
 unknown name is not silently mapped onto a packaged one it never asked for.
 
 `<role>` is one of `review`/`recheck`/`bugbot`/`compliance`/`final_audit`
-in practice -- `dev` has no fixed prompt file of its own (dev-ralf-faithful:
-its task content IS the plan document's own PR section, not a template).
+in practice -- `dev` has no fixed prompt file of its own
+(its task content IS the plan document's own PR section, not a template).
 
 **Per-PR-unit profiles, for repos with more than one language.** A single
 repo-wide `dev-profile:` cannot express a monorepo whose Rust crates and

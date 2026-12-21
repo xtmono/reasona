@@ -2,9 +2,7 @@
 
 Zero-LLM logic. `reasona.pr_cycle` calls `evaluate()` before deciding
 whether to dispatch a fix or recheck; the driver owns the loop, so the
-decision happens where the budget and trackers already live. Ports
-dev-ralf's `cycle_gate.py` + the renewal contract
-(dev-ralf-renewal-claude.md §3.5, §3.8, §3.9).
+decision happens where the budget and trackers already live.
 """
 
 from __future__ import annotations
@@ -18,29 +16,16 @@ from reasona.config_file import RUN_PLAN_DEFAULTS
 from reasona.finding_adapter import MISSING_BLOCK_CAUSE, PR_META_PATH, Finding, ReviewResult, VerdictMismatch
 from reasona.plan_compile import covers, is_source
 
-# dev-ralf-renewal-claude.md §3.9 -- stage caps + one binding total.
-# Every value matched against `target-dev-plugins/plugins/dev/
-# skills/dev-ralf/tools/budget.py`'s `STAGE_CAPS` (the single authority
-# there since it absorbed the arithmetic worker.md used to restate) and
-# worker.md's own section headings: review 8, scan 8, final 3, sync 3,
-# ship 3, total 16.
+# Stage caps + one binding total; the values live in
+# `config_file.RUN_PLAN_DEFAULTS`.
 #
-# `final` moved 3 -> 2 -> 3 across two parity passes and is worth reading
-# as one story rather than three: reasona ran 3, a source-level check
-# found worker.md at 2 and aligned this to 2 (docs/ARCHITECTURE.md
-# §3.14.6), and both projects were then raised back to 3 by the same
-# operator decision -- dev-ralf in `5ff9641`, reasona here (§3.14.8).
-# The two are consistent at 3; nothing here is a deliberate divergence.
-#
-# 3 -> 5: 01-4-review-ship-hardening (2026-08-27) hit this cap while
+# `final` 3 -> 5: 01-4-review-ship-hardening (2026-08-27) hit this cap while
 # `final_audit` was still finding genuinely different real findings each
 # cycle (not repeating the same one) -- 3 attempts was not always enough
 # room to converge before "budget exhausted" gave up. This ledger's own
 # progress never persists `final_cycles` across a resumed run (unlike
 # review/scan), so the cap is the only thing bounding how many real
-# attempts one invocation gets; raised to match `target-dev-plugins`'
-# `budget.py STAGE_CAPS["final"]`, itself raised for the identical reason
-# on the identical plan the same day.
+# attempts one invocation gets.
 # These five, and every other `MAX_*`/`*_WINDOW`/`*_TIMEOUT` constant below,
 # are now just this module's DEFAULT reading of `config_file.DEFAULT_LIMITS`
 # -- an operator overrides any of them per-project or globally via
@@ -57,8 +42,8 @@ MAX_SYNC_CYCLES = RUN_PLAN_DEFAULTS["sync_cycles"]
 MAX_CYCLE0_CYCLES = RUN_PLAN_DEFAULTS["cycle0_cycles"]
 MAX_TOTAL_FIX_CYCLES = RUN_PLAN_DEFAULTS["total_fix_cycles"]
 
-# Widened from worker.md's original "ONE escalation per PR" and
-# `ConvergenceTracker`'s original 3-cycle window after a real run
+# Widened from "ONE escalation per PR" and `ConvergenceTracker`'s
+# 3-cycle window after a real run
 # (docs/plans/01-4-review-ship-hardening.md PR 2) failed on its FIRST
 # escalation attempt: the escalated (opus) fix addressed only the single
 # most severe finding of three and silently left two MEDIUM ones
@@ -148,15 +133,13 @@ _STAGE_DEFAULTS = {
 # is not something retrying indefinitely would fix.
 MAX_FINAL_PHASE_ROUNDS = RUN_PLAN_DEFAULTS["final_phase_rounds"]
 
-# `/gh-review`'s own default `--max-cycle`. NOT a budget stage of its own --
-# a ceiling on how many fix cycles ONE `/gh-review` invocation may run, the
-# same shape as dev-ralf's `budget.py` `GH_REVIEW_MAX_CYCLE`, which likewise
-# sits beside `STAGE_CAPS` rather than inside it. The effective value is
+# The gh-review stage's default fix-cycle ceiling. NOT a budget stage of its
+# own -- a ceiling on how many fix cycles ONE gh-review stage may run, kept
+# beside the stage caps rather than among them. The effective value is
 # `gh_review_cap()` below; the cycles themselves are charged to the `review`
-# stage (worker.md -> *Fix budget accounting*: "After `/gh-review` returns,
-# call `spend --stage review` once per reported `FIX_COMMITS`"). This used
-# to be a sixth `gh_review` stage in `FixBudget` with its own cap, which
-# handed gh-review 3 cycles ON TOP of review's 8 instead of out of them.
+# stage, one per fix commit gh-review reports. A separate `gh_review` stage
+# with its own cap would hand gh-review 3 cycles ON TOP of review's 8
+# instead of out of them.
 # Exhausting it is `blocked`, not `failed` -- same reasoning as
 # `MAX_SHIP_CYCLES` above.
 GH_REVIEW_MAX_CYCLE = RUN_PLAN_DEFAULTS["gh_review_max_cycle"]
@@ -165,22 +148,19 @@ GH_REVIEW_MAX_CYCLE = RUN_PLAN_DEFAULTS["gh_review_max_cycle"]
 # role's own self-report -- see `final_phase.parse_conflict_kind()`) means
 # the resolution changed code review/scan never saw, so `orchestrate.py`
 # re-enters `pr_cycle.run_pr_cycle()` from scratch before the final stage
-# is allowed to proceed to gh-pr/gh-review/squash-merge (worker.md's own
+# is allowed to proceed to gh-pr/gh-review/squash-merge (the
 # mechanical/substantive distinction for conflict resolution -- a
 # MECHANICAL resolution, e.g. import order or formatting, does not earn
 # this; see `final_phase.NEEDS_REVIEW`).
 #
-# Unconditional, not round-capped -- matches dev-ralf exactly (worker.md
-# §228/§277 have no numbered bound here, just "re-enter ... loop back to
-# retry"). reasona used to bound this at a `MAX_SUBSTANTIVE_RESYNC_ROUNDS`
-# retry count (removed) AND reset the whole shared fix-cycle budget on every
-# retry (also fixed -- `pr_cycle.run_pr_cycle()`'s `carried_budget` param) --
-# a double divergence from dev-ralf's design that let a unit spend multiple
-# fresh 16-cycle budgets instead of one 16-cycle budget per invocation
-# (`BUDGET_STATE` "is never reset mid-PR", worker.md's *Result block*; a
-# human re-running the command is not mid-PR -- `ledger.reset_allowances()`). The
-# real backstop against runaway retries is the same one dev-ralf relies on:
-# the shared budget itself running out (`run_sync_cycle()` refuses a
+# Unconditional, not round-capped. A separate retry count would be a
+# second bound, and resetting the shared fix-cycle budget on every retry
+# (`pr_cycle.run_pr_cycle()`'s `carried_budget` param prevents it) would
+# let a unit spend multiple fresh 16-cycle budgets instead of one 16-cycle
+# budget per invocation (the budget is never reset mid-PR; a human
+# re-running the command is not mid-PR -- `ledger.reset_allowances()`). The
+# real backstop against runaway retries is the shared budget itself
+# running out (`run_sync_cycle()` refuses a
 # conflict-fix dispatch once `can_spend("sync")` is False, returning
 # `blocked`, never another `needs_review`) -- see `docs/ARCHITECTURE.md`
 # §3.23 for the full incident.
@@ -199,8 +179,8 @@ GH_REVIEW_MAX_CYCLE = RUN_PLAN_DEFAULTS["gh_review_max_cycle"]
 # constant, so the bound lives where it is enforced.
 
 # How many times a role may come back INCONCLUSIVE before the PR is given up
-# on. An INCONCLUSIVE role is one whose VERIFICATION did not run (dev-ralf-
-# renewal §6) -- re-running it is the right first response, but only a bounded
+# on. An INCONCLUSIVE role is one whose VERIFICATION did not run --
+# re-running it is the right first response, but only a bounded
 # number of times: the condition is usually environmental (a tool missing, a
 # service down) and does not improve by asking again.
 MAX_INCONCLUSIVE_ATTEMPTS = RUN_PLAN_DEFAULTS["inconclusive_attempts"]
@@ -210,8 +190,7 @@ MAX_INCONCLUSIVE_ATTEMPTS = RUN_PLAN_DEFAULTS["inconclusive_attempts"]
 # / a `Fingerprint` comparing plan-unit + patch + base-scope hashes) lived
 # here and was removed. It was never called and never tested: the design it
 # belonged to -- skip a re-review when the diff and its base are provably
-# unchanged -- was carried over from dev-ralf §3.6 but no caller in this
-# project ever reached it. Uncalled, untested code is a claim the codebase
+# unchanged -- had no caller in this project that ever reached it. Uncalled, untested code is a claim the codebase
 # cannot back; the design is recorded in docs/ARCHITECTURE.md and can be
 # rebuilt from there when there is a caller for it.
 
@@ -300,8 +279,7 @@ class FixBudget:
         return f"total {self.total_used}/{limits.get('total_fix_cycles', MAX_TOTAL_FIX_CYCLES)}"
 
     def gh_review_cap(self, limits: dict | None = None) -> int:
-        """How many fix cycles ONE `/gh-review` invocation may run --
-        dev-ralf `budget.py`'s `gh_review_cap()` verbatim:
+        """How many fix cycles ONE gh-review stage may run --
         `max(0, min(GH_REVIEW_MAX_CYCLE, total - total_used))`. Floored at
         zero so an already-exhausted pool yields 0 rather than a negative
         cap the caller would have to special-case. `limits` overrides the
@@ -348,8 +326,8 @@ class RecurrenceTracker:
 
     survived: dict[str, int] = field(default_factory=dict)
     # `MAX_ESCALATIONS` escalations per PR, not per key -- widened from
-    # worker.md's original "ONE escalation per PR, and it is capped ... not
-    # an uncapped ladder" after a real run's first (and only, at the time)
+    # "ONE escalation per PR, and it is capped ... not an uncapped
+    # ladder" after a real run's first (and only, at the time)
     # escalated fix addressed just one of three findings and left the PR
     # with no further attempt (see `MAX_ESCALATIONS`'s own comment for the
     # incident). Still capped, still per-PR rather than per-key: a set of
@@ -423,12 +401,9 @@ class RecurrenceTracker:
     ) -> tuple[str, str | None]:
         """`("proceed"|"escalate"|"fail", trigger)` -- a whole-cycle decision,
         mirroring `finding_merge.escalation_decision`'s priority order. Its
-        cap of ONE escalation is a deliberate divergence as of
-        `MAX_ESCALATIONS` (see that constant's own comment) -- this project
-        now allows up to `MAX_ESCALATIONS`, the source still allows one.
+        cap is `MAX_ESCALATIONS` per PR (see that constant's own comment).
 
-        The four triggers, highest priority first (worker.md ->
-        *Deterministic dev escalation*, plus this project's own fourth),
+        The four triggers, highest priority first,
         all OBSERVED signals, never a reviewer's own severity label:
 
         1. `cross_reviewer_convergence` -- >=2 independently dispatched
@@ -543,8 +518,8 @@ class ConvergenceTracker:
     in the budget, and the one `recheck_route()` cannot help with, since
     that only lowers the cost of each cycle, never the number of them.
 
-    dev-ralf's escalation trigger was `cross_reviewer_convergence` (two
-    reviewers naming the same location). This is its missing temporal dual:
+    `cross_reviewer_convergence` escalates when two reviewers name the same
+    location. This is its temporal dual:
     agreement across CYCLES rather than across reviewers. Both exist for
     the same reason -- a single observation is weak evidence, so the gate
     waits for a second one before acting.
@@ -586,7 +561,7 @@ class ConvergenceTracker:
 
 
 def recheck_route(repo: str, pre_fix_head: str, finding_files: set[str]) -> str:
-    """BOUNDED | FULL -- dev-ralf-renewal-claude.md §3.8 / §8.4.
+    """BOUNDED | FULL.
 
     fix_files subset of finding_files -> bounded (confirm + regression only).
     Any path outside finding_files -> full (the fix touched new ground, so
@@ -596,7 +571,7 @@ def recheck_route(repo: str, pre_fix_head: str, finding_files: set[str]) -> str:
     -- the fix prompt itself asks for those files (§3.270). This is a
     pure function of `git diff --name-only`, unrelated to any model's
     self-reported severity -- deliberately not routed by severity
-    self-classification (dev-ralf-renewal-claude.md §3.3).
+    self-classification.
 
     **An EMPTY `fix_files` is never BOUNDED, even though the empty set is
     trivially a subset of `finding_files`.** A real incident (project-e plan 49
@@ -654,15 +629,10 @@ class GateDecision:
     action: str  # "spawn_fix" | "spawn_fix_escalated" | "pass" | "fail" | "inconclusive_retry" | "session_retry" | "recheck_settled" | "abort"
     reason: str
     escalated_model: str | None = None
-    # Which trigger produced an escalation -- worker.md's three
-    # (`cross_reviewer_convergence` | `observed_recurrence` |
-    # `scope_exceeded`) plus this project's own fourth, `diverging`
+    # Which trigger produced an escalation -- `cross_reviewer_convergence` |
+    # `observed_recurrence` | `scope_exceeded` | `diverging`
     # (`RecurrenceTracker.escalation_decision()`'s own docstring), None
-    # when nothing escalated. dev-ralf's result block requires the first
-    # three (`cycle_gate.ESCALATION_TRIGGERS`, validated by its `check_v2`)
-    # -- `diverging` has no dev-ralf counterpart, since worker.md's own
-    # `ConvergenceTracker` equivalent routes straight to a stop-the-world
-    # fail with no escalation step. reasona records whichever trigger
+    # when nothing escalated. reasona records whichever trigger
     # fired through `cycles_log.record_decision` so an escalation is
     # attributable after the fact rather than only visible as a model swap.
     escalation_trigger: str | None = None
@@ -805,9 +775,9 @@ def evaluate(
     stage-cap fail only once escalations are exhausted too. See
     `RecurrenceTracker.escalation_decision()`'s own docstring for why.
 
-    `convergent_keys` and `route_full` are two of worker.md's original
-    three escalation triggers, passed separately rather than pre-unioned so
-    `RecurrenceTracker.escalation_decision()` can apply dev-ralf's own
+    `convergent_keys` and `route_full` are two of the escalation triggers,
+    passed separately rather than pre-unioned so
+    `RecurrenceTracker.escalation_decision()` can apply the trigger
     PRIORITY ORDER and name which one fired: `convergent_keys` is
     `cross_reviewer_convergence` (`finding_adapter.convergent_keys()` --
     >=2 independently dispatched reviewers flagged the same key THIS
@@ -1035,8 +1005,8 @@ def evaluate(
     # is not academic here: `observed_recurrence` has never fired once in
     # this repo's 240 recorded decisions, and the only way to tell a
     # correctly-quiet trigger from a dead one is to see the keys it
-    # compared. target-dev-plugins hit the same wall from the other side
-    # (2026-08-29) and could not settle, after the fact, whether its own
+    # compared. Another tool with the same trigger hit this wall
+    # (2026-08-29) and could not settle, after the fact, whether its
     # trigger was broken or simply had nothing to report.
     # Built before the retries and the unmoved-tree exits below, which
     # return before that weighing: their rows record the pairing too

@@ -1,7 +1,6 @@
-"""Plan-level teardown reporting -- item 6 of the dev-ralf source-level
-parity re-check (docs/ARCHITECTURE.md §3.14.7). Ports dev-ralf's
-`completeness.py` (names a plan promised that the repo never got) and
-`scope_report.py` (source files a unit touched but never declared). Both
+"""Plan-level teardown reporting (docs/ARCHITECTURE.md §3.14.7):
+`completeness()` (names a plan promised that the repo never got) and
+`scope_divergence()` (source files a unit touched but never declared). Both
 report and never block.
 """
 
@@ -113,7 +112,7 @@ def test_a_file_name_whose_parts_share_a_file_is_still_reported(tmp_path):
 
 def test_a_name_present_only_in_another_units_output_still_counts(tmp_path):
     """Plan-level, not per-PR: a plan legitimately names something a LATER
-    unit builds, which is exactly why dev-ralf abandoned the per-PR variant
+    unit builds, which is exactly why the per-PR variant was abandoned
     (19.7% flagged, 0 real findings)."""
     (tmp_path / "src.py").write_text("def built_by_unit_two():\n    pass\n")
     units = [
@@ -136,7 +135,7 @@ def test_plan_documents_are_excluded_from_the_corpus(tmp_path):
 
 def test_the_plan_file_itself_is_excluded_even_outside_docs_plans(tmp_path):
     """`run-plan` takes a plan file from anywhere, so the `docs/plans/`
-    prefix dev-ralf hardcodes is not enough: a plan kept anywhere else was
+    prefix alone is not enough: a plan kept anywhere else was
     its own evidence and made this report silently always clean. Caught by
     running the reporter against a real repo, not by the fixture above
     (which happened to use the conventional directory)."""
@@ -264,7 +263,7 @@ def test_scope_divergence_without_workdir_keeps_the_old_no_tail_behavior():
 
 
 def test_an_undeclared_NON_source_file_is_not_reported():
-    """dev-ralf's scope report is about source scope; a README or config
+    """The scope report is about source scope; a README or config
     touched alongside is not the signal."""
     r = plan_report.scope_divergence([_outcome("pr-1", ["src/a.py"], ["src/a.py", "README.md"])])
     assert r.clean
@@ -370,9 +369,7 @@ def test_conflicts_ignore_a_blocked_units_worktree_diff(tmp_path, monkeypatch):
     2026-08-27), but its `conflicts` must not count that same
     unsettled diff toward a CROSS-unit collision -- an unshipped unit's
     diff can still change on its next retry, so treating a coincidental
-    overlap with it as a real conflict is noise (`target-dev-plugins`' own
-    `scope_report.py` scopes its equivalent check to `COMPLETED` PRs for
-    the identical reason, confirmed independently the same day)."""
+    overlap with it as a real conflict is noise."""
     from reasona import worktree
 
     blocked = UnitOutcome(
@@ -693,8 +690,8 @@ def test_render_lists_removed_names_apart_from_missing_ones(tmp_path):
 
 
 def test_a_name_spelled_differently_in_the_code_is_present(tmp_path):
-    """dev-ralf's allowance, measured there as 12% of its identifier
-    absences: `generated_by` lands as `generatedBy`, `at_240` as `at240_`."""
+    """An allowance for naming drift, measured at 12% of identifier
+    absences in one set of plan runs: `generated_by` lands as `generatedBy`, `at_240` as `at240_`."""
     (tmp_path / "src.ts").write_text("const generatedBy = 1; function at240_gate() {}\n")
 
     r = plan_report.completeness(tmp_path, [_unit(section="Add `generated_by`, `at_240_gate` and `never_written`.")])

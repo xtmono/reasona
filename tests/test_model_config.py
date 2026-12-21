@@ -48,7 +48,7 @@ def test_flag_overrides_env_var():
 
 
 def test_recheck_resolves_via_its_own_default_never_reviews():
-    # SKILL.md: no cross-role fallback anywhere -- recheck's default is its
+    # No cross-role fallback anywhere -- recheck's default is its
     # OWN claude:sonnet:high, independent of whatever review resolved to.
     resolve("review", env={"REASONA_DEV_REVIEW_MODEL": "claude:custom-opus:max"})
     recheck = resolve("recheck", env={})
@@ -65,7 +65,7 @@ def test_recheck_own_env_var_wins_over_its_own_default():
 
 
 def test_bugbot_does_not_consult_compliances_env_var():
-    # SKILL.md: "no cross-role fallback anywhere in this table" -- a
+    # No cross-role fallback anywhere -- a
     # COMPLIANCE_MODEL env var must never leak into bugbot's resolution.
     bugbot = resolve("bugbot", env={"REASONA_DEV_COMPLIANCE_MODEL": "claude:sonnet-strict"})
     assert bugbot.model == "opus"  # bugbot's OWN default, untouched

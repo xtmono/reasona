@@ -234,7 +234,7 @@ NON_BLOCKING:
 
 
 def test_parse_review_result_missing_block_is_inconclusive_not_a_finding():
-    """worker.md:105: a missing/unparseable RESULT block is the absence of a
+    """A missing/unparseable RESULT block is the absence of a
     verdict, not a FAIL verdict with a synthesized blocking line -- PR 6
     closes the path that turned a dispatch failure into a `Finding` (and
     from there, into a plan-file `## Open decisions (human)` entry)."""

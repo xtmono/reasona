@@ -177,9 +177,8 @@ pr_units:
 
 
 def test_an_undecided_open_decision_refuses_to_resolve_the_plan(tmp_path):
-    """B-1: dev-ralf's own Open Decisions Gate, ported. plan-ralf's own
-    Report already tells the human this refusal exists; until now nothing
-    here actually enforced it."""
+    """B-1: the Open Decisions Gate refuses a plan with an undecided
+    entry."""
     plan = MIXED_PLAN + """
 ## Open decisions (human)
 
@@ -622,9 +621,9 @@ def test_the_tail_receives_no_plan_path_when_none_is_given(tmp_path):
 # --- item 5: mechanical/substantive sync-conflict resync ---------------------
 
 def test_resume_merge_mode_skips_review_scan_when_a_pr_already_exists(tmp_path):
-    """dev-ralf's own RESUME-MERGE MODE (worker.md: "this PR already passed
-    all pre-ship gates -- that's why an open PR exists. SKIP develop/
-    review/scan/gh-pr entirely; START at /gh-review"). A known `pr_url` in
+    """RESUME-MERGE MODE: an open PR means the unit already passed all
+    pre-ship gates, so develop/review/scan/gh-pr are skipped and the unit
+    starts at gh-review. A known `pr_url` in
     the ledger can only exist if `gh_pr.run_gh_pr()` already succeeded in
     an earlier run of this exact unit -- `_dispatch_cycle()` (a full fresh
     review+scan pass) must not run again for it. docs/ARCHITECTURE.md
@@ -865,10 +864,10 @@ def test_a_resumed_unit_whose_plan_dropped_its_criteria_is_not_gated_on_them(tmp
 def test_a_substantive_sync_conflict_re_runs_review_before_the_final_stage_retries(tmp_path):
     """`final_stage_fn` reporting `NEEDS_REVIEW` (sync resolved a
     substantive merge conflict) must trigger a fresh `run_pr_cycle_fn`
-    dispatch before the final stage is retried -- worker.md's mechanical/
+    dispatch before the final stage is retried -- the mechanical/
     substantive rule for conflict resolution. The retry's `carried_budget`
-    must be the just-finished cycle's own `budget` -- dev-ralf's
-    `BUDGET_STATE` "is never reset mid-PR" (docs/ARCHITECTURE.md §3.23):
+    must be the just-finished cycle's own `budget` -- the budget is never
+    reset mid-PR (docs/ARCHITECTURE.md §3.23):
     a substantive resync forces review/scan to restart fresh, but the
     shared fix-cycle pool must keep draining, not refill."""
     from reasona.cycle_gate import FixBudget
@@ -958,9 +957,8 @@ def test_an_open_pr_whose_re_review_passed_resumes_straight_into_ship(tmp_path):
 
 def test_substantive_resync_retries_unconditionally_no_round_cap(tmp_path):
     """Unlike the old `MAX_SUBSTANTIVE_RESYNC_ROUNDS`-bounded behavior,
-    orchestrate.py itself no longer caps substantive-resync retries --
-    matching dev-ralf, which has no numbered bound here either
-    (worker.md §228/§277). The real backstop is the shared fix-cycle
+    orchestrate.py itself no longer caps substantive-resync retries. The
+    real backstop is the shared fix-cycle
     budget running out inside the REAL `run_sync_cycle()`/
     `_run_conflict_fix()` (tested at that layer, not here) -- this test
     only proves orchestrate.py's own loop keeps retrying past what the
@@ -1401,7 +1399,7 @@ def test_units_sharing_an_extensionless_path_not_yet_in_the_tree_serialize(tmp_p
 
 
 def test_job_greater_than_one_never_overlaps_units_sharing_a_source_file(tmp_path):
-    """B-3 (dev-ralf's implicit DAG edge): pr-2 and pr-3 both declare
+    """B-3 (an implicit DAG edge): pr-2 and pr-3 both declare
     `crates/flow/src/shared.rs` and have NO `depends_on` edge between each
     other (only on pr-1) -- readiness alone would let `job=2` dispatch them
     concurrently, which is exactly the case the barrier in
@@ -2044,9 +2042,9 @@ def test_a_failing_cycle0_dispatch_blocks_the_unit_without_running_review(tmp_pa
 
 
 def test_a_failing_cycle0_ci_check_blocks_the_unit_without_running_review(tmp_path):
-    """N-A: worker.md's *Develop & review*, Cycle 0: "① dispatch the
-    skeleton ② verify $CI_FAST is green, else PR ABORT." A skeleton that
-    dispatches cleanly and never passes `$CI_FAST` must still block before
+    """N-A: cycle 0 dispatches the skeleton, then requires the fast CI
+    check to be green, else the unit aborts. A skeleton that
+    dispatches cleanly and never passes `ci.fast` must still block before
     review ever runs -- same shape as a failing dispatch itself. The
     bounded fix rounds run first (the shared budget's `cycle0` stage); what
     this pins is that they do not turn the abort into a fall-through."""
@@ -2442,7 +2440,8 @@ def test_a_pr_open_units_worktree_is_not_removed(tmp_path):
 
 
 def test_plan_upstream_warning_when_plan_not_on_origin_main(tmp_path):
-    """B-2 (dev-ralf preflight P2), downgraded from an ABORT to a warning."""
+    """B-2 (preflight "plan already merged into base"): a warning, not an
+    ABORT."""
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
@@ -3603,7 +3602,7 @@ def test_dispatch_unit_cycle0_passes_regardless_of_what_the_answer_says(tmp_path
 
 def test_a_sibling_tools_merged_pr_is_recognized_under_a_truncated_title():
     """Where the two tools' interop stopped being accidental and started
-    costing a duplicate PR. `target-dev-plugins` writes the same
+    costing a duplicate PR. Another PR tool writes the same
     `## Plan reference` identity line with an em dash; read byte-exactly it
     was no reference at all, which routed the body into the referenceless
     fallback -- and that fallback requires `TitleIdentity.UNIQUE`. A unit
@@ -4082,9 +4081,9 @@ def test_a_rerun_starts_every_unit_on_a_fresh_budget(tmp_path):
 def test_a_resync_inside_one_run_still_drains_the_same_budget(tmp_path):
     """The reset is per RUN, not per dispatch. A substantive resync calls
     `run_pr_cycle()` again inside the same run, and that retry must keep
-    draining the pool rather than refill it -- dev-ralf's `BUDGET_STATE`
-    is "never reset mid-PR", and refilling it per resync round is the
-    exact divergence docs/ARCHITECTURE.md 3.23 records."""
+    draining the pool rather than refill it -- the budget is never reset
+    mid-PR, and refilling it per resync round is the defect
+    docs/ARCHITECTURE.md 3.23 records."""
     from reasona.cycle_gate import FixBudget
     from reasona.final_phase import NEEDS_REVIEW, TailResult
 

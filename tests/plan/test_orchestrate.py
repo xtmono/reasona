@@ -693,7 +693,7 @@ def test_a_citation_of_an_escalated_entrys_slug_gets_decision_scope(tmp_path):
 
 
 def test_a_plain_open_decision_without_an_escalated_tag_is_not_an_escalation_drop_key(tmp_path):
-    """N-1: SKILL.md scopes escalation drop to `escalated: ... [sig: ...]`
+    """N-1: escalation drop is scoped to `escalated: ... [sig: ...]`
     entries only -- a plain human decision whose `[key: ...]` happens to
     spell a finding's key (e.g. a repo-scoped path with no line number) must
     not be treated as already-escalated."""
@@ -1555,7 +1555,7 @@ def test_an_unkeyable_finding_surfaces_a_warning_in_the_run_result(tmp_path, mon
 
 
 def test_dispatch_role_retries_up_to_three_attempts_total_with_the_model_untouched(tmp_path, monkeypatch):
-    """PR 6 (docs/plans/01-1-model-spec-parser.md): worker.md:129's bound is
+    """PR 6 (docs/plans/01-1-model-spec-parser.md): the retry bound is
     NOT a single delegated retry -- it is up to 3 attempts total, owned by
     THIS call site (`agent_dispatch.run_role_with_retry`'s own default stays
     0, per `## Open decisions (human)` -> `retry-policy`)."""
@@ -1581,7 +1581,7 @@ def test_dispatch_role_retries_up_to_three_attempts_total_with_the_model_untouch
         paths=paths, cycle=0,
     )
 
-    assert len(calls) == 3  # up to 3 attempts total, worker.md:129
+    assert len(calls) == 3  # up to 3 attempts total
     assert calls[0]["timeout"] == config_file.REFINE_PLAN_DEFAULTS["dev_dispatch_timeout_s"]
     assert all(c["model"] is model for c in calls)  # the model string is never swapped, any attempt
     assert "exit=124" in text
@@ -2161,7 +2161,7 @@ def test_dispatch_role_confirms_nothing_for_a_resumed_session(tmp_path, monkeypa
 
 
 def test_a_marker_halts_the_run_immediately_naming_role_spec_and_marker_with_no_retry(tmp_path, monkeypatch):
-    """worker.md:129 item 3: an exhaustion/auth marker never routes through
+    """An exhaustion/auth marker never routes through
     the retry above -- it is a hard blocker, detected and acted on at the
     FIRST dispatch, not after burning the remaining attempts."""
     from reasona.agent import dispatch as agent_dispatch
@@ -2236,7 +2236,7 @@ def test_refine_plan_hands_its_exhausted_retry_limits_to_the_dispatch(tmp_path, 
 
 
 def test_a_second_consecutive_empty_dispatch_halts_the_same_way_with_no_marker(tmp_path, monkeypatch):
-    """worker.md:129 item 3's other trigger: 2 consecutive empty/garbled
+    """The other hard-blocker trigger: 2 consecutive empty/garbled
     dispatches on one role is the hard blocker too, even with no marker."""
     from reasona.agent import dispatch as agent_dispatch
 
@@ -2279,7 +2279,7 @@ def test_a_second_consecutive_empty_dispatch_halts_the_same_way_with_no_marker(t
 def test_a_reviewer_with_no_artifact_is_classified_inconclusive_and_dev_is_never_dispatched(tmp_path, monkeypatch):
     """A single configured reviewer whose dispatch never produces a
     readable RESULT block leaves review_all() nothing to act on --
-    worker.md:113: do NOT dispatch dev on an inconclusive cycle."""
+    dev is never dispatched on an inconclusive cycle."""
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
@@ -2304,10 +2304,9 @@ def test_a_reviewer_with_no_artifact_is_classified_inconclusive_and_dev_is_never
 
 
 def test_one_inconclusive_reviewer_out_of_two_still_halts_the_whole_cycle(tmp_path, monkeypatch):
-    """dev-ralf's Design-note history for this PR records that "retry once,
-    then proceed on whichever reviewers answered" was the FIRST answer to
-    `dispatch-failure-disposition` and was explicitly rejected once
-    worker.md:113 was read -- the confirmed rule is halt, not relax. A
+    """Retrying once, then proceeding on whichever reviewers answered, was
+    rejected for `dispatch-failure-disposition` -- the rule is halt, not
+    relax. A
     silently reduced verdict (computed only from reviewer 1's PASS) could
     drop a real BLOCKING finding reviewer 0 actually raised but whose
     RESULT block failed to parse -- so ANY reviewer left INCONCLUSIVE aborts
@@ -2883,7 +2882,7 @@ def test_dispatch_role_never_recreates_a_claude_session_on_a_retry_within_the_sa
     retry after an unparseable-but-real attempt 1 used to re-emit
     `--session-id <id>` a SECOND time -- which the claude CLI rejects
     outright ("Session ID ... is already in use", empty output), collapsing
-    worker.md's guaranteed 3 attempts to effectively 1 and escalating a
+    the guaranteed 3 attempts to effectively 1 and escalating a
     healthy credential to a false MODEL_UNAVAILABLE abort."""
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
@@ -4796,7 +4795,7 @@ def test_an_explicit_max_cycles_pins_the_run_against_the_config(tmp_path, monkey
 
 
 def test_format_fix_cap_comes_from_reasona_yaml(tmp_path, monkeypatch):
-    """SKILL.md FORMAT_GATE's per-cycle bound, reachable without editing
+    """The format gate's per-cycle bound, reachable without editing
     the installed package."""
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
@@ -4862,7 +4861,7 @@ def test_a_final_passs_format_fix_carries_that_passs_own_number(tmp_path, monkey
 
 
 def test_dispatch_attempt_budget_comes_from_reasona_yaml(tmp_path, monkeypatch):
-    """worker.md:129's three-attempt rule, keyed on the dev half's existing
+    """The three-attempt rule, keyed on the dev half's existing
     `inconclusive_attempts` rather than a second `plan_`-prefixed spelling
     of the same rule."""
     from reasona.agent import dispatch as agent_dispatch

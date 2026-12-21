@@ -7,8 +7,7 @@ events instead, which is why this project reads it over PIPE rather than PTY:
 the streaming problem stream-json exists to solve is a terminal-buffering
 problem, and PIPE never buffers on a terminal.
 
-dev-ralf extracts the final answer with an external wrapper
-(`render_claude.jq`) because its orchestrator cannot parse JSON directly. reasona's driver is Python, so
+reasona's driver is Python, so
 `extract_result` does the same `type == "result"` -> `result` lookup in
 plain `json.loads`, with no subprocess or `jq` dependency added for it.
 
@@ -28,7 +27,7 @@ is also given, since the id is always generated before the flag is chosen.
 
 No turn-cap flag is built here either -- this project applies no turn budget
 on any provider; the only limit a dispatch runs under is the wall clock
-(`run.py --timeout <T>`), same as both port sources.
+(`reasona.agent.runner`'s timeout).
 """
 from __future__ import annotations
 

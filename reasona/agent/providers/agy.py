@@ -1,15 +1,13 @@
 """agy (Antigravity CLI) provider.
 
-Ported from dev-ralf `reference/dispatch.md` -> *Cycle invocation*, whose
-`--conversation "$session_id"` this provider's `build_command` now also
-carries (`docs/plans/01-2-session-reuse.md` PR 1) once a caller has one to
+`build_command` carries `--conversation "$session_id"` (`docs/plans/01-2-session-reuse.md` PR 1) once a caller has one to
 resume. Plain-text output, so it needs a PTY: without `--output-format
 stream-json`, `agy -p` buffers like `claude -p` does without `stream-json`.
 
 `build_warmup_command` is its own builder rather than a delegation to
 `build_command` -- the warmup dispatch is the one shape that DOES need
-`--output-format stream-json`, ported from the sources' own "one `agy -p …
---output-format stream-json` dispatch", since that is where
+`--output-format stream-json` (one `agy -p …
+--output-format stream-json` dispatch), since that is where
 `{"event":"init","conversation_id":"…"}` shows up for PR 2 to parse. The
 cycle dispatch never needs it: `extract_result` reads plain text, not
 stream-json, once a session already exists.

@@ -18,8 +18,7 @@ def test_issue_number_prefix_is_title_violation():
 
 
 def test_co_authored_by_in_body_is_stripped_by_builder():
-    # build() actively drops trailer lines -- dev-ralf squash_build.py
-    # clean_body step 5. A well-formed message never reaches guard() with a
+    # build() actively drops trailer lines. A well-formed message never reaches guard() with a
     # trailer still in it.
     msg = build("fix", "correct off-by-one", ["Co-Authored-By: someone"])
     assert "Co-Authored-By" not in msg.body
@@ -38,8 +37,7 @@ def test_co_authored_by_reaching_guard_directly_is_title_only():
 
 
 def test_signed_off_by_is_also_forbidden():
-    # dev-ralf B2_RE covers seven trailer forms; the old body check here only
-    # matched two (co-authored-by, generated-by).
+    # B2 covers seven trailer forms, not only co-authored-by and generated-by.
     msg = build("fix", "correct off-by-one", [])
     msg.body = "Signed-off-by: someone"
     v = guard(msg)

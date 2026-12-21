@@ -1,4 +1,4 @@
-"""`reasona make-prd` -- port of target-dev-plugins' `/make-prd` skill: an
+"""`reasona make-prd` -- an
 EXISTING free-form PRD, already decomposed into PRs, rewritten into the
 strict format `reference/plan-format.md` pins. Every PR is preserved --
 nothing is decomposed, merged or invented. `refine-plan` authors a plan;

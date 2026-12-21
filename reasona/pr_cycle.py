@@ -1,5 +1,5 @@
-"""Drives one PR unit through dev-ralf's actual cycle -- worker.md's
-"Pipeline you run": ``develop -> review (max 8 cycles) -> bug+compliance
+"""Drives one PR unit through its cycle:
+``develop -> review (max 8 cycles) -> bug+compliance
 scan (parallel, max 8 cycles)``. `reasona.ship_gate` and
 `reasona.final_phase` pick up after this returns.
 
@@ -14,7 +14,7 @@ So the driver runs OUTSIDE the agent, one level up. Each role dispatch runs
 the tool's own CLI directly through `reasona.agent.dispatch`.
 
 **Two budget mechanisms, two different failure modes.** The 8/8/16 cycle
-caps inherited from dev-ralf are a ceiling, not a cost; what actually spends
+caps are a ceiling, not a cost; what actually spends
 is how expensive each cycle is and how many run before a doomed PR gives up:
 
 - *Cost per cycle* -- `cycle_gate.recheck_route()`. When a dev fix touched
@@ -84,7 +84,7 @@ from reasona.prompt_profile import available_profiles, resolve_prompt
 # The wire shape is a property of the PROMPT, not the role -- see
 # `finding_adapter.parse_role_output()`. This module used to keep a
 # role -> parser table (`bugbot`/`compliance` -> KV), which was correct only
-# for a profile that delegates those roles to dev-ralf's external skills.
+# for a profile that delegates those roles to external skills.
 # This project's own `rust-dev` profile asks all of them for the `||` text
 # contract, and the table turned that valid output into a hard scan abort.
 
@@ -211,7 +211,7 @@ class ModelUnavailableAbort(Exception):
     silently lost.
 
     `reason` names the role, the resolved `agent:model:effort`, and the
-    verbatim marker (worker.md's own contract for this hard blocker); a
+    verbatim marker (the contract for this hard blocker); a
     plain TRANSIENT dispatch never raises this and keeps going through
     `RoleStatus.ERROR` -> `cycle_gate.evaluate()` exactly as before.
     """
@@ -993,8 +993,8 @@ def run_role(
     is no polling and no server lifetime to own.
 
     Returns `role_status=ERROR` -- never a silent PASS -- when the agent's
-    output file does not appear, matching worker.md -> *RESULT parsing*:
-    "Missing block ... -> cycle FAIL", not "treat as clean". The run's exit
+    output file does not appear: a missing block fails the cycle; it is
+    never treated as clean. The run's exit
     code and stderr tail are carried in `error_detail` so a turn-budget death
     and a misconfigured adapter are distinguishable; `cycle_gate` collapses
     both into the same abort, which is the right gate decision and a useless
@@ -1026,7 +1026,7 @@ def run_role(
     **This function no longer guards the worktree itself.** PR 8 had it
     capture/enforce `reasona.agent.worktree_guard` around every single
     dispatch; PR 10 (docs/plans/01-1-model-spec-parser.md) moved that pair
-    to STEP scope instead -- dev-ralf 0.25.0's own contract, one
+    to STEP scope instead -- one
     snapshot/check pair per step (one dispatch, or one batch of dispatches
     sharing the worktree), not one per `run_role()` call. A per-dispatch
     guard was only ever correct while a step's dispatches ran strictly
@@ -1778,7 +1778,7 @@ def _pr_unit_context_block(
     already asks for -- appended to a role's prompt the same way
     `memory_block` is (a fixed-shape block the role reads, not a
     placeholder substituted into the template text, so it works
-    identically against a customized profile that never had dev-ralf's
+    identically against a customized profile that never had
     `<N>`/`<worktree_path>` markers to begin with).
 
     `section` is `None` when a unit has no manifest entry to point at
@@ -1810,8 +1810,7 @@ def _pr_unit_context_block(
     routine sync, forever. The note tells a role apart: a file that
     arrived ONLY via a merge is never a violation, declared or not: only a
     file THIS unit's own commits actually changed counts, and even that is
-    advisory, never blocking -- matching `target-dev-plugins`' own fix for
-    the identical failure mode (shared reviewer-prompt block, 2026-08-27).
+    advisory, never blocking.
     """
     lines = [
         "\n\n---",
@@ -2095,8 +2094,8 @@ def _dispatch_reviewer_set(
     `prompt` -- the one loop both the FULL review fan-out (`review_all`)
     and the BOUNDED recheck fan-out (`recheck_all`) use (`multi-roles`,
     decided (ii)); a single-element list degenerates to today's one
-    dispatch automatically. worker.md -> *Multi-reviewer (N >= 2)*:
-    "dispatch ALL concurrently in one batch" -- the order in which they
+    dispatch automatically. All elements dispatch concurrently in one
+    batch -- the order in which they
     start does not matter and nothing downstream depends on it, only the
     order the RESULTS are recorded/merged in (declaration order, below).
 
@@ -2110,20 +2109,18 @@ def _dispatch_reviewer_set(
     but the grammar does not forbid it) get the same treatment:
     `ocr_reviewer`/`ocr_reviewer_2`/....
 
-    **Barrier before merge (worker.md -> *Multi-reviewer*).** Every
+    **Barrier before merge.** Every
     element's dispatch is submitted to a thread pool up front, and
     `wait_futures()` blocks until ALL of them have returned -- no result
     (and no exception; see below) is read from any future until the whole
     batch has finished. A caller merging a subset because one dispatch
-    happened to answer first is exactly the silent-weakening bug worker.md
-    calls out.
+    happened to answer first would silently weaken the review.
 
     **A raised `ModelUnavailableAbort` still waits for the whole batch.**
     Concurrency means a sibling dispatch that would have completed cleanly
     is already IN FLIGHT the instant one of them hard-blocks -- unlike the
-    old sequential loop, there is no "next reviewer" to skip, so this
-    cannot reproduce dev-ralf's "not even the SAME cycle's remaining
-    fan-out reviewer" wording literally. What still holds: nothing AFTER
+    old sequential loop, there is no "next reviewer" to skip, so the
+    rest of this cycle's fan-out is not cancelled. What still holds: nothing AFTER
     this batch (a dev fix, the next review cycle, the scan stage) ever
     dispatches once ANY element in it hard-blocks. When more than one
     element raises, the one from the EARLIEST element in `models`
@@ -2224,7 +2221,7 @@ def _record_reviewer_set(
 
 
 def _build_evidence_correction_prompt(finding: Finding) -> str:
-    """worker.md -> *Incomplete evidence*: a MUST_FIX missing contract/
+    """A MUST_FIX missing contract/
     scenario/fix is never silently downgraded to ADVISORY -- instead the
     reviewer gets ONE chance to restate it complete, or say explicitly it
     cannot supply a concrete failure scenario. Restating does not change
@@ -2275,7 +2272,7 @@ def _correct_incomplete_evidence(
     name_scope: str | None = None,
     parent_suffix: tuple[str, ...] = (),
 ) -> list[RoleRunResult]:
-    """worker.md -> *Incomplete evidence*: once per MUST_FIX finding missing
+    """Once per MUST_FIX finding missing
     contract/scenario/fix, re-query before this cycle's findings ever reach
     a dev-fix or recheck prompt. Mutates `findings` in place; NEVER changes
     a disposition -- a MUST_FIX stays MUST_FIX even when the reply says it
@@ -2284,13 +2281,11 @@ def _correct_incomplete_evidence(
     review/scan cycle or an INCONCLUSIVE retry -- the caller never routes
     this through `evaluate()`.
 
-    dev-ralf re-queries the SAME reviewer SESSION (a narrow follow-up on
-    the same conversation). This project's dispatch layer has no
-    session-continuation concept at all -- every `run_role()` call is an
+    The re-query is not a follow-up in the same reviewer session: this
+    project's dispatch layer has no session-continuation concept at all -- every `run_role()` call is an
     independent one-shot dispatch (`reasona.agent.dispatch`'s own
     module docstring on why session reuse is out of scope) -- so this is a
-    FRESH dispatch on the same model instead -- the closest available
-    approximation, not a literal session resume.
+    FRESH dispatch on the same model.
 
     `label`, when given, replaces the bare `role` as the prefix for this
     call's own dispatch label (`{label}-evidence-correction-{idx}`) --
@@ -2455,8 +2450,8 @@ _DOCS_OR_CONFIG = (FileKind.MARKDOWN, FileKind.CONFIG)
 
 def _is_docs_only(files: list[str] | None) -> bool:
     """True only when EVERY one of the unit's own declared `files:` is
-    markdown or config (`file_kind`): worker.md's Bug + compliance scan
-    skips bugbot when no source path is in pr_files. A file no list knows
+    markdown or config (`file_kind`): the bug + compliance scan
+    skips bugbot when no source path is in the unit's files. A file no list knows
     (`data/pii/tlds.txt`) is not docs-only: a scan reads it. No declared files at all is NOT docs-only --
     that just means the plan omitted the metadata, not that the unit is
     known to touch nothing but docs, so bugbot still runs (the safe
@@ -3158,7 +3153,7 @@ def run_pr_cycle(
     # was, ends the loop with the failure in `CycleResult.accepted_failure`.
     command_scan: Callable[[Path], CommandCheck] | None = None,
 ) -> CycleResult:
-    """develop -> review -> bug+compliance scan, worker.md-faithful.
+    """develop -> review -> bug+compliance scan.
 
     Assumes `dev`'s cycle-0 implementation already happened (this driver
     picks up at *Review cycles* -- `orchestrate.py`'s `_process_unit()`
@@ -3214,15 +3209,13 @@ def run_pr_cycle(
     prompt (`review.md` item 4, COMPLETENESS) instructs the role to
     "enumerate EVERY checklist item ... named in the plan's `## PR <N>:`
     section" -- without this, a reviewer running inside the unit's own
-    worktree has no way to see that section at all (dev-ralf's worker reads
-    it via `sed -n '<section_lines>p' "$plan_rel"` against a plan file path
-    it was spawned with; this driver has no equivalent path to give a
-    dispatched agent, so the section text is embedded directly instead --
+    worktree has no way to see that section at all (this driver has no
+    plan file path to give a dispatched agent, so the section text is
+    embedded directly instead --
     the same choice `plan_compile.py` already makes for the dev role's own
     cycle-0 step, `"description": u.section`).
-    Omitting these two leaves the mandate that INCOMPLETE-MERGE (dev-ralf's
-    own failure catalog, rationale.md) exists to prevent structurally
-    unenforceable: the review prompt asks a question no dispatched agent
+    Omitting these two leaves the completeness mandate -- no merge of an
+    incompletely implemented PR -- structurally unenforceable: the review prompt asks a question no dispatched agent
     can answer.
 
     **`pr_shared`** -- the shared sections the unit's manifest `shared:`
@@ -3254,10 +3247,9 @@ def run_pr_cycle(
     no longer parses) rather than ever raising into the middle of a cycle.
 
     **`carried_budget`** -- used ONLY when `progress` is `None` (a fresh
-    review/scan pass, not a resume). dev-ralf's own `BUDGET_STATE` file
-    "is never reset mid-PR" (worker.md's *Fix budget accounting* /
-    *Result block*: `sync_cycles`/`ship_cycles`/`final_phase_rounds` are
-    all "cumulative, never reset") -- a unit's total fix-cycle spend is a
+    review/scan pass, not a resume). The fix budget is never reset mid-PR
+    (`sync_cycles`/`ship_cycles`/`final_phase_rounds` are all cumulative)
+    -- a unit's total fix-cycle spend is a
     hard ceiling for one whole INVOCATION, not per substantive-resync
     attempt. (Across invocations it resets -- `ledger.reset_allowances()`,
     which is a different question from this one: "per round" is what the
@@ -3267,10 +3259,8 @@ def run_pr_cycle(
     fresh `progress`), but passes the just-finished cycle's own `budget`
     back in here so the shared pool keeps draining across attempts instead
     of refilling to 16 on every resync -- see `docs/ARCHITECTURE.md` §3.23
-    for the incident this closes (a reasona-only divergence from
-    dev-ralf: clearing the whole ledger checkpoint to force a fresh review
-    also reset the budget as a side effect, which dev-ralf's design never
-    permits).
+    for the incident this closes (clearing the whole ledger checkpoint to
+    force a fresh review also reset the budget as a side effect).
     """
     workdir = Path(workdir)
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
@@ -3365,9 +3355,9 @@ def run_pr_cycle(
     progress = ledger.load_progress(log_workdir, plan_name, stage_name) if plan_name else None
 
     recurrence = _recurrence_from_progress(progress, files=files, section=pr_section)
-    # ONE shared pool across review, scan, final, sync and ship -- worker.md
-    # -> *Fix budget*: "review, scan, /gh-pr retries, final-audit, sync, ship
-    # fixes are ALL drawn from the same pool." `FixBudget` already tracks all
+    # ONE shared pool across review, scan, final, sync and ship: review,
+    # scan, PR-creation retries, final-audit, sync and ship fixes are ALL
+    # drawn from the same pool. `FixBudget` already tracks all
     # five stages' per-stage caps plus one shared `total_used`; the review
     # and scan loops below both spend against the SAME instance, not two
     # separate `FixBudget()`s, so `MAX_TOTAL_FIX_CYCLES` actually bounds the
@@ -3806,7 +3796,7 @@ def run_pr_cycle(
         )
 
     try:
-        # --- Review cycles, max 8 -- worker.md -> *Develop & review* ---
+        # --- Review cycles, max 8 ---
         # `while not resuming_into_scan` -- when resuming into the scan
         # phase, review already reached a "pass" decision in the
         # interrupted run (that's the only way `phase` ever advances past
@@ -4045,7 +4035,7 @@ def run_pr_cycle(
                 )
             else:
                 # FULL route: every reviewer in `resolved["review_all"]`
-                # (>=1, `--review` is dev-ralf's one repeatable role flag)
+                # (>=1, `--review` is the one repeatable role flag)
                 # dispatches against the SAME prompt, CONCURRENTLY (PR 9;
                 # `_dispatch_reviewer_set()` fans them out through a thread
                 # pool and waits for the whole batch before returning) --
@@ -4102,14 +4092,13 @@ def run_pr_cycle(
                     role="review", cycle=cycle, review_result=merged_result,
                     raw_output_path=dispatched[0][0].raw_output_path,
                 )
-                # worker.md's other two escalation triggers (the third,
+                # The other two escalation triggers (the third,
                 # `observed_recurrence`, is `recurrence`'s own `survived`
                 # count below): `cross_reviewer_convergence` (>=2
                 # independently dispatched reviewers named the SAME key
                 # THIS cycle -- empty with a single reviewer, correctly)
-                # and `scope_exceeded` (worker.md: "`recheck_route == full`
-                # -- the fix diff spilled outside the files the findings
-                # named"). Tested on `route` DIRECTLY, never on "we are in
+                # and `scope_exceeded` (the recheck route is FULL: the fix
+                # diff spilled outside the files the findings named). Tested on `route` DIRECTLY, never on "we are in
                 # the FULL dispatch branch": `bounded` is also False when a
                 # profile ships no `recheck.md`, in which case a genuinely
                 # BOUNDED route still lands here -- reading the branch
@@ -4120,9 +4109,8 @@ def run_pr_cycle(
                 # `FULL_TESTS_DOCS` is a full review that is not
                 # `scope_exceeded`: the fix only added tests or swept
                 # documents, as its prompt asks (§3.270).
-                # Only a route read from a fix's diff (`route_from_fix`);
-                # worker.md likewise computes the route only "before EVERY
-                # review cycle after cycle 1".
+                # Only a route read from a fix's diff (`route_from_fix`):
+                # the route exists only for review cycles after cycle 1.
                 convergent = convergent_keys(*(r.review_result for r, _ in dispatched))
                 scope_exceeded = route_from_fix and route == "FULL"
             # EVERY cycle, before evaluate(): a key only counts as having
@@ -4332,7 +4320,7 @@ def run_pr_cycle(
             _snapshot(phase="scan", review_cycle=review_cycles_used, route=route,
                       pending_confirm=[], scan_cycle=0, scope_suffix="")
 
-        # --- Bug + compliance scan, parallel, max 8 -- worker.md -> *Pipeline* ---
+        # --- Bug + compliance scan, parallel, max 8 ---
         # "target-bugbot only when the PR changes code -- no source path in
         # pr_files (docs/config-only) -> skip it, bug_verdict = SKIPPED."
         # compliance ALWAYS runs regardless. Both profile texts resolved
@@ -4451,18 +4439,14 @@ def run_pr_cycle(
                 )
                 for position, (label, model) in enumerate(_number_bugbot_elements(bugbots), start=1)
             ]
-            # worker.md scopes the *Incomplete evidence* re-query to
-            # review only -- its own bugbot/compliance are external
-            # skills with a KV wire shape that never carries
-            # contract/scenario/fix at all ("not a bug to work around
-            # here"). This project's own `rust-dev` profile asks
+            # A bugbot/compliance role delegated to an external skill
+            # answers in a KV wire shape that never carries
+            # contract/scenario/fix at all. This project's own `rust-dev` profile asks
             # bugbot/compliance for the SAME `||` text contract as
             # review (parse_role_output()'s own docstring: "the wire
             # shape is a property of the PROMPT, not the role"), so
-            # unlike dev-ralf's scan stage, this one CAN produce an
-            # incomplete MUST_FIX -- applying the same correction round
-            # here (`corrected_as`) is the faithful adaptation, not an
-            # extension beyond worker.md's intent.
+            # this scan stage CAN produce an incomplete MUST_FIX, and
+            # it gets the same correction round as review (`corrected_as`).
             scan_entries.append(_BatchEntry(
                 role="compliance", label="compliance", model=models["compliance"],
                 prompt=compliance_prompt + scope_suffix,
@@ -4536,11 +4520,10 @@ def run_pr_cycle(
             merged = _demote_pr_meta(
                 "scan", cycle, merge(*(r.review_result for r, _ in scanned), *command_results),
             )
-            # worker.md's *Merge scans & fix loop*: "the SAME
-            # `finding_merge.py merge` call as reviewers, with
-            # `bugbot`/`compliance` as the reviewer ids ... recompute
-            # recheck route + escalation decision (same tools, same rules
-            # as review)" -- so the two scanners agreeing on one key IS
+            # Scan results merge through the same call as reviewers', with
+            # `bugbot`/`compliance` as the reviewer ids, and the recheck
+            # route and escalation decision follow the same rules as
+            # review -- so the two scanners agreeing on one key IS
             # `cross_reviewer_convergence` here, exactly as two reviewers
             # agreeing is in the review stage. Empty when bugbot did not
             # run (docs-only, `_is_docs_only`): a single scanner cannot

@@ -1,5 +1,5 @@
-"""The dev<->review(s) convergence loop -- port of plan-ralf's SKILL.md
-"The loop" + "Convergence & escalation policy" + "State & recovery".
+"""The dev<->review(s) convergence loop: the loop itself, its convergence
+and escalation policy, and its state and recovery.
 
 Every role dispatch goes through the module-level `dispatch_role()`
 function so tests can `monkeypatch.setattr(orchestrate, "dispatch_role",
@@ -7,7 +7,7 @@ fake)` and exercise the pure state-machine logic without any real agent
 CLI installed or running -- the same pattern reasona's own
 `pr_cycle.py`/`final_phase.py` tests use against injected `run_role_fn`s.
 
-Escalation policy (SKILL.md table), and where each is detected here:
+Escalation policy, and where each mode is detected here:
 
 | Mode                          | Detected by                                          |
 |--------------------------------|------------------------------------------------------|
@@ -25,10 +25,10 @@ Escalation policy (SKILL.md table), and where each is detected here:
 |                                 | demoted finding is invisible to convergence, not to    |
 |                                 | the treadmill detector.                                |
 
-Escalation drop (SKILL.md policy A) reads the UNION of two sources -- the
+Escalation drop reads the UNION of two sources -- the
 plan file's own `## Open decisions (human)` `[sig: ...]` tags (the durable
-truth per SKILL.md "State & recovery": "the plan file itself... its
-`## Open decisions (human)` section also carries the escalated keys") AND
+truth: the plan file's `## Open decisions (human)` section also carries
+the escalated keys) AND
 `state.escalated_keys` (this run's own record, populated from the dev's
 self-reported `ESCALATED:` field). Reading the plan file directly means a
 lost/corrupt `state.json` does not resurrect an already-escalated finding,
@@ -68,9 +68,8 @@ from reasona.plan.roles import DevResult, Finding, ReviewResult
 # Every cap and timeout this module runs under is a `refine_plan:` key
 # resolved through `_limit()`, never a constant here: the per-role dispatch
 # budget (`dev_dispatch_timeout_s` for `dev`, `review_dispatch_timeout_s`
-# for `plan_reviewer` -- plan-ralf's own `reference/dispatch.md` raised the
-# first 1800s -> 3600s on `rationale.md`'s measurement of dev peaking at
-# 1423s), the FORMAT_GATE fix cap (`format_fixes`), the INCONCLUSIVE
+# for `plan_reviewer` -- dev's is 3600s rather than 1800s after a
+# measured dev dispatch peaked at 1423s), the FORMAT_GATE fix cap (`format_fixes`), the INCONCLUSIVE
 # retry budget (`inconclusive_attempts`) and `run()`'s own loop cap
 # (`cycles`). Their defaults live once, in `config_file.REFINE_PLAN_DEFAULTS`.
 
@@ -167,7 +166,7 @@ def _limit(paths: "RunPaths", name: str) -> int:
 
 def _dispatch_attempts(paths: "RunPaths") -> int:
     """How many times ONE dispatch (or one guard-checked step) may be tried
-    in total -- `refine_plan.inconclusive_attempts`, worker.md:129's
+    in total -- `refine_plan.inconclusive_attempts`, the
     three-attempt rule. Resolved at each loop's ENTRY, not per attempt: a
     budget the loop is already spending cannot shrink out from under the
     attempt in flight."""
@@ -184,7 +183,7 @@ def _cycle_cap(paths: "RunPaths", pinned: int | None) -> int:
 
 
 class AbortRun(Exception):
-    """A hard blocker (SKILL.md "Errors" table) -- caught in `run()`."""
+    """A hard blocker -- caught in `run()`."""
 
 
 class AtCapacity(AbortRun):
@@ -594,7 +593,7 @@ def dispatch_role(
     NEXT `dispatch_role()` call for this role is what actually recovers,
     resolving a fresh session because the entry is already gone.
 
-    Retry is THIS call site's own policy (worker.md:129, PR 6), and the
+    Retry is THIS call site's own policy (PR 6), and the
     only one in the project. A retry is only correct once the failure has
     been classified, and the classification (`agent_dispatch.DispatchKind`,
     PR 4) only exists after one dispatch has actually run -- so the loop
@@ -605,12 +604,12 @@ def dispatch_role(
     Each attempt goes through the SAME `DispatchTracker`, keyed by
     `label`, so the per-role consecutive-empty streak
     `agent_dispatch.classify_dispatch()` tracks actually accumulates
-    across this role's own retries -- worker.md's "2nd consecutive empty"
+    across this role's own retries -- the "2nd consecutive empty"
     trigger needs to see two attempts of the SAME dispatch, not two
     independently-reset ones.
 
     A `MODEL_UNAVAILABLE` classification -- an exhaustion/auth marker, or a
-    2nd consecutive empty/garbled dispatch on this role -- is worker.md's
+    2nd consecutive empty/garbled dispatch on this role -- is a
     HARD BLOCKER: it stops the loop at once (never spending the remaining
     attempts against a dead credential) and raises `AbortRun` naming the
     role, the resolved spec, and the marker's own verbatim text. The model
@@ -1087,11 +1086,11 @@ def _remove_reviewer_worktree(paths: RunPaths, wt: Path) -> None:
 def _require_conclusive_dev(
     dr: DevResult, *, dev_model: ResolvedModel, what: str, text: str, attempts: int,
 ) -> None:
-    """worker.md:129: exhausting `dispatch_role()`'s own retries without a
+    """Exhausting `dispatch_role()`'s own retries without a
     readable RESULT block aborts as INCONCLUSIVE, never as a plain RESULT
     FAIL -- the dev never actually answered, so there is no CHANGES text to
-    read and no fix cycle worth spending on it (worker.md:113: "do NOT
-    dispatch dev; retry the inconclusive role(s)"). Raised BEFORE the
+    read and no fix cycle worth spending on it (an inconclusive
+    gate never dispatches dev). Raised BEFORE the
     RESULT-FAIL retry-once branch below, since `dispatch_role()` already
     spent all of them -- retrying again here would silently double that
     bound. `attempts` names how many that was, so the message reports the
@@ -1246,7 +1245,7 @@ def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
     dr = roles.parse_dev_result(text)
     _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
     if dr.result != "PASS":
-        # SKILL.md "Errors": consolidation RESULT FAIL -- re-dispatch once, same as any dev-fix failure.
+        # Consolidation RESULT FAIL -- re-dispatch once, same as any dev-fix failure.
         text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=0, phase="main", session_role=DEV_SESSION_ROLE)
         dr = roles.parse_dev_result(text)
         _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
@@ -1334,8 +1333,8 @@ def _parse_finding(line: str, reviewer_idx: int | None) -> Finding:
 
 
 def _advisory_findings(paths: RunPaths) -> list[Finding]:
-    """SKILL.md FORMAT_GATE: advisories are "candidates for the next
-    DEV_FIX", never a violation -- appended to the dev's blocking list
+    """Format-gate advisories are candidates for the next
+    DEV_FIX, never a violation -- appended to the dev's blocking list
     tagged ADVISORY (never counted toward the verdict, never logged to
     `cycles.jsonl`) so the dev has the chance to fold in a free re-scope
     without a human having to read the Report first."""
@@ -1454,12 +1453,9 @@ def review_all(
             f"{guard_result.detail}"
         )
 
-    # worker.md:113 escalates rather than relaxes here: "gate=INCONCLUSIVE
-    # -> do NOT dispatch dev; retry the inconclusive role(s)." dev-ralf's own
-    # Design-note history for this PR records that "retry once, then proceed
-    # on whichever reviewers answered" was the FIRST answer and was
-    # explicitly rejected once worker.md:113 was read; the confirmed rule is
-    # halt, not relax. `dispatch_role()` already spent every retry attempt
+    # Halt rather than relax here: an INCONCLUSIVE gate never dispatches
+    # dev. "Retry once, then proceed on whichever reviewers answered" was
+    # rejected; the rule is halt, not relax. `dispatch_role()` already spent every retry attempt
     # on each reviewer before returning, so there is nothing left to retry
     # here -- but proceeding on a partial answer set is exactly as wrong as
     # proceeding on none: a still-INCONCLUSIVE reviewer's RESULT block can
@@ -1605,7 +1601,7 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
     r = roles.parse_review_result(text)
     if r.role_status is roles.RoleStatus.INCONCLUSIVE:
         # No reviewer set to fall back to here (final review is single-
-        # dispatch) -- worker.md:129's exhausted-retries case aborts outright.
+        # dispatch) -- exhausted retries abort outright.
         raise AbortRun(
             f"plan_reviewer INCONCLUSIVE after {attempts} attempts at "
             f"{_spec(final_model)}: final review produced no readable RESULT block -- {text}"
@@ -1635,7 +1631,7 @@ _SIG_TAG = re.compile(r"\[sig:\s*([^\]]+)\]")
 
 def _plan_escalated_keys(paths: RunPaths) -> set[str]:
     """The plan file's OWN `## Open decisions (human)` `[sig: ...]` tags --
-    the durable half of escalation drop (SKILL.md "State & recovery" ①).
+    the durable half of escalation drop.
     Read fresh every cycle rather than trusted from `state.json` alone, so
     a lost/corrupt state file does not resurrect an already-escalated
     finding, and a dev that writes the Open-decisions entry but forgets the
@@ -1695,7 +1691,7 @@ def _tag_recurrence(
 
 
 def _collapse_codedepth(findings: list[Finding]) -> list[Finding]:
-    """SKILL.md: at `boundary_reached`, collapse ALL remaining repo-scoped
+    """At `boundary_reached`, collapse ALL remaining repo-scoped
     BLOCKING into ONE deferral entry instead of fixing each individually.
     A `REGRESSION` finding is not code detail: it stays blocking (§3.286)
     and reaches dev as itself."""
@@ -1853,12 +1849,10 @@ def _drive_format_gate(
     paths: RunPaths, dev_model: ResolvedModel, cycle: int, *, max_attempts: int,
     from_final_review: bool = False, pass_number: int | None = None,
 ) -> tuple[dict, tuple[str, ...]]:
-    """Bound format-only fixes to `max_attempts` (SKILL.md FORMAT_GATE,
-    `refine_plan.format_fixes`) -- and, within EACH attempt, retry a
-    dev RESULT FAIL once
-    before giving up (SKILL.md "Errors": "Dev returns RESULT FAIL ->
-    re-dispatch once; still FAIL -> ABORT" applies to every dev dispatch,
-    format-only fixes included). Raises `AbortRun` directly rather than
+    """Bound format-only fixes to `max_attempts`
+    (`refine_plan.format_fixes`) -- and, within EACH attempt, retry a
+    dev RESULT FAIL once before giving up (still FAIL aborts; this
+    applies to every dev dispatch, format-only fixes included). Raises `AbortRun` directly rather than
     returning a boolean -- both failure modes (dev can't apply a fix; the
     gate still fails after `max_attempts`) are hard blockers with no
     further recovery inside this function.
@@ -1929,7 +1923,7 @@ def _is_draft_too_empty(plan_file: Path) -> bool:
 
 
 def _maybe_consolidate(paths: RunPaths, st: state_mod.State, dev_model: ResolvedModel) -> tuple[str, ...]:
-    """SKILL.md "Consolidation on resume": `cycle` outranks a disagreeing
+    """Consolidation on resume: `cycle` outranks a disagreeing
     `consolidated` flag -- a non-zero cycle is positive evidence the pass
     already completed and only the flag write was lost.
 
@@ -2218,7 +2212,7 @@ def run(
 
     try:
         # Setup: one format-only fix before the first REVIEW_ALL, only when
-        # the draft itself starts non-compliant (SKILL.md "Setup (once)").
+        # the draft itself starts non-compliant.
         if st.cycle == 0 and not st.consolidated:
             report = format_gate.gate(str(paths.plan_file), str(paths.worktree))
             if report["verdict"] != "PASS":
@@ -2457,7 +2451,7 @@ def run(
                     console.report(paths.plan_name, "substantive fix during final-audit -- back to review phase")
                 # mechanical (or n/a) -> stays "final": re-invoke on the
                 # SAME pass counter's own confirm+regression mode, skipping
-                # the review phase entirely (SKILL.md FINAL_REVIEW).
+                # the review phase entirely.
                 state_mod.save(st, paths.state_path)
 
         console.report(paths.plan_name, f"INCOMPLETE -- max_cycles ({st.max_cycles}) exhausted while still {st.verdict or 'FAIL'}")

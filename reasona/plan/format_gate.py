@@ -1,4 +1,4 @@
-"""Deterministic format gate -- Python port of plan-ralf's `tools/format_gate.sh`.
+"""Deterministic format gate.
 
 Two plan-scoped checks, both run every time the dev revises `plan_file`:
 

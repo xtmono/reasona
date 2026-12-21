@@ -419,7 +419,7 @@ def test_remove_run_worktree_removes_only_the_given_segment(tmp_path):
 
 
 def test_remove_unit_worktree_reaps_leftover_processes_before_removal(tmp_path, monkeypatch):
-    """B-6-3: worker.md's post-merge cleanup kills anything still running
+    """B-6-3: post-merge cleanup kills anything still running
     inside the worktree BEFORE `git worktree remove`, needed once a local
     CI command (`ci_gate.py`) can leave a build/test child process
     behind. The pattern must carry a trailing `/` -- a bare path also

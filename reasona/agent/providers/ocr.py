@@ -30,8 +30,7 @@ Plain stdout, no PTY, no `--merge-logs` -- nothing goes to stderr.
 `extract_result` strips only the runner's own done-marker line; what remains
 is the single JSON object `ocr` printed.
 
-No session concept (`supports_session = False`, like the sources' own
-exemption): a stateless tool that re-diffs `origin/main..HEAD` on every
+No session concept (`supports_session = False`): a stateless tool that re-diffs `origin/main..HEAD` on every
 dispatch has no conversation to resume, so a `session_id` here is a caller
 error -- the same way `effort` is silently ignored above but a `session_id`
 is not, since a dropped effort changes nothing observable while a dropped

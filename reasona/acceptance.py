@@ -1,7 +1,7 @@
 """Executable acceptance criteria -- turning "a reviewer asserts the PR is
 complete" into "the process executes completeness".
 
-**The failure this addresses.** dev-ralf's plan format already requires
+**The failure this addresses.** The plan format requires
 "Tests (positive + negative)" in every PR section, but as PROSE. A reviewer
 confirms such an item EXISTS; nothing confirms it RUNS, or that what it
 asserts is the thing the plan promised. The observed consequence is a merged
@@ -45,15 +45,15 @@ never "was the right thing stated".
 A gate that reports "7 of 9 passed" invites the same judgment call it was
 built to remove.
 
-**This is opt-in per plan unit, unlike dev-ralf's `make ci`/`cargo test`
-gate, which runs unconditionally for any source-touching change.** A unit
+**This is opt-in per plan unit: reasona runs no `make ci`/`cargo test`
+gate unconditionally for a source-touching change.** A unit
 that declares no `acceptance:` at all passes this axis WITH A WARNING, not
 a failure (`ship_gate._acceptance_outcome()`) -- so a plan that never
 writes an `acceptance:` block gets zero build/test verification anywhere
 in reasona's pipeline, silently. Every PR unit whose `files:` touch
 source should declare at least one criterion running this repo's own
 build/test entry point (`cargo test`, `make ci`, `pytest`, ...) to get
-behavior equivalent to dev-ralf's unconditional gate -- see
+an unconditional build/test gate in effect -- see
 docs/ARCHITECTURE.md §3.7.3 for the fuller argument. This is a requirement
 on the plan document itself; reasona has no plan-generation step of
 its own to enforce it at.

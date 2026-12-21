@@ -59,14 +59,11 @@ DEV_SHAPED_ROLES = role_preamble.DEV_ROLES
 #: every cycle.
 FINAL_AUDIT_ROLE = "final_audit"
 
-# dev-ralf's own per-role dispatch timeouts (`reference/dispatch.md`): dev
-# 3600s (60 min, including an escalated dev-shaped fix cycle), every other
-# role (review/recheck/bugbot/compliance/final_audit) 1800s (30 min).
-# Review-shaped roles were raised from 900s to 1200s here first, on
-# observed review dispatches timing out under 900s; dev-ralf made the same change upstream the same
-# day (`1edd066`), so the two agreed again rather than this being a local
-# divergence -- dev-ralf then raised it again, 1200s -> 1800s (`fc8b4f1`),
-# ported here unchanged for the same reason.
+# Per-role dispatch timeouts: dev 3600s (60 min, including an escalated
+# dev-shaped fix cycle), every other role (review/recheck/bugbot/
+# compliance/final_audit) 1800s (30 min). Review-shaped roles were raised
+# from 900s to 1200s, then to 1800s, on observed review dispatches timing
+# out under the lower budgets.
 #
 # Now also `config_file.RUN_PLAN_DEFAULTS["dev_dispatch_timeout_s"]`/
 # `["review_dispatch_timeout_s"]` -- these two module constants are only
@@ -80,7 +77,7 @@ ROLE_DISPATCH_TIMEOUT_SECONDS = 1800
 DEV_ROLE_DISPATCH_TIMEOUT_SECONDS = 3600
 
 
-#: `worker.md:129`: "short backoff between" repeated attempts on the same
+#: A short backoff between repeated attempts on the same
 #: role/diff. A module constant, not a per-call argument -- no caller has
 #: a reason to dispatch against a rate limit any faster or slower than
 #: another. Read by `plan.orchestrate`'s dispatch loop, which is where
@@ -107,8 +104,7 @@ def role_dispatch_timeout(role: str, limits: dict | None = None) -> int:
 
 
 class DispatchKind(str, Enum):
-    """The source's three-way split for a dispatch outcome (`worker.md`'s
-    own failure-contract table), collapsed to what this module -- which
+    """A three-way split for a dispatch outcome, collapsed to what this module -- which
     only ever sees the raw process result and its log, never a role's
     parsed RESULT block -- can actually determine on its own:
 
@@ -163,7 +159,7 @@ def _http_status_pattern(code: str) -> re.Pattern[str]:
     )
 
 
-#: The exhaustion/auth markers `worker.md` names, verbatim, less the two
+#: The exhaustion/auth markers, verbatim, less the two
 #: `claude` overage-field strings that `Provider.structured_marker()` now
 #: covers (`docs/ARCHITECTURE.md` §3.161), scanned case-insensitively
 #: against the raw log `run_role()` already writes. That log carries the
@@ -243,8 +239,8 @@ class DispatchClassification:
     #: The evidence for `MODEL_UNAVAILABLE` via either path, and `None` for
     #: every other trigger (missing output, an essentially-empty log, two
     #: consecutive empties): there is nothing to quote there. Via the marker
-    #: scan it is the matched text, verbatim -- `worker.md` requires the
-    #: surfaced error to be the tool's own words. Via
+    #: scan it is the matched text, verbatim -- the surfaced error
+    #: must be the tool's own words. Via
     #: `Provider.structured_marker()` it names the field and the value the
     #: CLI wrote (`rate_limit_info.status=rejected`), not a matched phrase.
     marker: str | None = None
@@ -315,7 +311,7 @@ def _scan_target(log_text: str, provider: Provider | None) -> str:
 
 
 def _empty_kind(count: int) -> DispatchKind:
-    """`worker.md`'s own second trigger: a role's empty/unparseable
+    """The second MODEL_UNAVAILABLE trigger: a role's empty/unparseable
     streak is TRANSIENT on the first dispatch and MODEL_UNAVAILABLE from
     the second consecutive one on -- shared by every path that feeds the
     same streak (a missing log, an essentially-empty one).
@@ -346,11 +342,10 @@ def _classify_log_text(
         exhausted = marker is not None and exhaustion.is_exhaustion(marker)
     if marker is not None:
         # An exhaustion/auth marker, structured or matched text, is its own
-        # immediate, independent signal (`worker.md`'s credit/quota/auth
-        # row) -- distinct from the empty/unparseable streak below, so it
-        # neither advances nor resets that counter. A log carrying a marker
-        # also has real content, so it was never "empty" in that row's own
-        # sense.
+        # immediate, independent signal (credit/quota/auth exhaustion) --
+        # distinct from the empty/unparseable streak below, so it neither
+        # advances nor resets that counter. A log carrying a marker also has
+        # real content, so it was never "empty" in that streak's sense.
         return DispatchClassification(
             DispatchKind.MODEL_UNAVAILABLE, marker=marker, exhausted=exhausted, at_capacity=at_capacity,
         )
@@ -704,8 +699,7 @@ def resolve_session(
     call site before this parameter existed -- the dev half's own session
     scope is the unit's worktree, so there the two happen to coincide.
 
-    Exempt from `session_store` and from warming entirely, per the sources'
-    own exemptions: `role == FINAL_AUDIT_ROLE` (always a fresh session) and
+    Exempt from `session_store` and from warming entirely: `role == FINAL_AUDIT_ROLE` (always a fresh session) and
     any provider declaring `supports_session = False` (`ocr`). Both return
     the empty `SessionResolution` without touching the store at all.
 

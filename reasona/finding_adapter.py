@@ -1,6 +1,6 @@
 """Deterministic text-contract adapter for reviewer output.
 
-Parses the reviewer text contract (dev-ralf-renewal §3.4 / §4):
+Parses the reviewer text contract:
 
     MUST_FIX:
     - [CRITICAL] src/session.rs:142 rotate_token
@@ -72,7 +72,7 @@ class Severity(str, Enum):
 
 
 class RoleStatus(str, Enum):
-    """Verification-execution status. Never a code finding (dev-ralf-renewal §6).
+    """Verification-execution status. Never a code finding.
 
     `SESSION_LOST` -- the dispatch produced no usable result AND a
     post-failure probe (`reasona.agent.dispatch.probe_and_drop_session()`)
@@ -92,7 +92,7 @@ class RoleStatus(str, Enum):
 
 
 # OCR's existing severity mapping is reused verbatim -- it already coincides
-# with the four-tier scheme (dev-ralf-renewal-claude.md §3.4).
+# with the four-tier scheme.
 _OCR_SEVERITY_TO_DISPOSITION = {
     "critical": (Disposition.MUST_FIX, Severity.CRITICAL),
     "high": (Disposition.MUST_FIX, Severity.HIGH),
@@ -120,8 +120,7 @@ class Finding:
         """Stable identity: path + symbol + normalized description.
 
         Line numbers are excluded on purpose -- a fix commit shifts them,
-        and doing otherwise makes recurrence detection spuriously blind
-        (dev-ralf-renewal §5 / dev-ralf-renewal-claude.md §3.5).
+        and doing otherwise makes recurrence detection spuriously blind.
         """
         desc = self.contract or self.note or ""
         norm = re.sub(r"\s+", " ", desc.strip().lower())
@@ -129,7 +128,7 @@ class Finding:
         return hashlib.sha256("||".join(parts).encode("utf-8")).hexdigest()[:16]
 
     def location(self) -> str:
-        """`path::symbol` only -- dev-ralf `finding_merge.py`'s convergence
+        """`path::symbol` only -- the convergence
         grouping key, deliberately narrower than `key()`. Two independent
         reviewers describing the SAME real defect in different words share
         a location but not a `key()` (which folds the description text in);
@@ -180,8 +179,7 @@ MISSING_BLOCK_CAUSE = (
 class VerdictMismatch(str, Enum):
     """How a role's own `VERDICT` line disagreed with its sections.
 
-    Section membership is authoritative and stays so (dev-ralf-renewal-
-    claude.md §3.4) -- this records what the role CLAIMED alongside it,
+    Section membership is authoritative and stays so -- this records what the role CLAIMED alongside it,
     because the two directions of the disagreement call for opposite
     responses and a single boolean could not tell them apart.
 
@@ -228,7 +226,7 @@ class ReviewResult:
         return [f for f in self.findings if f.disposition is Disposition.ADVISORY]
 
     def gate(self) -> str:
-        """Deterministic gate -- dev-ralf-renewal-claude.md §3.2.
+        """Deterministic gate.
 
         The model never declares this. It is computed, always, from the
         parsed section membership.
@@ -352,7 +350,7 @@ def _verdict_mismatch(verdict_tail: str | None, section_says_fail: bool) -> Verd
 
 
 def parse_text_contract(text: str) -> ReviewResult:
-    """Parse the ``||``-delimited text contract (dev-ralf-renewal-claude.md §3.4).
+    """Parse the ``||``-delimited text contract.
 
     Never uses a secondary LLM to extract structure -- deterministic only.
     A v1 fallback (bare ``BLOCKING``/``NON_BLOCKING`` + trailing ``VERDICT``,
@@ -439,7 +437,7 @@ def parse_text_contract(text: str) -> ReviewResult:
     verdict_tail = verdict_match.group(1) if verdict_match else None
 
     # Section membership is authoritative; a VERDICT that disagrees is logged,
-    # never trusted (dev-ralf-renewal-claude.md §3.4).
+    # never trusted.
     section_says_fail = any(f.disposition is Disposition.MUST_FIX for f in findings)
     mismatch = _verdict_mismatch(verdict_tail, section_says_fail)
 
@@ -457,8 +455,7 @@ _KV_NON_BLOCKING_RE = re.compile(r"^NON_BLOCKING_JSON=(.*)$", re.MULTILINE)
 
 
 def parse_kv_contract(text: str) -> ReviewResult:
-    """Parse an external skill's own KV wire shape (worker.md -> *Role I/O*:
-    dev-ralf's ``finding_adapter.py --input kv`` mode) -- the
+    """Parse an external skill's own KV wire shape -- the
     ``=== <skill> RESULT ===`` ... ``=== END ===`` block that external
     review skills (``ext-bugbot``/``ext-review``) emit:
 
@@ -480,8 +477,8 @@ def parse_kv_contract(text: str) -> ReviewResult:
     text-contract fallback finding is.
 
     A block missing BOTH ``BLOCKING_JSON`` and ``NON_BLOCKING_JSON`` is a
-    parse failure, not "zero findings" -- worker.md -> *RESULT parsing*:
-    "Missing block: ext-bugbot/ext-review -> cycle FAIL". Returned as
+    parse failure, not "zero findings": a missing block from
+    ext-bugbot/ext-review fails the cycle. Returned as
     ``role_status=ERROR`` so the caller retries the dispatch rather than
     silently recording a clean pass.
     """
@@ -568,18 +565,15 @@ def parse_kv_contract(text: str) -> ReviewResult:
 def parse_ocr_result(payload: dict) -> ReviewResult:
     """Normalize OCR's JSON (``{status, comments[], failed[]}``) directly.
 
-    worker.md -> *`ocr` reviewers*: any non-empty ``failed[]`` is a
-    verification failure (INCONCLUSIVE), never a synthetic finding -- this
-    was the actual bug in the pre-renewal contract (dev-ralf-renewal-claude.md
-    §1.3).
+    Any non-empty ``failed[]`` is a verification failure (INCONCLUSIVE),
+    never a synthetic finding -- a failed verification says nothing about
+    the code.
 
     Only ``failed[]`` gates INCONCLUSIVE -- the top-level ``status`` string
     is NOT checked against a fixed value like ``"success"``. ocr has been
     observed returning ``"complete"`` on a clean run with an empty
     ``failed[]``; gating on an exact ``status`` string would misclassify
-    that as INCONCLUSIVE and discard real findings (2026-08-27, cross-
-    checked against dev-ralf's ``finding_adapter.py`` hitting the same
-    class of bug).
+    that as INCONCLUSIVE and discard real findings (observed 2026-08-27).
     """
     failed = payload.get("failed") or []
     if failed:
@@ -646,9 +640,9 @@ def prior_location_context(
     `symbol` makes `location()` the whole FILE, which collides far more
     readily. This repo's own 39 matches were all symbol-level, but 15 of
     its 208 MUST_FIX findings carry no symbol at all, so the weaker form
-    is reachable -- and it is the COMMON case in `target-dev-plugins`'
-    corpus, which is why both projects pass the distinction through rather
-    than flattening it.
+    is reachable -- and it was the COMMON case in another repository's
+    findings, which is why the distinction is passed through rather
+    than flattened.
     """
     by_location: dict[str, list[Finding]] = {}
     for f in prior:
@@ -668,7 +662,7 @@ def prior_location_context(
 
 
 def convergent_keys(*results: ReviewResult) -> set[str]:
-    """worker.md's `cross_reviewer_convergence` signal: the set of MUST_FIX
+    """The `cross_reviewer_convergence` signal: the set of MUST_FIX
     keys flagged by >=2 of the given results in the SAME cycle -- >=2
     INDEPENDENTLY dispatched reviewers agreeing on the same `path::symbol`
     LOCATION, cross-model agreement rather than one model's own
@@ -680,8 +674,7 @@ def convergent_keys(*results: ReviewResult) -> set[str]:
     `observed_recurrence` (surviving a prior fix) earns, just triggered by
     cross-reviewer agreement instead of cross-cycle recurrence.
 
-    Grouping is by `Finding.location()` (path+symbol), matching dev-ralf's
-    own `finding_merge.merge_findings()` exactly -- NOT by `Finding.key()`
+    Grouping is by `Finding.location()` (path+symbol) -- NOT by `Finding.key()`
     (which also folds in the description text). Two independent reviewers
     describing one real defect in their own words share a location, not a
     `key()`; grouping by `key()` would demand near-verbatim wording
@@ -914,7 +907,7 @@ def parse_role_output(text: str) -> ReviewResult:
     the parser from the role name (`bugbot`/`compliance` -> KV, everything
     else -> text), which encodes an assumption that is false the moment a
     profile changes: the wire shape is a property of the PROMPT, not the
-    role. dev-ralf's Rust-monorepo profile delegates bugbot to an external
+    role. A profile for a Rust monorepo can delegate bugbot to an external
     skill that emits the KV block; this project's own `rust-dev` profile
     asks for the same `||` text contract as review. Both are legitimate, and
     the role is `bugbot` either way.

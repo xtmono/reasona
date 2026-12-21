@@ -1,14 +1,14 @@
 """opencode CLI provider.
 
-**Never pass `--format json`.** dev-ralf's dispatch.md records an upstream
+**Never pass `--format json`.** It triggers an upstream
 hang (anomalyco/opencode#32506, open and stale): the answer is persisted to
 SQLite and never emitted on stdout, so a dispatch either lingers or times
 out. `kilo`, a fork adopted as a workaround on 2026-08-14, turned out to
 carry the identical defect and was reverted 2026-08-23 -- this project does
 not add `kilo` as a provider for the same reason.
 
-PIPE only -- `--pty` causes a TUI hang on this tool (dispatch.md, same
-section). Progress goes to stderr via `--print-logs`, captured through
+PIPE only -- `--pty` causes a TUI hang on this tool.
+Progress goes to stderr via `--print-logs`, captured through
 `merge_logs=True` and interleaved into the output file as
 `{"type":"log",...}` JSON lines; `extract_result` drops those and keeps the
 rest as the answer text.

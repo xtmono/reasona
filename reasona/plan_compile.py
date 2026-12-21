@@ -1,6 +1,6 @@
-"""Parse and validate a reasona-plan/dev-ralf-style plan document into PR units.
+"""Parse and validate a reasona plan document into PR units.
 
-Ports `dev-ralf/tools/parse_plan.py`'s PR-unit extraction: manifest
+PR-unit extraction: manifest
 parsing, unit filtering, profile-conflict validation, acceptance-file
 writing.
 
@@ -306,9 +306,8 @@ def parse_manifest_units(plan_text: str) -> tuple[list[PRUnit], list[str]]:
     """Manifest-driven extraction -- the authoritative path when a plan
     carries YAML frontmatter.
 
-    dev-ralf's plan format already declares the manifest "authoritative;
-    the scheduler parses ONLY this for structure", but reasona had
-    implemented only the prose fallback. Adding the manifest path here is
+    The plan format declares the manifest "authoritative;
+    the scheduler parses ONLY this for structure". The manifest path is
     also what makes `acceptance:` expressible at all: it is structured data,
     and the prose fallback has nowhere to put it.
 
@@ -366,8 +365,8 @@ def parse_plan_units(plan_text: str) -> list[PRUnit]:
 
     A plan carrying YAML frontmatter is parsed from it (authoritative, and
     the only path that can carry `acceptance:`); a plan without one falls
-    back to `## PR <n>:` heading extraction, the same fallback spec
-    dev-ralf documents. Errors from the manifest path are dropped here --
+    back to `## PR <n>:` heading extraction. Errors from the manifest path
+    are dropped here --
     `parse_manifest_units()` is the entry point for callers that want to
     act on them.
     """
@@ -398,7 +397,7 @@ def parse_plan_units(plan_text: str) -> list[PRUnit]:
             )
         )
     if not units:
-        # No PR markers -- single PR, matches dev-ralf's documented fallback.
+        # No PR markers -- the whole document is a single PR.
         units.append(PRUnit(index="1", title="single unit", section=plan_text.strip()))
     return units
 

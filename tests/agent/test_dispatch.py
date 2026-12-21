@@ -618,8 +618,8 @@ def test_classify_marker_match_preserves_the_logs_own_casing(tmp_path):
 
 
 def test_marker_match_does_not_touch_the_empty_streak_counter(tmp_path):
-    # A marker match (worker.md's credit/quota/auth row) and the
-    # empty-dispatch streak (worker.md's 2nd-consecutive-empty row) are
+    # A marker match (credit/quota/auth exhaustion) and the
+    # empty-dispatch streak (2nd consecutive empty) are
     # different triggers -- a log with real content plus a marker word is
     # not "empty" for the streak's purposes, so it must neither advance
     # nor reset that counter. The streak here still reaches 2 across

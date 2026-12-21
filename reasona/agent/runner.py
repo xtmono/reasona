@@ -1,26 +1,22 @@
 """Run a single external CLI process with a wall-clock timeout.
 
-In-process port of dev-ralf's `tools/run.py`. dev-ralf ships that as a
-standalone script because its orchestrator is an LLM that can only touch
-processes through Bash. reasona's driver is already Python, so this is a
+reasona's driver is Python, so this is a
 plain function call -- there is no reason to add a wrapper process on top of
 the process this already needs to run.
 
 Output model: the raw child output goes ONLY to `outfile`. Nothing is ever
-written to this process's own stdout/stderr -- unlike dev-ralf's `--live`,
-this project has no orchestrator watching a terminal, so there is nothing
-that flag would serve, only an extra branch to test.
+written to this process's own stdout/stderr -- no orchestrator watches a
+terminal, so a live-echo option would serve nothing, only add a branch to test.
 
 Exit codes: the child's own exit code is returned as-is, except:
-  124 -- wall-clock timeout expired (coreutils convention, matches dev-ralf)
+  124 -- wall-clock timeout expired (coreutils convention)
   127 -- the executable could not be found (`FileNotFoundError`), reported as
          a return code so a missing CLI is a normal failure branch for the
          caller instead of an uncaught exception.
 
-Done marker: `=== REASONA-AGENT DONE <rc> ===`, not dev-ralf's
-`=== DEV-RALF DONE <rc> ===`. Both tools can leave logs in the same
-repository, and a shared marker would make it impossible to tell which tool
-wrote a given line.
+Done marker: `=== REASONA-AGENT DONE <rc> ===` names this tool. Other agent
+runners can leave logs in the same repository, and a generic marker would make
+it impossible to tell which tool wrote a given line.
 """
 from __future__ import annotations
 

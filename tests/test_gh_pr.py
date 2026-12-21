@@ -1689,7 +1689,7 @@ def test_repair_issue_and_repair_pr_have_independent_attempt_budgets_in_one_run(
     assert "pr-meta violation" in result.reason
 
 
-# --- find_duplicate_pr (DUP-WORKER guard) ----------------------------------------
+# --- find_duplicate_pr (duplicate-PR guard) --------------------------------------
 
 def test_find_duplicate_pr_finds_an_exact_title_match(tmp_path, monkeypatch):
     def _fake_run(cmd, workdir, **kw):
@@ -2071,7 +2071,7 @@ def test_pr_changed_files_returns_empty_on_malformed_json(tmp_path, monkeypatch)
 # --- run_gh_pr composition -------------------------------------------------------
 
 def test_run_gh_pr_refuses_to_create_a_duplicate(tmp_path, monkeypatch):
-    """worker.md's DUP-WORKER guard: a sibling already has this unit's
+    """Duplicate-PR guard: a sibling already has this unit's
     exact title open -- do not create a second issue or PR."""
     def _fake_run(cmd, workdir, **kw):
         if cmd[:3] == ["gh", "pr", "list"]:
@@ -2491,7 +2491,7 @@ def test_the_full_ci_failure_that_refuses_a_pr_is_kept_whole(tmp_path, monkeypat
 
 
 def test_run_gh_pr_refuses_to_create_a_pr_when_full_ci_fails(tmp_path, monkeypatch):
-    """B-5: worker.md §4 -- a full CI failure blocks PR creation outright,
+    """B-5: a full CI failure blocks PR creation outright,
     never opening a PR whose accumulated commits do not build/test clean."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
@@ -2943,7 +2943,7 @@ def test_a_full_ci_failure_with_no_budget_object_blocks_as_before(tmp_path, monk
 def test_run_gh_pr_uses_ci_doc_instead_of_ci_full_when_the_live_diff_is_markdown_only(tmp_path, monkeypatch):
     """A change whose live diff is all markdown has no source to build/test
     -- `ci.doc` gates PR creation in place of `ci.full`, never `ci.full`
-    itself (target-dev-plugins parity: `ci_gate.classify_change()`).
+    itself (`ci_gate.classify_change()`).
     `classify_change()` itself is unit-tested against real git state in
     test_ci_gate.py; mocked here (matching this file's own convention for
     `ci_gate.run_full`) since `tmp_path` is not a real git repo."""
@@ -3537,7 +3537,7 @@ def test_repair_issue_reports_gh_failure(tmp_path, monkeypatch):
 
 
 def test_issue_and_pr_carry_the_same_title(tmp_path, monkeypatch):
-    """One change gets one title (dev-ralf /gh-pr `[ISSUE_TITLE]`)."""
+    """One change gets one title."""
     _stub_shell(monkeypatch)
     seen = {}
     real_create_issue = gh_pr.create_issue
@@ -3557,12 +3557,12 @@ def test_issue_and_pr_carry_the_same_title(tmp_path, monkeypatch):
     assert seen["issue"] == seen["pr"] == "feat: add subtract()"
 
 
-_EM_DASH_REFERENCE = "plan `myplan` — PR 1"  # target-dev-plugins' gh-pr SKILL.md:191
+_EM_DASH_REFERENCE = "plan `myplan` — PR 1"  # another PR tool's em-dash form
 
 
 def test_body_reference_matches_a_sibling_tools_em_dash_line():
-    """`target-dev-plugins` writes this identity line with an em dash, and both
-    tools ship PRs for the same plans into the same repositories. Read
+    """Another PR tool used on the same repositories writes this identity
+    line with an em dash for the same plans. Read
     byte-exactly, that line was not a reference at all."""
     body = f"## Plan reference\n\n{_EM_DASH_REFERENCE}"
     assert gh_pr.body_has_reference(body, gh_pr.plan_unit_reference("myplan", "1"))

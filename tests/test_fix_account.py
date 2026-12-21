@@ -181,7 +181,7 @@ def test_a_real_account_line_survives_alongside_a_summary_block():
 
 
 def test_one_line_accounting_for_several_files_names_all_of_them():
-    """`target-dev-plugins` measured 19 such lines in its own log. Matching on
+    """Another PR pipeline measured 19 such lines in its own log. Matching on
     the first path alone reports every other file on the line as a finding
     dev never mentioned."""
     a, b = _finding(path="crates/audit/envelope.rs"), _finding(path="services/engine/inspect.rs")
@@ -218,9 +218,7 @@ def test_a_keyword_over_prose_is_not_an_account_line():
 
 
 def test_a_bullet_character_no_log_has_shown_yet_is_still_accepted():
-    """`•` appears in neither project's logs. Accepted on `target-dev-plugins`'
-    request and on the principle that put this project's bold marker into
-    that project's reader at zero occurrences there: a reader tuned to the
+    """`•` appears in no log yet. Accepted anyway: a reader tuned to the
     shapes its own corpus happens to contain is tuned to an accident."""
     parsed = fix_account.parse("• fixed: src/a.rs\n• not fixed: src/b.rs -- out of scope\n")
     assert [ln.outcome for ln in parsed.lines] == ["fixed", "not_fixed"]
@@ -229,8 +227,8 @@ def test_a_bullet_character_no_log_has_shown_yet_is_still_accepted():
 def test_the_row_names_which_findings_its_rate_is_over():
     """Two `rejection_rate` values built the same way from different
     populations are not comparable, and nothing in either row said so.
-    `fix_task()` dispatches MUST_FIX only; `target-dev-plugins` asks its dev to
-    account for advisory items too."""
+    `fix_task()` dispatches MUST_FIX only; a pipeline that asks its dev to
+    account for advisory items too counts a different population."""
     assert fix_account.summarize("fixed: src/a.rs\n", [_finding()])["population"] == "must_fix"
 
 

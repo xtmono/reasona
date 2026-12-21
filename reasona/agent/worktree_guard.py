@@ -19,8 +19,8 @@ written to the top-level `workdir`'s log directory by absolute path
 (`pr_cycle.run_role`'s own convention), never inside a unit worktree at
 all -- is never in scope to begin with, guard or no guard.
 
-**Why step scope, not dispatch scope.** A per-dispatch guard (this
-module's own shape before dev-ralf 0.25.0) is correct only while a step's
+**Why step scope, not dispatch scope.** A per-dispatch guard
+is correct only while a step's
 dispatches run strictly sequentially. The moment two read-only roles share
 one worktree concurrently, one role's "after" snapshot contains the
 other's still-running activity, and the first to return would `reset
@@ -34,14 +34,11 @@ per dispatch, and treats every role the step ran as untrusted on a trip --
 "there is no way to attribute a mid-batch write to one of N concurrently-
 running processes sharing the same worktree."
 
-**What happens to the step's own verdict after a revert.** `##
-Open decisions (human)` -> `guard-action` named three options and this
-module originally picked "revert, then classify `ERROR`"; 0.25.0 revises
-that once concurrency is in scope: a tripped step is now classified
-`INCONCLUSIVE`, not `ERROR` -- `ERROR` is `cycle_gate.evaluate()`'s hard
+**What happens to the step's own verdict after a revert.** A tripped step
+is classified `INCONCLUSIVE`, not `ERROR` -- `ERROR` is `cycle_gate.evaluate()`'s hard
 `abort`, but a guard trip is the same "verification did not run" condition
-`INCONCLUSIVE` already covers, and reuses its bounded retry (dev-ralf's own
-`MAX_INCONCLUSIVE_ATTEMPTS`) instead of a fresh, undocumented one.
+`INCONCLUSIVE` already covers, and reuses its bounded retry
+(`MAX_INCONCLUSIVE_ATTEMPTS`) instead of a fresh, undocumented one.
 Exhausting that budget aborts the unit with the step named and the guard's
 own `detail` as the reason.
 """

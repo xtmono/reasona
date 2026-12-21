@@ -1,19 +1,17 @@
 """omp (Oh My Pi) CLI provider.
 
-PIPE mode -- dispatch.md flags `--pty` as untested
-and treats omp as carrying the same TUI-hang risk as `opencode`/`kilo` until
+PIPE mode -- `--pty` is untested on omp, so it is treated as carrying the same TUI-hang risk as `opencode`/`kilo` until
 proven otherwise. No `--merge-logs`: omp writes nothing to stderr.
 
 A run prints one transient `Working...` status line before the final answer;
-`extract_result` drops that line, same as dev-ralf's own `grep -v
-'^Working\\.\\.\\.$'`. `build_command` carries `--resume <session_id>` once a
+`extract_result` drops that line. `build_command` carries `--resume <session_id>` once a
 caller has one to resume (`docs/plans/01-2-session-reuse.md` PR 1); the id
 itself comes from the leading `{"type":"session",...}` event of a warmup
 dispatch, which is PR 2's job to parse.
 
 `build_warmup_command` is its own builder rather than a delegation to
-`build_command` -- the sources' own warmup shape is "one `omp -p --mode
-json` dispatch", and `--mode json` is what puts that leading
+`build_command` -- a warmup is one `omp -p --mode
+json` dispatch, and `--mode json` is what puts that leading
 `{"type":"session",...}` event on stdout in the first place. The cycle
 dispatch never needs it: `extract_result` reads plain text, not that event
 stream, once a session already exists.

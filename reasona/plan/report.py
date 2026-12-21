@@ -1,13 +1,13 @@
-"""SKILL.md "Report" -- rendered at final PASS / a hard blocker / max-cycles.
+"""The refine-plan report -- rendered at final PASS / a hard blocker / max-cycles.
 
 Reads `check_plan.check()`'s `dag` field for the PR execution order rather
-than recomputing waves here (SKILL.md: "A graph traversal has an exact
+than recomputing waves here (a graph traversal has an exact
 answer, and deriving it by reading the manifest is where an off-by-one
-wave slips in unnoticed"), and counts escalation overflow from the
+wave slips in unnoticed), and counts escalation overflow from the
 escalated entries still undecided against `state.total_blocking_raised` --
 ALL BLOCKING raised across the whole run -- never the entry count. A
 well-authored plan can legitimately carry several genuine open decisions
-with zero escalations (plan-ralf's own `reference/rationale.md`, measured:
+with zero escalations (measured on an earlier plan-review tool:
 a clean run had 6 open decisions, 0 escalations); counting raw entries, or
 dividing by them instead of the run's actual BLOCKING volume, would tell
 that plan it "needs re-work" when it does not.

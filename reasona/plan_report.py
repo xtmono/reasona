@@ -1,8 +1,8 @@
 """Plan-level teardown reporting -- what a finished run's plan promised but
 the repo never got, and what its PR units touched beyond what they declared.
 
-Ports the two reporters dev-ralf runs once at *Teardown & final report*
-(`tools/completeness.py` and `tools/scope_report.py`). Both **report and
+Two reporters run once at teardown, `completeness()` and
+`scope_divergence()`. Both **report and
 never block**: they run after every unit has already reached a terminal
 outcome, so there is nothing left for them to gate. reasona had no
 plan-level pass at all before this -- `orchestrate.run_plan()` returned
@@ -10,8 +10,8 @@ straight out of its per-unit loop and the CLI printed a status tally -- so
 a plan that named a symbol nobody implemented, or a unit that edited files
 it never declared, produced no signal anywhere.
 
-**Why plan-level rather than per-PR.** dev-ralf measured the per-PR variant
-and abandoned it: matching each PR's own section names against only that
+**Why plan-level rather than per-PR.** A per-PR variant was measured
+and abandoned: matching each PR's own section names against only that
 PR's diff flagged 19.7% of names with zero real findings, because a plan
 legitimately names things a LATER unit builds. Deferring the same check to
 the whole plan, against the whole repo, dropped that to a 0% noise floor on
@@ -22,9 +22,7 @@ name, anywhere in the repo".
 **Why `changed_files` is captured earlier, not here.** A merged unit's
 worktree is removed by `orchestrate.py` the moment it ships, so its branch
 diff is gone by teardown. `final_phase.capture_changed_files()` records it
-just before the squash-merge and carries it on `TailResult.changed_files`
--- the same ordering constraint worker.md states in its own *Squash merge*
-section.
+just before the squash-merge and carries it on `TailResult.changed_files`.
 """
 
 from __future__ import annotations
@@ -64,8 +62,7 @@ _OTHER_PLAN_NAME_RE = re.compile(r"\bplan\s+\d+(?:-\d+)*\s*§[^`\n]{0,40}`[^`\n]
 # corpus holds repository-relative paths.
 _PARENT_PREFIX_RE = re.compile(r"^(?:\.\.?/)+")
 
-# Extensions worth searching for a promised name. Mirrors dev-ralf
-# `completeness.py`'s CORPUS_EXT.
+# Extensions worth searching for a promised name.
 _CORPUS_EXT = (
     ".rs", ".py", ".go", ".ts", ".tsx", ".js", ".toml", ".yaml", ".yml",
     ".json", ".md", ".sh", ".sql", ".proto",
@@ -83,8 +80,8 @@ def _scoped(path: str) -> bool:
 
 # The plan documents themselves are not evidence that a plan was
 # implemented -- a name appearing only in the plan that promised it is
-# exactly the absence being looked for. dev-ralf hardcodes `docs/plans/`
-# because that is where its plans live; `run-plan` takes a plan file from
+# exactly the absence being looked for. `docs/plans/` is the
+# conventional plan directory, but `run-plan` takes a plan file from
 # anywhere, so the file actually being reported on is excluded BY
 # PATH too (`completeness(..., plan_path=...)`). Without that, a plan kept
 # anywhere else is its own evidence and the report is silently always
@@ -379,9 +376,9 @@ def completeness_many(workdir: str | Path, plans) -> list[CompletenessReport]:
 
 
 def _loose(text: str) -> str:
-    """`generated_by` and `generatedBy` alike -- dev-ralf's allowance for
-    naming drift, measured there as 12% of its identifier absences
-    (`completeness.py`'s `is_present()`)."""
+    """`generated_by` and `generatedBy` alike -- an allowance for naming
+    drift, measured at 12% of identifier absences in one set of plan
+    runs."""
     return re.sub(r"[_\-]", "", text).lower()
 
 
@@ -448,10 +445,7 @@ def _fold_touched_and_declared(
     landed code will race on the same file, and a still-failing/
     retrying unit's diff can still change on its very next cycle, so
     treating that coincidental, unsettled overlap as a real conflict is
-    mostly noise -- `target-dev-plugins`' own `scope_report.py` scopes its
-    equivalent check to `COMPLETED` PRs for the identical reason
-    (`test_only_completed_prs_are_read`), confirmed independently by a
-    peer session the same day. `scope_divergence()`'s per-unit measurement
+    mostly noise. `scope_divergence()`'s per-unit measurement
     stays wide (every unit with `changed_files`, `workdir`/`plan_name`
     fallback included); only the cross-unit conflict dicts gate on
     `shipped`.

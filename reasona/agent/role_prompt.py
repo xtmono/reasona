@@ -5,12 +5,11 @@ it and `pr_cycle`/`plan_compile`/`plan/roles` already pass every dev
 dispatch through it. This module writes the TASK ITSELF -- which plan,
 which PR, which findings.
 
-**One sentence dev-ralf's own `$DEV_PROMPT` carries is deliberately NOT
-ported**: "Your commit bodies ARE the squash message." True for dev-ralf,
-whose builder reads `gh pr view --json commits` bodies directly. False here
+**The dev prompt deliberately does NOT say** "Your commit bodies ARE the
+squash message." That is false here
 -- `gh_pr.generate_pr_summary()` builds the squash `CHANGES` section from a
 `_pr_summary_prompt` LLM call over `git log <base>..HEAD`, never from commit
-bodies directly. Porting the sentence would hand the dev agent a wrong
+bodies directly. Saying it would hand the dev agent a wrong
 causal story. What IS true, and is what these generators say instead: dev's
 commits are `_pr_summary_prompt`'s own input material, so keeping them in
 COMMIT SHAPE keeps that summary accurate.
@@ -100,10 +99,9 @@ def dev_task(
     preamble: `pr_cycle._build_role_description` wraps every role in
     `role_preamble.prefix()` in one place.
 
-    Ported from dev-ralf `reference/dispatch.md` -> *`$DEV_PROMPT` skeleton*
-    -> *Cycle 0*; the structural constraints that skeleton repeats inline
+    The structural constraints every dev dispatch shares
     (one-shot, no delegation, worktree-only, local-commits-only, commit
-    shape) live in the preamble instead, so they are not repeated here.
+    shape) live in the preamble, so they are not repeated here.
     """
     task = "\n".join(
         [
@@ -312,7 +310,8 @@ def fix_task(
     (`## 범위 밖으로 남긴 것`, `## 남는 위험(수정하지 않음)`). The findings
     ABOVE this instruction are a rendered block, and dev mirrors that shape
     back without being asked twice; the instruction that was a sentence got
-    answered in sentences. `target-dev-plugins` measured the same split from
+    answered in sentences. Another project with its own dev pipeline measured
+    the same split from
     the other side and traced it to the same cause -- its own accounting
     demand was one prose line sitting next to a pipe-aligned commit-format
     block, and only the block was obeyed.
@@ -339,7 +338,7 @@ def fix_task(
 
     **§3.48 kept ADVISORY out of the `- fixed:`/`- not fixed:` accounting
     demand entirely; §3.51 puts it back in, without the `-- <why>` half.**
-    `target-dev-plugins` had, from the start, asked its own dev to account for
+    That other project had, from the start, asked its own dev to account for
     BOTH dispositions the same way -- and when the two projects compared
     notes (§3.48's own cross-project relay), neither side had evidence
     either shape actually changes what dev fixes; what they DID agree on

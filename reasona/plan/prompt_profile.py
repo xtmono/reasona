@@ -13,7 +13,7 @@ documents the same sharing for `reasona.yml` itself -- and both ship a
 role called `review`. A shared filesystem path plus a shared profile name
 is a real, observed collision: on any machine that already ran
 reasona's own setup instructions, `~/.reasona/prompts/generic/review.md`
-already exists, and it is dev-ralf's *code*-review prompt, not plan-ralf's
+already exists, and it is the *code*-review prompt, not the
 *plan*-review prompt. Resolving under the SAME default profile name
 (`generic`) both products commonly use would silently load the wrong
 rulebook rather than failing loudly. Naming this project's own default
@@ -26,12 +26,11 @@ target-repo convention) names it through `resolve_profile_name()`'s chain
 name distinct from reasona's profile names, the way `default-plan` is, is
 the operator's own responsibility.
 
-**Why a packaged fallback is safe here.** plan-ralf's roles
+**Why a packaged fallback is safe here.** The plan roles
 (`review`/`consolidate`/`dev_fix`/`final_review`) are not project- or
-language-specific: they are the SAME plan-document assurance policy
-dev-ralf itself ships as part of the skill (`roles.md`), bundled with the
+language-specific: they are ONE plan-document assurance policy, bundled with the
 tool rather than something a target repo authors per its own conventions.
-A packaged fallback here is "the plan-ralf policy nobody customized"
+A packaged fallback here is "the default plan policy nobody customized"
 rather than "a policy nobody chose" -- the project/global layers exist for
 deliberate customization on top of it, not as the only path to a working
 prompt. reasona's own `prompt_profile.py` used to draw a real

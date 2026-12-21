@@ -1,8 +1,6 @@
 """muse CLI provider (Meta's Muse Code).
 
-Ported from `target-dev-plugins` commit `fe59a06`, which added this tool to
-dev-ralf/plan-ralf's dispatch.md alongside the `cursor` fixes in
-`cursor.py`. `--json` emits JSONL events to stdout, so this reads over
+`--json` emits JSONL events to stdout, so this reads over
 PIPE, same as `codex`/`claude`.
 
 `--yolo` is this tool's equivalent of codex's

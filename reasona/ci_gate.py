@@ -1,22 +1,21 @@
-"""B-5: a local CI gate -- dev-ralf runs `$CI_FAST` after every dev fix
-(reverting the commit on failure) and a full `make ci` once before
-`/gh-pr` (worker.md -> *Ship via /gh-pr* §4). reasona shipped with
-neither: `acceptance.py`'s own module docstring names the gap directly --
+"""B-5: a local CI gate -- a fast check after every dev fix (reverting the
+commit on failure) and a full `make ci` once before gh-pr creates the PR.
+Without either, the gap `acceptance.py`'s own module docstring names stays
+open --
 "a plan that never writes an `acceptance:` block gets zero build/test
 verification anywhere in reasona's pipeline, silently." The only
-backstop was GitHub's own CI, checked by `gh_review.py` -- after the PR is
+backstop would be GitHub's own CI, checked by `gh_review.py` -- after the PR is
 already public, and after paying a full CI round trip for a defect a local
 `cargo check`/`go build` would have caught in seconds.
 
 **Configured, not assumed** -- `acceptance.py`'s own reason for not doing
-this (reasona cannot know a target repo's build command the way
-dev-ralf's worker reads it from that repo's own `Makefile`) no longer holds
+this (reasona cannot know a target repo's build command) no longer holds
 once the command is just another `.reasona/reasona.yml` setting, the same
 two-layer cascade every other role/model value already uses:
 
     ci:
       fast: "cargo check --workspace --all-targets"   # after every dev fix
-      full: "make ci"                                  # once before /gh-pr
+      full: "make ci"                                  # once before gh-pr
       doc: "make lint-md"                               # markdown-only units only
 
 Unconfigured (no `ci:` key) -- both gates are a no-op, so upgrading with no
@@ -27,7 +26,7 @@ whose fast/full commands are unknown or absent.
 **`ci.doc`** -- a change whose files are all markdown has no source to
 build or test; running `ci.fast`/`ci.full` against it would try to
 compile/test a diff that touches no source at all. `classify_change()`
-mirrors dev-ralf/gh-pr's own three-way split (SKILL.md §4): **source**
+splits a change three ways: **source**
 (any file `file_kind` calls source or does not know) runs `ci.fast`/`ci.full` as
 before; **doc** (markdown present, no source) runs `ci.doc` in its place
 -- never as a fallback between the two, and never falling back to
@@ -37,16 +36,15 @@ exists to avoid); **neither** (only non-source, non-markdown files --
 `.json`/`.yaml`/`.toml`/`.lock`/..., or nothing at all changed) skips the
 gate entirely, the same as an unconfigured command. Same `ci.doc` command
 for both the iterative gate (`run_fast`, every dev-fix cycle) and the
-pre-ship gate (`run_full`, once before `/gh-pr`) -- a markdown change has
+pre-ship gate (`run_full`, once before gh-pr) -- a markdown change has
 no fast/full distinction the way a source build does.
 
-**Classified from a live `git diff`, never cached.** dev-ralf/gh-pr computes
-its own `$changed`/`$has_md`/`$non_md` fresh at every CI-gate dispatch,
-explicitly never caching a classification across a PR's fix cycles -- a
+**Classified from a live `git diff`, never cached.** A classification is
+never cached across a PR's fix cycles -- a
 fix cycle can add a source file to what started as a markdown-only diff,
 and a stale classification from before that fix would keep routing to
 `ci.doc`, which never runs the check that new source needs.
-`classify_change()` mirrors this: it re-reads the unit worktree's actual
+`classify_change()` therefore re-reads the unit worktree's actual
 git state (committed-ahead-of-base, uncommitted, and untracked files)
 every time it is called, not once per unit.
 """
@@ -70,8 +68,6 @@ from reasona.file_kind import FileKind, kind
 
 # What CI builds: source, and any file `file_kind` does not know -- a test
 # may read `data/pii/tlds.txt`, and a `Makefile` changes every target.
-# dev-ralf/gh-pr SKILL.md §4 says the same to its LLM: "when a non-markdown
-# file's build impact is genuinely unclear, treat it as source".
 _BUILT = (FileKind.SOURCE, FileKind.OTHER)
 
 
@@ -108,8 +104,8 @@ def _base_ref_resolvable(workdir: Path, base_branch: str) -> bool:
 
 
 def changed_files(workdir: Path, base_branch: str) -> set[str]:
-    """The files this unit's branch will ship, right now -- dev-ralf/gh-pr's
-    own `$changed` (SKILL.md §4): committed-ahead-of-`base_branch` ∪
+    """The files this unit's branch will ship, right now:
+    committed-ahead-of-`base_branch` ∪
     uncommitted (tracked) ∪ untracked. A `git` failure on any one of the
     three (not a git repo, `base_branch` not reachable) contributes an
     empty set for that piece rather than raising -- the same
@@ -175,11 +171,8 @@ def checks_skip(scope: CiScope, log_workdir: Path) -> str | None:
     return f"ci.checks={checks}"
 
 
-# Aligned with dev-ralf's own Bash-timeout guidance for these gates
-# (worker.md -- Setup: "legitimately long commands (`make ci`, `cargo
-# build`) -> explicit longer per-call Bash timeout"), agreed on and raised
-# to 300s/1200s across both projects during a timeout-parity survey
-# (`docs/ARCHITECTURE.md` §3.22).
+# Legitimately long commands (`make ci`, `cargo build`) need a longer
+# timeout than an ordinary call (`docs/ARCHITECTURE.md` §3.22).
 DEFAULT_FAST_TIMEOUT = RUN_PLAN_DEFAULTS["ci_fast_timeout_s"]
 DEFAULT_FULL_TIMEOUT = RUN_PLAN_DEFAULTS["ci_full_timeout_s"]
 
@@ -727,7 +720,7 @@ def discard(
 ) -> CiRun:
     """Throw away the work `run` failed, back to `pre_fix_head`.
 
-    worker.md's "revert on failure": a fix that does not even compile must
+    Revert on failure: a fix that does not even compile must
     not survive into the next cycle's diff, where it would be re-reviewed
     (and likely re-reported) as if it were the reviewer's own finding
     rather than a broken fix attempt.
@@ -799,12 +792,11 @@ def pin_and_reset(workdir: Path, pre_fix_head: str) -> tuple[str | None, bool]:
 
 
 def run_full(workdir: Path, command: str | None, *, timeout: int = DEFAULT_FULL_TIMEOUT) -> CiRun:
-    """Run the full CI suite once, right before `/gh-pr` creates anything.
+    """Run the full CI suite once, right before gh-pr creates anything.
     No revert here -- this runs on a PR unit's accumulated commits, not one
     fix in isolation, so there is no single "pre" state reverting to would
-    make correct; a failure here simply refuses to open the PR (matching
-    worker.md's own §4: the gate blocks PR creation, it does not undo
-    history). No-op `(True, "")` when unconfigured.
+    make correct; a failure here simply refuses to open the PR (the gate
+    blocks PR creation, it does not undo history). No-op `(True, "")` when unconfigured.
     """
     if not command:
         return CiRun(CiOutcome.PASS, "")

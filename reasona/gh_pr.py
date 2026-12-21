@@ -1,12 +1,11 @@
-"""Ports `/gh-pr` (`target-dev-plugins/plugins/dev/skills/gh-pr/
-SKILL.md`): issue -> branch rename -> push -> PR, with the same structural
-title/body validation that skill enforces. The issue and the rename run only
+"""Opens a unit's PR: issue -> branch rename -> push -> PR, with
+structural title/body validation and repair. The issue and the rename run only
 with `pr.issue` on (`config_file.IssueLink.CREATE`); off, the default, the
 PR is opened from the unit's branch as it is and its body closes nothing.
 
-**What is NOT ported, and why.** `/gh-pr` §4 re-runs `make ci`/
-`make lint-md` before creating the PR unconditionally, for any
-source-touching change. reasona has no such unconditional gate
+**No unconditional build/test gate, and why.** This module does not run
+a fixed command such as `make ci`/`make lint-md` before creating the PR
+for every source-touching change. reasona has no such unconditional gate
 anywhere -- its equivalent, `acceptance.py`, is opt-in PER PLAN UNIT (a
 unit that declares no `acceptance:` passes with a warning, not a failure;
 see `acceptance.py`'s own docstring and docs/ARCHITECTURE.md §3.7.3). This
@@ -18,16 +17,15 @@ author's responsibility, not something this module should silently paper
 over by inventing its own build command reasona cannot know is
 correct for this repo).
 
-**Branch handling differs from the original skill on purpose.** `/gh-pr`
-creates its own branch (`issue/<N>-<slug>`) because it can be invoked
-standalone, against whatever the caller already has checked out --
-`checkout -b` from base, or `branch -m` in place on a feature branch. This
-module is never invoked standalone: by the time it runs, the unit already
-has its own dedicated worktree (`reasona.worktree`), checked out on a
+**The branch is always renamed in place.** A standalone PR tool would
+create its own branch (`issue/<N>-<slug>`) against whatever the caller
+already has checked out -- `checkout -b` from base, or `branch -m` in place
+on a feature branch. This module is never invoked standalone: by the
+time it runs, the unit already has its own dedicated worktree (`reasona.worktree`), checked out on a
 unit-named branch, from before cycle-0 even started. There is no "on base"
 case to handle -- the worktree's branch is never literally base -- so with
-`pr.issue` on this always takes the `/gh-pr` skill's "on a feature/temp
-branch: rename in place" path (`rename_branch_for_pr()`), never
+`pr.issue` on this always takes the "on a feature/temp branch: rename in
+place" path (`rename_branch_for_pr()`), never
 `checkout -b`.
 
 **Title/body are built deterministically, then independently re-checked --
@@ -37,7 +35,7 @@ the same `build()`/`guard()` split `reasona.squash` already uses.**
 trailing period, an unrecognized type) the same way `squash.build()`
 sanitizes commit body lines, so a P1-P7 violation on a fresh build should
 be vanishingly rare. `validate_pr_meta()` re-derives the same P1-P7 checks
-`/gh-pr` SKILL.md §8 specifies, independently of the builder, and
+independently of the builder, and
 `repair_pr()` pushes a corrected title/body via `gh pr edit` (never
 `gh pr create` again) up to `MAX_PR_REPAIR_ATTEMPTS` times before the unit
 is reported `blocked` -- not `failed`: a PR-metadata violation is not a
@@ -172,8 +170,7 @@ def resolve_type_subject(unit: PRUnit) -> tuple[str, str]:
     """`unit.unit_type`/`unit.title` -- already resolved from the plan
     document's own `## PR <index>: <title>` heading and `type:` line by
     `plan_compile.py`, so there is no diff-inference heuristic to run here
-    the way `/gh-pr` needs one for a standalone invocation with no plan
-    context. `unit_type` falls back to `"feat"` when the plan left it
+    the way a standalone invocation with no plan context would need. `unit_type` falls back to `"feat"` when the plan left it
     unset, matching `squash.build()`'s own default.
     """
     return unit.unit_type or "feat", unit.title
@@ -402,10 +399,9 @@ def generate_pr_summary(
     plan's original INTENT (`unit.section`), never what the unit's diff
     actually ended up doing -- and the two are not guaranteed to match (a
     fix made mid-review can change scope, correct an approach, or touch
-    something the plan didn't anticipate). dev-ralf's own worker used an
-    agent to write this summary at PR-creation time for exactly this
-    reason; this restores that behavior for reasona's static-template
-    replacement (`docs/ARCHITECTURE.md` -- gh-pr body generation).
+    something the plan didn't anticipate). An agent writes this summary at
+    PR-creation time for exactly this reason (`docs/ARCHITECTURE.md` --
+    gh-pr body generation).
 
     Reuses the `"backend"` role name (`role_preamble.DEV_ROLES`, same
     classification `reasona.agent.dispatch` uses for its dev-vs-review
@@ -507,13 +503,12 @@ def plan_unit_reference(plan_name: str, unit_index: str) -> str:
     return f"plan `{plan_name}` -- PR {unit_index}"
 
 
-#: The `## Plan reference` line in every dash form either project has been
+#: The `## Plan reference` line in every dash form a PR tool has been
 #: seen to write, reduced to one canonical string before any identity
 #: comparison. `plan_unit_reference()` still EMITS `--` and nothing here
 #: changes that; this is about READING a line this project did not write.
-#: `target-dev-plugins`' `/gh-pr` writes an em dash, and both tools ship PRs
-#: for the same plans into the same repositories -- read byte-exactly, that
-#: line is not a reference at all (see `body_has_reference()` for what that
+#: Another PR tool used on the same repositories writes an em dash for the
+#: same plans -- read byte-exactly, that line is not a reference at all (see `body_has_reference()` for what that
 #: cost).
 #:
 #: Three tolerances, each with a reason and a limit:
@@ -526,8 +521,8 @@ def plan_unit_reference(plan_name: str, unit_index: str) -> str:
 #:   varies the case of a bare word. The plan NAME is not folded: it is an
 #:   identifier taken from a file stem, and folding an identifier buys
 #:   nothing while risking a collision between two plans that differ only
-#:   in case. `target-dev-plugins` casefolds the whole line; this is the one
-#:   place the two readers deliberately differ, narrower on purpose.
+#:   in case. Folding the whole line would be broader; this reader is
+#:   narrower on purpose.
 #: - **Whitespace runs collapse**, so a double space around the dash is not
 #:   a different reference.
 _REF_LINE_RE = re.compile(
@@ -569,8 +564,8 @@ def body_has_reference(body: str, reference: str) -> bool:
     this unit's own. `build_pr_body()` always writes the reference on its
     own line, so exact-line membership is the correct identity check.
 
-    **Exact on everything except the dash.** A `target-dev-plugins` PR writes
-    this same line with an em dash, and the comparison used to reject it --
+    **Exact on everything except the dash.** Another PR tool used on the
+    same repositories writes this same line with an em dash, and the comparison used to reject it --
     not as a DIFFERENT unit's reference, but as no reference at all, which
     routed the body into `_shipped_on_github()`'s legacy referenceless
     fallback. That fallback accepts a title match only while
@@ -631,9 +626,8 @@ def body_names_a_different_unit(body: str, *references: str) -> bool:
     again, which is the exact failure this line exists to prevent.
 
     So a case-only difference asserts only that THIS line cannot decide,
-    which is true, and the fallback gets to try. `target-dev-plugins` reached
-    the same split from its own side, where the three-way verdict makes it
-    literal: exact match `MATCH`, case-only `ABSENT`, other plan `MISMATCH`.
+    which is true, and the fallback gets to try. As a three-way verdict:
+    exact match `MATCH`, case-only `ABSENT`, other plan `MISMATCH`.
     """
     wanted = {_folded_parts(r) for r in references}
     return any(
@@ -667,9 +661,8 @@ def body_names_a_different_index(body: str, unit_index: str) -> bool:
     plan name, one field over.
 
     So a case-only index difference decides nothing here either, and the
-    title fallback gets to try. `target-dev-plugins` states the rule the two
-    projects converged on: compare identifiers exactly, and let a case-only
-    ambiguity decide in neither direction.
+    title fallback gets to try. The rule: compare identifiers exactly, and
+    let a case-only ambiguity decide in neither direction.
     """
     wanted = unit_index.casefold()
     return any(
@@ -831,7 +824,7 @@ def _demote_headings(text: str, *, floor: int = 3) -> str:
 
 
 def validate_issue_meta(*, title: str, body: str) -> list[str]:
-    """Independent re-derivation of `/gh-pr` SKILL.md §4's I1-I4 checks --
+    """Independent re-derivation of the I1-I4 issue checks --
     never consults `build_issue_body()`'s own logic, the same
     `validate_pr_meta()` re-derives the PR body's rather than trusting it.
     Returns the violated check codes, `[]` if clean.
@@ -893,7 +886,7 @@ def _title_from_summary(summary: dict[str, str] | None) -> str | None:
 
 
 def validate_pr_meta(*, title: str, body: str, issue_num: int | None) -> list[str]:
-    """Independent re-derivation of `/gh-pr` SKILL.md §8's P1-P10 checks --
+    """Independent re-derivation of the P1-P10 PR checks --
     never consults `build_pr_title()`/`build_pr_body()`'s own logic, the
     same `squash.guard()` re-derives `squash.build()`'s output rather than
     trusting it. Returns the violated check codes, `[]` if clean.
@@ -904,8 +897,8 @@ def validate_pr_meta(*, title: str, body: str, issue_num: int | None) -> list[st
 
     **P8 (`## Plan reference` header) exists so every PR body in the target
     repository has the same four-section skeleton regardless of which tool
-    opened it** -- this pipeline and `target-dev-plugins`' `/gh-pr` both ship
-    PRs into the same repository, and the 60-most-recently-merged-PRs
+    opened it** -- this pipeline and another PR tool both ship PRs into the
+    same repository, and the 60-most-recently-merged-PRs
     measurement `build_pr_body()`'s own docstring cites is a fact about
     THAT repository's history, not a preference either tool gets to make
     on its own. Only the header's presence is required; its content is not
@@ -1036,7 +1029,7 @@ def find_duplicate_pr(
     workdir: Path, *, title: str, plan_name: str | None = None, unit_index: str | None = None,
     identity: TitleIdentity = TitleIdentity.UNIQUE,
 ) -> tuple[int | None, str | None]:
-    """worker.md's DUP-WORKER guard: before creating anything, search open
+    """Duplicate-PR guard: before creating anything, search open
     PRs for this unit's `<type>: <subject>` title, matching either that
     exact title or a PR whose title STARTS WITH it. Returns
     `(pr_number, pr_url)` on a match, else `(None, None)`.
@@ -1224,9 +1217,9 @@ def list_merged_pr_titles(workdir: Path, *, limit: int = 200) -> dict[str, list[
     github()` disambiguate by body (`plan_unit_reference()`) instead of
     trusting the title alone as identity.
 
-    Reused deliberately as a single batch fetch rather than dev-ralf's own
-    per-PR title-normalization + body-scoring heuristic (execution-plan.md)
-    AND rather than one `gh pr list` search per unit: this project's local
+    Reused deliberately as a single batch fetch rather than a per-PR
+    title-normalization + body-scoring heuristic AND rather than one
+    `gh pr list` search per unit: this project's local
     `ledger.json` is a disk file, not context an LLM scheduler can lose to
     compaction, so the only real gap this closes is a LOST or
     `--restart`-cleared ledger re-developing a unit GitHub already shows as
@@ -1349,7 +1342,7 @@ def create_issue(workdir: Path, *, title: str, body: str) -> tuple[int | None, s
 
 
 def branch_name(issue_num: int, subject: str) -> str:
-    """`/gh-pr` SKILL.md §6: `branch_name = issue/<NUM>-<kebab-case-summary>`.
+    """`branch_name = issue/<NUM>-<kebab-case-summary>`.
 
     The one definition. Target repositories enforce this shape in CI (a
     `check-branch-name` workflow with an `^issue/[0-9]+(-[a-z0-9-]+)?$`
@@ -1935,12 +1928,11 @@ def run_gh_pr(
     plan-section dump -- unchanged from this function's behavior before
     LLM-generated bodies existed.
 
-    **Not ported: worker.md's OTHER guard** ("Pre-/gh-pr guard": before
-    creating anything, check whether this unit's OWN temp branch already
-    exists on the remote -- evidence some other role pushed it, an
-    overstep this function alone should own). That guard protects against
-    dev-ralf's independently-scheduled subagents racing each other; it has
-    no analogue here -- `create_pr()` (via `final_phase.py`) is the ONLY
+    **No pre-push branch guard.** Such a guard would check, before creating
+    anything, whether this unit's OWN temp branch already exists on the
+    remote -- evidence some other role pushed it, an overstep this function
+    alone should own. It protects against independently-scheduled agents
+    racing each other; it has no analogue here -- `create_pr()` (via `final_phase.py`) is the ONLY
     code path in this project that ever runs `git push`/`gh pr create` for
     a unit, called exactly once per unit per run by this single-process
     orchestrator, so the race that guard exists to catch cannot occur in
@@ -1962,7 +1954,7 @@ def run_gh_pr(
     title = build_pr_title(unit_type, subject)
     # Read the ledger's own record BEFORE the duplicate search below, and
     # skip that search entirely when it is already known. `find_duplicate_pr()`
-    # (worker.md's DUP-WORKER guard) exists to catch a DIFFERENT/stray PR
+    # (the duplicate-PR guard) exists to catch a DIFFERENT/stray PR
     # from a LOST ledger record -- it has no way to tell "some other PR for
     # this unit" apart from "this unit's own already-recorded PR", so a
     # second `run_gh_pr()` call on the same unit (e.g. `_needs_review()`'s
@@ -2018,7 +2010,7 @@ def run_gh_pr(
 
     body = build_pr_body(issue_num=issue_num, plan_name=plan_name or "", unit=unit, summary=summary)
 
-    # B-5: the full CI gate, worker.md §4's placement -- once, right before
+    # B-5: the full CI gate -- once, right before
     # a PR is created, never per fix cycle (that is `ci.fast`'s job, inside
     # `pr_cycle._run_dev_fix()`). `ci.fast` stands in for an unconfigured
     # `ci.full` (`config_file.resolve_pre_pr_ci()`); a no-op with neither.

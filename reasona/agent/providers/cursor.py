@@ -1,9 +1,8 @@
 """cursor CLI provider.
 
-The executable is `cursor-agent` -- `target-dev-plugins` commit `fe59a06`
-corrected dev-ralf's dispatch.md, which had named it `agent` (an old,
-retired name for the same binary). Ported from its cycle invocation, which
-also carries `--resume "$session_id"` once a caller has a session to resume
+The executable is `cursor-agent`, not `agent` (an old,
+retired name for the same binary). Its cycle invocation
+carries `--resume "$session_id"` once a caller has a session to resume
 (`docs/plans/01-2-session-reuse.md` PR 1). Plain-text output over PTY, same
 reasoning as `agy`: `cursor-agent -p` without a JSON output mode buffers on
 a terminal.

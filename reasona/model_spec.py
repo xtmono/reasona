@@ -1,4 +1,4 @@
-"""The single authority for dev-ralf's `agent[:model[:effort]]` grammar.
+"""The single authority for the `agent[:model[:effort]]` grammar.
 
 Both `reasona.model_config` (PR 2) and `reasona.plan.model_config`
 (PR 3) consume `parse_spec`/`split_specs` from here; neither keeps a local
@@ -38,8 +38,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 #: The eight agents this driver can actually dispatch
-#: (`reasona/agent/providers/registry.py`). `internal` -- dev-ralf's and
-#: plan-ralf's own dispatch type 0, a nested subagent through the `Agent`
+#: (`reasona/agent/providers/registry.py`). `internal` -- a nested
+#: subagent through an orchestrating agent's own `Agent`
 #: tool -- is deliberately absent: a Python driver has no `Agent` tool to
 #: build one on, so `parse_spec` rejects it with its own sentence below
 #: rather than folding it into this set.
@@ -110,9 +110,9 @@ def parse_spec(raw: str, role: str) -> ModelSpec:
         default model while still setting an effort.
 
     Raises `ModelSpecError` for a fourth segment, an agent not in
-    `AGENT_NAMES`, the agent `"internal"` (its own sentence, since it is a
-    legitimate value in both port sources and not merely an unknown name --
-    see the module docstring), or an effort segment on an agent
+    `AGENT_NAMES`, the agent `"internal"` (its own sentence, since it names
+    a real dispatch mode this driver cannot build, not merely an unknown
+    name -- see `AGENT_NAMES`), or an effort segment on an agent
     `HAS_EFFORT` marks `False`. The effort *value* itself is never
     validated -- that is the tool's own business.
     """

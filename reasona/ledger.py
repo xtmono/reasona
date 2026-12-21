@@ -191,10 +191,9 @@ def mark_unit_terminal(workdir: str | Path, plan_name: str, stage_name: str, *, 
     gh-review's own wall-clock budget, with review/scan/gh-pr/CI already
     fully green, had to redo review from cycle 1 on resume because this
     function had thrown that state away. Preserving `progress` for these
-    two lets a resumed unit pick back up from wherever it actually was --
-    dev-ralf's own equivalent state file has the same invariant (`docs/
-    ARCHITECTURE.md` §3.24: `BUDGET_STATE`/`state.json` "never reset
-    mid-PR" for exactly this reason).
+    two lets a resumed unit pick back up from wherever it actually was
+    (`docs/ARCHITECTURE.md` §3.24: budget state is never reset
+    mid-PR, for exactly this reason).
 
     What that `progress` still BOUNDS is a separate question, answered at
     the top of the next run: `reset_allowances()` drops the budget and the
@@ -478,9 +477,9 @@ def reset_allowances(workdir: str | Path, plan_name: str, stage_names: list[str]
     **A budget bounds one INVOCATION, not a unit's whole life.** Within a
     run it never refills -- the substantive-resync retry carries it
     (`run_pr_cycle()`'s `carried_budget`), cycle-0 hands its spend to
-    review/scan, and the final stage drains the same object -- which is
-    dev-ralf's own invariant, stated as "never reset MID-PR" and "cumulative,
-    never reset per ROUND" (`docs/ARCHITECTURE.md` 3.23). Re-running the
+    review/scan, and the final stage drains the same object: it is never
+    reset MID-PR, and it is cumulative, never reset per ROUND
+    (`docs/ARCHITECTURE.md` 3.23). Re-running the
     command is neither of those. It is a person deciding to try again, and
     the whole intent of that decision is that something different happens.
 

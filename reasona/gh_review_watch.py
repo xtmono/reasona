@@ -1,15 +1,10 @@
-"""Ports `/gh-review`'s watcher (`target-dev-plugins/plugins/dev/
-skills/gh-review/tools/watch.py`) -- near verbatim. The original is already
-pure Python + `gh api graphql` subprocess calls with zero LLM involvement
-(a deterministic classifier over GraphQL JSON), so it needed no redesign to
-fit this project's own "no model in the judgment loop" rule -- only its
-subprocess helper was swapped for `reasona._shell.run()`. `watch.py`'s
-own `main()` (argparse entry point AND the polling `while True` loop with
-its interval/budget bookkeeping) was NOT ported here: `reasona.gh_review`
-calls `take_snapshot()`/`classify()` as a library and owns the polling loop
-itself, using this project's own budget primitives
-(`cycle_gate.FixBudget`'s `"gh_review"` stage) rather than a standalone
-script's own `--max-wait`/`--interval` bookkeeping.
+"""The gh-review watcher: snapshot a PR's CI, compliance and bugbot
+signals and classify them. Pure Python + `gh api graphql` subprocess calls
+(`reasona._shell.run()`) with zero LLM involvement -- a deterministic
+classifier over GraphQL JSON, per this project's "no model in the judgment
+loop" rule. This module has no polling loop: `reasona.gh_review` calls
+`take_snapshot()`/`classify()` as a library and owns the polling loop
+itself, with its own budget bookkeeping.
 
 **Why this exists as a separate module from `pr_cycle`'s own bugbot/
 compliance dispatch.** `pr_cycle.py`'s scan cycle runs bugbot/compliance as
@@ -21,9 +16,8 @@ infrastructure, independent of and in addition to the local scan cycle.
 Confirmed with the user directly: these are two genuinely separate checks,
 not a re-run of the same one.
 
-The three signals, and the decision tree over them, are unchanged from the
-original (see `classify()`'s own docstring below for the exact tree and its
-reasoning).
+See `classify()`'s own docstring below for the three signals, the
+decision tree over them, and its reasoning.
 """
 
 from __future__ import annotations
@@ -947,15 +941,13 @@ def _no_verdict_if_missing(result: dict, run: dict | None) -> dict:
 
 
 #: `classify()`'s default when a caller does not pass `configured` -- both
-#: gates assumed configured, matching the original watcher's own
-#: unconditional wait on `missing` (this project's own extension below,
-#: never a re-derivation from the source, which has no such fallback).
+#: gates assumed configured, so `missing` is waited on unconditionally.
 _BOTH_GATES_CONFIGURED = {"compliance": True, "bugbot": True}
 
 
 def classify(snap: dict, *, configured: dict | None = None) -> str:
-    """Decision tree over the three signals (verbatim from the original
-    watcher, `configured` aside -- see below):
+    """Decision tree over the three signals (`configured` aside -- see
+    below):
 
       - ci.state == failing             -> actionable
       - ci.state != passing             -> continue   (still waiting on CI)
@@ -978,8 +970,8 @@ def classify(snap: dict, *, configured: dict | None = None) -> str:
     finished run wrote, so a run that posted nothing reads `no_verdict`,
     not an older run's verdict on an earlier head.
 
-    **`configured` -- a reasona-only extension, not ported from the
-    source.** `parse_ci()` already has a "no CI configured on this repo ->
+    **`configured` -- gates with no workflow to wait on.** `parse_ci()`
+    already has a "no CI configured on this repo ->
     treat as passing" fallback (`rollup_state is None and not contexts`),
     because a repo with no CI workflow can never produce a `SUCCESS`
     rollup and would otherwise wait on it forever. That fallback is no
@@ -991,10 +983,10 @@ def classify(snap: dict, *, configured: dict | None = None) -> str:
     fallback: a target repo with no compliance-review or BugBot workflow
     that GitHub will run (`active_gates()` asks GitHub, by the `Reasona -`
     naming contract) can never post one, so its state stays `missing` across every
-    poll, and the original tree's `missing -> continue` waits on it
+    poll, and the tree's `missing -> continue` would wait on it
     forever -- confirmed directly against a real repo with neither
-    workflow, where `gh_review.run_gh_review()`'s stall clock (itself
-    already a reasona extension) correctly reported a genuine, never-
+    workflow, where `gh_review.run_gh_review()`'s stall clock
+    correctly reported a genuine, never-
     ending stall rather than a false timeout. `configured[gate] is False`
     makes that gate's own `missing` state fall through to `terminal`
     instead of `continue`, the same way "no CI" already falls through to

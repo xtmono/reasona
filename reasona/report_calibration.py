@@ -1,9 +1,7 @@
 """`reasona calibrate-report` -- how noisy `plan_report`'s two teardown
-reports are on a repository's finished plans: the job dev-ralf's
-`calibrate_completeness.py` does for its own completeness probe. reasona's
-`plan_report.completeness()` extracts and matches names by rules of its
-own, so dev-ralf's measured floor says nothing about it. This measures
-reasona's, and the scope report as well, which dev-ralf never calibrated.
+reports are on a repository's finished plans. `plan_report.completeness()`
+extracts and matches names by rules of its own, so its noise floor can only
+be measured on its own output. This measures it, and the scope report as well.
 
 **Completeness.** Every plan under the plans directory whose manifest
 resolves is checked against today's tree, with one read of the repository
@@ -174,7 +172,7 @@ def _completeness(workdir: Path, calibration: Calibration) -> None:
         units = plan_compile.parse_plan_units(text)
         # With neither a manifest nor a `## PR` heading, the parser hands back
         # the whole document as one unit -- `run-plan`'s single-unit mode,
-        # not a plan of PRs, and a document dev-ralf's calibrator skips too.
+        # not a plan of PRs, so calibration skips it.
         # Not `resolve_plan_units()`: what it refuses (an undecided open
         # decision) is about running a plan, not about the names it wrote.
         if len(units) == 1 and units[0].section == text.strip():

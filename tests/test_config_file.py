@@ -88,7 +88,7 @@ def test_config_beats_hardcoded_default():
 
 
 def test_bugbot_does_not_consult_compliances_config_slot():
-    # No cross-role fallback anywhere (SKILL.md): a `dev-models.compliance`
+    # No cross-role fallback anywhere: a `dev-models.compliance`
     # config entry must never leak into bugbot's own resolution.
     project_cfg = {"dev-models": {"compliance": "sonnet-from-config"}}
     r = resolve("bugbot", env={}, project_cfg=project_cfg, global_cfg={})

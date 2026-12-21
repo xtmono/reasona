@@ -104,42 +104,29 @@ def test_recheck_route_stays_full_when_the_spill_includes_source(tmp_path, sourc
 
 
 def test_every_stage_cap_matches_dev_ralfs_budget_py():
-    """Pinned against `target-dev-plugins/plugins/dev/skills/
-    dev-ralf/tools/budget.py`'s `STAGE_CAPS` -- the single authority there,
-    mirrored into worker.md's section headings and SKILL.md's table -- so a
-    cap cannot drift from it silently. `MAX_FINAL_CYCLES` did drift once,
-    and only a source-level re-check found it (docs/ARCHITECTURE.md
-    §3.14.6); it has since moved again, in BOTH projects together, and is
-    pinned here at its current shared value rather than exempted (§3.14.8).
+    """Every stage cap is pinned so a cap cannot drift silently -- a
+    change to one is a deliberate edit here, with its reason beside it.
     """
-    assert MAX_SCAN_CYCLES == 8         # budget.py STAGE_CAPS["scan"]
-    # `review`/`final` DIVERGE from budget.py's 8/6, raised on measured
-    # spend (docs/ARCHITECTURE.md §3.118): two of 68 target-repo
-    # units reached 8 in review and two reached 6 in final, which that
-    # project already ran at 10 by hand. `final` had moved 3 -> 2 -> 3 -> 5
-    # -> 6 in both projects together before this.
+    assert MAX_SCAN_CYCLES == 8
+    # `review`/`final` were raised from 8/6 on measured spend
+    # (docs/ARCHITECTURE.md §3.118): two of 68 target-repo units reached 8
+    # in review and two reached 6 in final, which that project already ran
+    # at 10 by hand.
     assert MAX_REVIEW_CYCLES == 10
     assert MAX_FINAL_CYCLES == 10
-    # `sync`/`ship` deliberately DIVERGE from `budget.py`'s 3 (docs/
-    # ARCHITECTURE.md §3.112). Each of reasona's own stages pays for a
-    # consumer dev-ralf's does not: a budgeted CI-fix loop over the sync
+    # `sync`/`ship` are 6, not 3 (docs/ARCHITECTURE.md §3.112). Each stage
+    # pays for a second consumer besides the conflict dispatch or the
+    # failing acceptance criterion: a budgeted CI-fix loop over the sync
     # resolution (`final_phase.run_sync_cycle()`) and over the pre-PR full
-    # gate (`gh_pr.run_gh_pr(budget=...)`, whose `budget=None` default is the
-    # block-on-first-failure behaviour dev-ralf still has). Confirmed by
-    # reading that project's own source: `worker.md` -> *Sync* spends `sync`
-    # per conflict dispatch only, and *ship* per failing acceptance
-    # criterion only. A fail-fast CI chain costs one round per LAYER, so 3
-    # shared with the other consumer left two for a chain measured at four.
-    #
-    # Recorded here rather than exempted, the same discipline this test
-    # exists for: if dev-ralf ever adds either loop, its caps need the same
-    # widening, and this is where that conversation starts.
+    # gate (`gh_pr.run_gh_pr(budget=...)`, whose `budget=None` default
+    # blocks on the first failure). A fail-fast CI chain costs one round
+    # per LAYER, so 3 shared with the other consumer left two for a chain
+    # measured at four.
     assert MAX_SYNC_CYCLES == 6
     assert MAX_SHIP_CYCLES == 6
-    # `total` DIVERGES from dev-ralf's TOTAL_FIX_BUDGET (16) the same way:
-    # it is the only cap reasona's fix-gate CI repair rounds spend from
-    # (`ci_repair_rounds`, docs/ARCHITECTURE.md §3.118), a consumer dev-ralf
-    # does not have. Raised on target-repo's measured spend.
+    # `total` is 20, not 16, for the same kind of reason: it is the only cap
+    # the fix-gate CI repair rounds spend from (`ci_repair_rounds`,
+    # docs/ARCHITECTURE.md §3.118). Raised on target-repo's measured spend.
     assert MAX_TOTAL_FIX_CYCLES == 20
     # MAX_FINAL_PHASE_ROUNDS is pinned to the INVARIANT that actually
     # matters, not a literal cross-project value, as of target-repo
@@ -148,15 +135,11 @@ def test_every_stage_cap_matches_dev_ralfs_budget_py():
     # function's own docstring/comments), so this cap is a pure backstop --
     # it can never bind before MAX_TOTAL_FIX_CYCLES does, since a round that
     # changes anything spends at least one cycle from that same shared pool.
-    # dev-ralf ported the identical key-recurrence check and the identical
-    # `final_phase_rounds == total_fix_cycles` relationship (both at 16,
-    # confirmed against its own source) -- the two projects' NUMBERS happen
-    # to match again, but this assertion pins the relationship, not the
-    # coincidence, so it stays correct even if one side's total_fix_cycles
-    # default moves without the other's.
+    # This assertion pins the relationship, not the numbers, so it stays
+    # correct when the total_fix_cycles default moves.
     assert MAX_FINAL_PHASE_ROUNDS == MAX_TOTAL_FIX_CYCLES
-    assert GH_REVIEW_MAX_CYCLE == 3     # worker.md /gh-review: --max-cycle 3 (a ceiling, not a stage)
-    assert MAX_INCONCLUSIVE_ATTEMPTS == 3  # worker.md: "3 attempts total"
+    assert GH_REVIEW_MAX_CYCLE == 3     # a ceiling, not a stage
+    assert MAX_INCONCLUSIVE_ATTEMPTS == 3  # 3 attempts total
 
 
 def _result_with(findings):
@@ -363,7 +346,7 @@ def test_recurring_key_escalates_up_to_max_escalations_then_fails():
 
 
 def test_a_brand_new_finding_on_a_later_cycle_is_not_a_recurrence():
-    """worker.md / `finding_merge.escalation_decision`: observed_recurrence
+    """`finding_merge.escalation_decision`: observed_recurrence
     is `set(current) & set(prior)`. A finding that appears for the FIRST
     time on cycle 2 never survived anything, so it must not escalate --
     `record_cycle` used to increment every MUST_FIX present from cycle 2 on,
@@ -480,7 +463,7 @@ def test_record_cycle_keeps_the_findings_the_judge_compares_against():
 
 
 def test_cross_reviewer_convergence_escalates_on_the_very_first_sighting():
-    """worker.md's `cross_reviewer_convergence`: >=2 independently
+    """`cross_reviewer_convergence`: >=2 independently
     dispatched reviewers flagging the SAME key in the SAME cycle earns the
     one-time escalation immediately -- unlike `observed_recurrence`, it
     does NOT require having already survived a prior fix."""
@@ -674,8 +657,8 @@ def test_no_evidence_outside_a_fix_required_cycle():
 def test_escalation_is_capped_at_max_escalations_per_pr_not_one_per_key():
     """`MAX_ESCALATIONS` is a whole-PR budget, not one per key -- an
     UNRELATED key must not earn its own escalation once the PR's own cap
-    is spent (widened from worker.md's original "ONE escalation per PR ...
-    not an uncapped ladder", still a hard cap, just a higher one -- see
+    is spent (widened from "ONE escalation per PR ... not an uncapped
+    ladder", still a hard cap, just a higher one -- see
     `MAX_ESCALATIONS`'s own comment). One DISTINCT key per cycle, each
     convergent on its own -- `MAX_ESCALATIONS` of them each earn an
     escalation, and the next one beyond the cap gets an ordinary fix
@@ -865,8 +848,7 @@ def test_a_spent_stage_cap_names_the_stage():
 
 
 def test_the_total_is_what_actually_bounds_a_pr_not_the_stage_caps():
-    """budget.py's own docstring: "The total is the actual bound: the caps
-    alone sum to 24, past 16." Still true at final=5 (they sum to 27), so
+    """The total is the actual bound: the stage caps alone sum past it, so
     the extra final-audit cycles are only reachable by a PR that has not
     already spent its pool elsewhere."""
     assert (
@@ -876,10 +858,10 @@ def test_the_total_is_what_actually_bounds_a_pr_not_the_stage_caps():
 
 
 def test_the_budget_has_exactly_dev_ralfs_five_stages():
-    """dev-ralf `budget.py`'s `STAGE_CAPS` is `review/scan/final/sync/ship`
-    -- five stages, and gh-review is NOT one of them. reasona had a
-    sixth `gh_review` stage, which handed gh-review its own 3 cycles ON TOP
-    of review's 8 instead of out of them."""
+    """The budget stages are `review/scan/final/sync/ship` -- five
+    stages, and gh-review is NOT one of them. A sixth `gh_review` stage
+    would hand gh-review its own 3 cycles ON TOP of review's 8 instead of
+    out of them."""
     b = FixBudget()
     for stage in ("review", "scan", "final", "sync", "ship"):
         assert b.can_spend(stage) is True

@@ -1,5 +1,5 @@
-"""Role prompt builders + RESULT-block parsers -- port of plan-ralf's
-`reference/roles.md`.
+"""Role prompt builders + RESULT-block parsers for refine-plan's
+roles.
 
 The prompt TEXT itself lives in `reference/prompts/<profile>/*.md`
 (default profile `default-plan` -- see `prompt_profile.py`'s own docstring for
@@ -39,7 +39,7 @@ def plan_format_block() -> str:
     """Extract the `<!-- BEGIN/END ROLE-INVARIANTS -->` fence from the
     packaged `reference/plan-format.md`. Raises if the fence is missing --
     a silently empty block would turn every reviewer into a format-blind
-    critic (roles.md's own words), so this must fail loudly, not degrade.
+    critic, so this must fail loudly, not degrade.
     """
     text = resources.files("reasona.plan.reference").joinpath("plan-format.md").read_text(encoding="utf-8")
     m = _ROLE_INVARIANTS_FENCE.search(text)
@@ -50,8 +50,8 @@ def plan_format_block() -> str:
 
 class RoleStatus(str, Enum):
     """Verification-execution status for a dispatched role, named to match
-    `reasona.finding_adapter.RoleStatus` -- worker.md calls the "no
-    verdict came back" state INCONCLUSIVE, and the two halves of this
+    `reasona.finding_adapter.RoleStatus` -- the "no
+    verdict came back" state is INCONCLUSIVE there, and the two halves of this
     project should name it the same way rather than each inventing their
     own spelling for the same failure (docs/plans/01-1-model-spec-parser.md
     PR 6).
@@ -162,7 +162,7 @@ def _bulleted(body: str, heading: str) -> list[str]:
 
 def parse_review_result(text: str) -> ReviewResult:
     """A missing or unparseable RESULT block is a dispatch failure, not a
-    verdict -- worker.md:105's rule ("not a finding") means neither this
+    verdict, not a finding -- so neither this
     case nor a present block with no readable VERDICT line may synthesize a
     `blocking` entry. `blocking=[]` here keeps that closed at its head:
     `parsed=False` (and the `role_status` it derives) is what tells the

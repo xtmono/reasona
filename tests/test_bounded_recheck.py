@@ -284,7 +284,7 @@ def test_a_missing_output_file_records_why_not_just_that(tmp_path, monkeypatch):
 
 def test_model_unavailable_classification_raises_with_role_model_and_marker(tmp_path, monkeypatch):
     """A marker match (`DispatchKind.MODEL_UNAVAILABLE`) is the hard
-    blocker `worker.md` names: `run_role()` never returns an ordinary
+    blocker: `run_role()` never returns an ordinary
     `RoleRunResult` for it -- it raises `ModelUnavailableAbort` naming the
     role, the resolved `agent:model:effort`, and the marker verbatim, so
     the unit's caller (`run_pr_cycle`) can abort at once instead of routing

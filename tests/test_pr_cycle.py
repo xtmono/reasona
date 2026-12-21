@@ -2031,7 +2031,7 @@ def test_is_docs_only_extension_match_is_case_insensitive():
 
 
 def test_docs_only_unit_skips_bugbot_but_still_runs_compliance(tmp_path, rust_dev_prompts):
-    """worker.md's Bug + compliance scan: target-bugbot only runs when the PR
+    """Bug + compliance scan: target-bugbot only runs when the PR
     changes code -- no source path in the declared files (docs/config-only:
     .md/.toml/.yaml/.json) skips it. compliance always runs regardless."""
     calls = []
@@ -2517,7 +2517,7 @@ def test_ci_fast_unconfigured_never_touches_git(tmp_path, rust_dev_prompts):
 def test_ci_doc_runs_instead_of_ci_fast_when_the_live_diff_is_markdown_only(tmp_path, rust_dev_prompts):
     """A fix cycle whose actual (live-diffed) change is all markdown has no
     source to build -- `ci.doc` runs in its place, never `ci.fast`
-    (target-dev-plugins parity: `ci_gate.classify_change()`)."""
+    (`ci_gate.classify_change()`)."""
     _git_repo(tmp_path, mark_base=True)
     (tmp_path / ".reasona" / "reasona.yml").write_text(
         "ci:\n  fast: exit 1\n  doc: 'echo same-failure; exit 1'\n"
@@ -2675,7 +2675,7 @@ def test_ci_doc_unconfigured_does_not_fall_back_to_ci_fast_when_the_live_diff_is
 def test_ci_gate_skips_entirely_when_the_live_diff_is_neither_source_nor_markdown(tmp_path, rust_dev_prompts):
     """A fix cycle whose live diff is only config/asset files (`.json`
     here) runs neither `ci.fast` nor `ci.doc` -- both are configured for
-    source/doc, and this change is neither (target-dev-plugins parity)."""
+    source/doc, and this change is neither."""
     _git_repo(tmp_path, mark_base=True)
     (tmp_path / ".reasona" / "reasona.yml").write_text("ci:\n  fast: exit 1\n  doc: exit 1\n")
 

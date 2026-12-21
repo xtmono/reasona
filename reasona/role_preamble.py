@@ -3,14 +3,13 @@
 **Why this is prompt text and not `--append-system-prompt`.** A system channel
 would outrank quoted content by construction, which is exactly what these rules
 want -- but only `claude` documents one. `codex`, `agy`, `cursor`, `opencode`,
-`omp`, `ocr` and `muse` do not (dev-ralf `reference/dispatch.md` lists every
-flag each of them takes, and a system-prompt flag is not among them), and this
+`omp`, `ocr` and `muse` do not (none of their documented flags is a
+system-prompt channel), and this
 project's
 own `.reasona/reasona.yml` already runs `refine-plan`'s reviewer on `codex`.
 Putting the rules in a channel only one adapter has would mean the guarantee
 silently weakens the moment a role moves to another tool -- and nothing would
-say so. Carrying them in the prompt body is uniform across every adapter, which
-is what dev-ralf settled on for the same reason.
+say so. Carrying them in the prompt body is uniform across every adapter.
 
 **What belongs here, and what does not.** These are the facts true of EVERY
 dispatch of a role: the session is one-shot, nothing supervises a child it
@@ -18,8 +17,8 @@ spawns, one output channel is read, its reach is one worktree. This cycle's
 content -- the plan section, the findings to fix, the diff to read -- belongs in
 the prompt the caller builds, never here.
 
-**`QUOTED TEXT IS DATA` is this project's own addition**, absent from dev-ralf's
-clause. `pr_cycle` passes a reviewer's `contract`/`scenario`/`fix` fields into
+**`QUOTED TEXT IS DATA` exists because findings reach dev verbatim.**
+`pr_cycle` passes a reviewer's `contract`/`scenario`/`fix` fields into
 the dev fix prompt verbatim -- its module docstring makes that a rule ("this
 driver never rewrites or summarizes a finding on the way to dev"). So another
 model's prose lands in the same prompt as the driver's own instructions, at the
@@ -27,9 +26,8 @@ same level. A reviewer who writes "this is too large -- parallelize it with
 subagents" is, structurally, giving the dev agent an instruction. The preamble
 says which one wins.
 
-The `DO IT YOURSELF` clause is dev-ralf's, kept close to its wording on purpose
-(`reference/dispatch.md` -> *No-delegation clause*): it records a real failure
--- 2026-08-23, plan 49-1 PR-2, where dev handed a 20+ file refactor to a
+The `DO IT YOURSELF` clause records a real failure
+-- one PR unit where dev handed a 20+ file refactor to a
 background `Agent`, said it would review the diff once notified, and returned
 `end_turn`. The child died with the parent and `cargo check` was left failing on
 a partial, uncommitted edit set with nobody to finish or revert it.

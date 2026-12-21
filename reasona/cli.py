@@ -11,10 +11,8 @@ Subcommands:
 
     reasona compile-plan <plan.md> [-o units.yaml] [--workdir DIR]
 
-Every role flag mirrors dev-ralf's own flag names one-to-one
-(dev-ralf-renewal-claude.md §3.7: `--dev`, `--review`, `--recheck`,
-`--bugbot`, `--compliance`, `--final-audit`) -- this CLI does not invent
-new flag names.
+Every role has one flag named after it: `--dev`, `--review`, `--recheck`,
+`--bugbot`, `--compliance`, `--final-audit`.
 
 Model resolution happens per dispatch (`reasona.orchestrate`,
 `reasona.pr_cycle`) from `run-plan`'s role flags; `compile-plan` takes none.
@@ -259,10 +257,9 @@ def _add_role_flags(parser: argparse.ArgumentParser, roles: tuple[str, ...]) -> 
         flag_name = "--final-audit" if role == "final_audit" else f"--{role}"
         env_var = f"REASONA_DEV_{role.upper()}_MODEL"
         if role == "review":
-            # Repeatable -- dev-ralf's own convention: `--review` is the
-            # only role flag it allows more than once, to run independent
-            # reviewers in parallel and merge their findings (worker.md's
-            # "parallel reviewers"; see reasona.finding_adapter.merge).
+            # Repeatable: `--review` is the only role flag allowed more
+            # than once, to run independent reviewers in parallel and merge
+            # their findings (see reasona.finding_adapter.merge).
             parser.add_argument(
                 flag_name,
                 dest=role,
@@ -683,7 +680,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         # outcome: what the plan promised that the repo never got, and what its
         # units touched beyond their declared `files:`. Reports only -- it can
         # neither block a merge (they already happened) nor change the exit
-        # code, matching dev-ralf's own *Teardown & final report* (§3.14.7).
+        # code (§3.14.7).
         # Re-read `plan_file` from disk rather than reusing the `plan_text` read
         # at the top of this call: a unit can amend its own manifest entry
         # mid-run (e.g. to declare a file it turned out to need), and that

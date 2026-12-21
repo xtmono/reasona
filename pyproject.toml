@@ -1,10 +1,26 @@
 [project]
 name = "reasona"
-version = "0.1.68"
-description = "Deterministic plan-to-PR pipeline. Self-implemented agent dispatch + the reasona finding contract."
+version = "0.2.0"
+description = "Deterministic plan-to-PR pipeline for AI coding agents."
+readme = "README.md"
 license = "BSD-3-Clause"
 license-files = ["LICENSE"]
+authors = [{ name = "Jimo Jung" }]
 requires-python = ">=3.12"
+keywords = ["ai-agents", "coding-agents", "code-review", "pull-requests", "claude-code", "codex", "llm"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Version Control :: Git",
+]
 dependencies = [
     "pyyaml>=6.0",
 ]
@@ -14,6 +30,12 @@ test = ["pytest>=8.0", "pytest-xdist>=3.5"]
 
 [project.scripts]
 reasona = "reasona.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/xtmono/reasona"
+Documentation = "https://github.com/xtmono/reasona/tree/main/docs"
+Issues = "https://github.com/xtmono/reasona/issues"
+Changelog = "https://github.com/xtmono/reasona/releases"
 
 [build-system]
 requires = ["hatchling"]

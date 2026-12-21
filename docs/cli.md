@@ -5,7 +5,7 @@ Commands and flags.
 ## CLI
 
 ```bash
-reasona --version   # e.g. reasona 0.1.68 (commit 1a2b3c4d5e6f)
+reasona --version   # e.g. reasona 0.2.0 (commit 1a2b3c4d5e6f)
 reasona compile-plan plan.md --workdir <target-repo>
 ```
 

@@ -48,7 +48,7 @@ worktree ─▶ cycle-0 (dev) ─▶ review ─▶ scan (bugbot + compliance)
                                   ▲            │ findings
                                   └── fix (dev) ◀┘  until cycle_gate passes or the budget ends
         ─▶ final phase: sync with main ─▶ final_audit ─▶ ship_gate (review AND acceptance)
-        ─▶ PR (issue, title/body) ─▶ CI and bot watch with auto-fix ─▶ squash-merge
+        ─▶ PR (title/body; an issue too with `pr.issue`) ─▶ CI and bot watch with auto-fix ─▶ squash-merge
 ```
 
 | Stage | Module | Decision records |
@@ -96,7 +96,7 @@ reasona/
 │   ├── acceptance.py         executable acceptance criteria — runs the manifest's acceptance: deterministically right before merge (§3.7.3)
 │   ├── ship_gate.py          the single pre-merge verdict — review AND acceptance, logical AND; called FROM final_phase, with its own bounded dev-fix loop (§3.7.8, §3.9.4, §3.9.5)
 │   ├── final_phase.py        gh check → final phase (sync ↔ conflict-fix → final_audit passes → ship_gate ↔ acceptance-fix, re-verified as a round) → gh-pr → gh-review → squash-merge (§3.9, §3.12, §3.13)
-│   ├── gh_pr.py              `/gh-pr` port — issue → branch rename → push+create PR → structural validate/repair (§3.12)
+│   ├── gh_pr.py              `/gh-pr` port — issue → branch rename (both only with `pr.issue`, §3.395) → push+create PR → structural validate/repair (§3.12)
 │   ├── gh_review_watch.py    `/gh-review`'s watcher ported near-verbatim — CI/compliance/bugbot GraphQL snapshot + classify (§3.13)
 │   ├── gh_review.py          `/gh-review`'s auto-fix loop — dispatch dev against actionable signals, one push per cycle, budget-bounded (§3.13)
 │   ├── cycles_log.py         per-cycle finding measurement (.reasona/log/cycles.jsonl) — the basis for attribution measurement (§3.7.6)

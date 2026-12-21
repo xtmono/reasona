@@ -552,13 +552,14 @@ def revised_sections(doc_text: str, changed_lines: set[int]) -> list[str]:
     return named
 
 
-def build(context: PlanDocContext, *, issue_num: int) -> PlanDocBody:
+def build(context: PlanDocContext, *, issue_num: int | None) -> PlanDocBody:
     """`context` in, four strings out. Title assembly reuses
     `gh_pr.build_pr_title()` so the PR title, the issue title and the
     eventual squash title are the exact same string everywhere it appears --
     `context.subject` already carries the plan's own H1-derived, path-checked
     subject, so this call only re-sanitizes and re-derives width, never
-    picks a different subject."""
+    picks a different subject. `issue_num` `None` -- no issue yet, or none
+    at all with `pr.issue` off -- ends the PR body at `## Plan reference`."""
     pr_title = gh_pr.build_pr_title("docs", context.subject)
     issue_title = pr_title
 
@@ -566,15 +567,15 @@ def build(context: PlanDocContext, *, issue_num: int) -> PlanDocBody:
     why = _demote_headings(_build_why(context))
     test = _demote_headings(_build_test(context))
 
-    pr_body = "\n\n".join(
-        [
-            "## Changes", changes,
-            "## Why we need this", why,
-            "## Test", test,
-            "## Plan reference", "none",
-            f"Closes #{issue_num}",
-        ]
-    )
+    sections = [
+        "## Changes", changes,
+        "## Why we need this", why,
+        "## Test", test,
+        "## Plan reference", "none",
+    ]
+    if issue_num is not None:
+        sections.append(f"Closes #{issue_num}")
+    pr_body = "\n\n".join(sections)
 
     parts: list[str] = []
     for heading, text in zip(gh_pr.ISSUE_SECTIONS, (why, changes, test)):

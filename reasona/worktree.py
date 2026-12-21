@@ -23,9 +23,10 @@ create its OWN branch from scratch. reasona never calls its gh-pr port
 standalone -- it is always the tail of a pipeline that already created this
 unit's worktree -- so there is no issue number yet when the worktree is
 created (the issue is a `gh-pr`-stage artifact). The worktree/branch is
-named by the PR unit itself; `gh_pr.py` renames it in place
-(`git branch -m`) once the issue exists, the same "on a feature/temp
+named by the PR unit itself; with `pr.issue` on, `gh_pr.py` renames it in
+place (`git branch -m`) once the issue exists, the same "on a feature/temp
 branch: rename" path `/gh-pr` itself takes when it is not sitting on base.
+Off, the default, the PR is opened from this unit-named branch as it is.
 
 **`.reasona/` is never synced into a unit worktree, on purpose.** Every
 config/prompt read this project actually makes (`config_file.load_project()`,
@@ -195,10 +196,10 @@ def remove_unit_worktree(workdir: str | Path, plan_name: str, stage_name: str) -
     path = unit_worktree_path(workdir, plan_name, stage_name)
     if not path.is_dir():
         return ""
-    # The branch may have been renamed since creation (`gh_pr.py` renames it
-    # to `issue/<N>-<slug>` once the issue exists) -- read whatever it is
-    # NOW from the worktree itself rather than assuming `unit_branch_name()`
-    # still applies.
+    # The branch may have been renamed since creation (with `pr.issue` on,
+    # `gh_pr.py` renames it to `issue/<N>-<slug>` once the issue exists) --
+    # read whatever it is NOW from the worktree itself rather than assuming
+    # `unit_branch_name()` still applies.
     _, branch_out, _ = _shell.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], path, timeout=30)
     branch = branch_out.strip() or unit_branch_name(plan_name, stage_name)
     return _remove_worktree(workdir, path, branch)

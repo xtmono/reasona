@@ -408,3 +408,4 @@ Start with these:
 | 3.392 | [`--skip-pr` leaves a branch out of a run](3.392-skip-pr-leaves-a-branch-out-of-a-run.md) |
 | 3.393 | [A relative `PWD` is made absolute at startup](3.393-a-relative-pwd-is-made-absolute-at-startup.md) |
 | 3.394 | [The half-named branch error suggests `--skip-pr`](3.394-the-half-named-branch-error-suggests-skip-pr.md) |
+| 3.395 | [An issue per PR is a setting, off by default](3.395-an-issue-per-pr-is-a-setting-off-by-default.md) |

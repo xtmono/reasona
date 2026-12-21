@@ -1627,7 +1627,7 @@ def _build_fix_prompt(
     pr_title: str, findings, ci_command: str | None = None, prior_context: dict | None = None,
     recurring_keys: set[str] | None = None, advisory=None, broaden_sweep: bool = False,
     pr_url: str | None = None, pr_current_title: str | None = None, pr_current_body: str | None = None,
-    pr_issue_num: int | None = None,
+    pr_issue_num: int | None = None, issue_link: config_file.IssueLink = config_file.IssueLink.NONE,
     addendum: str = "",
 ) -> str:
     """Delegates to `reasona.agent.role_prompt.fix_task` (PR 3) -- every
@@ -1642,14 +1642,14 @@ def _build_fix_prompt(
 
     `recurring_keys` and `broaden_sweep` pass straight through to
     `role_prompt.fix_task()` -- see its own docstring for each. So do
-    `pr_current_title`/`pr_current_body`/`pr_issue_num` -- see that
-    function's own docstring for what a `None` on any of them means.
+    `pr_current_title`/`pr_current_body`/`pr_issue_num`/`issue_link` -- see
+    that function's own docstring for what a `None` on any of them means.
     """
     return role_prompt.fix_task(
         pr_title=pr_title, findings=findings, ci_command=ci_command, prior_context=prior_context,
         recurring_keys=recurring_keys, advisory=advisory, broaden_sweep=broaden_sweep,
         pr_url=pr_url, pr_current_title=pr_current_title, pr_current_body=pr_current_body,
-        pr_issue_num=pr_issue_num,
+        pr_issue_num=pr_issue_num, issue_link=issue_link,
         addendum=addendum,
     )
 
@@ -2592,6 +2592,7 @@ def _run_dev_fix(
     pr_current_title: str | None = None,
     pr_current_body: str | None = None,
     pr_issue_num: int | None = None,
+    issue_link: config_file.IssueLink = config_file.IssueLink.NONE,
     addendum: str = "",
     budget: FixBudget | None = None,
     limits: dict | None = None,
@@ -2699,12 +2700,13 @@ def _run_dev_fix(
     (`gh_pr.issue_num_from_branch()`) -- the same authority
     `_apply_description_fix()` re-resolves at write time to validate the
     `Closes #N` line the caller's own `gh_pr.validate_pr_meta()` requires.
-    `None` when that branch was never renamed onto `issue/<N>-<slug>`, in
-    which case `role_prompt.fix_task()` tells dev not to emit a block at
-    all -- a prompt that instead said "keep whatever number the body
-    carries now" left a block satisfiable by copying an operator's wrong
-    edit, or the body's own stale number, straight into a write this
-    orchestrator's own validation would then refuse.
+    `issue_link` says whether that line is required at all (`pr.issue`).
+    `None` with `IssueLink.CREATE` means the branch was never renamed onto
+    `issue/<N>-<slug>`, in which case `role_prompt.fix_task()` tells dev not
+    to emit a block at all -- a prompt that instead said "keep whatever
+    number the body carries now" left a block satisfiable by copying an
+    operator's wrong edit, or the body's own stale number, straight into a
+    write this orchestrator's own validation would then refuse.
     """
     model = dev_model if escalated_model is None else replace(escalated_model, role="dev")
     label = "backend" if escalated_model is None else "backend-escalated"
@@ -2725,7 +2727,7 @@ def _run_dev_fix(
         recurring_keys=recurring_keys,
         advisory=advisory, broaden_sweep=escalated_model is not None,
         pr_url=pr_url, pr_current_title=pr_current_title, pr_current_body=pr_current_body,
-        pr_issue_num=pr_issue_num,
+        pr_issue_num=pr_issue_num, issue_link=issue_link,
         addendum=addendum,
     )
 

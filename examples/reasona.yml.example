@@ -131,6 +131,17 @@ env: {}
 read_only_paths: []
 #  - /Volumes/store/data
 
+# ---------------------------------------------------------------------------
+# Pull requests run-plan and ship-plan open. Read from the files only, this
+# file winning over ~/.reasona/reasona.yml.
+# ---------------------------------------------------------------------------
+
+pr:
+  # true: a GitHub issue per PR, the branch renamed `issue/<N>-<slug>`, and
+  # `Closes #N` ending the body -- for a repository whose CI requires an
+  # issue-linked branch. false: the PR opens from its own branch, closing nothing.
+  issue: false
+
 run_plan:                        # models: `dev-models:` above, all 7 roles
   # --- how many cycles each stage may spend ------------------------------
   review_cycles: 10              # dev <-> review rounds per unit

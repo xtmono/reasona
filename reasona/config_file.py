@@ -76,6 +76,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 import yaml
@@ -469,6 +470,47 @@ def resolve_read_only_paths(project_cfg: dict, global_cfg: dict, workdir: Path) 
         if "read_only_paths" in cfg:
             return _read_only_section(cfg, source, workdir)
     return ()
+
+
+class IssueLink(Enum):
+    """`pr.issue` -- whether a PR this pipeline opens gets a GitHub issue of
+    its own. One value per run step that asks, so a caller branches on the
+    mode rather than on a flag.
+
+        pr:
+          issue: true
+    """
+
+    #: The default. The PR is opened from the branch it was built on and its
+    #: body closes nothing.
+    NONE = "none"
+    #: An issue per PR, the branch renamed `issue/<N>-<slug>` before the
+    #: first push, and `Closes #N` as the body's last line -- for a
+    #: repository whose CI requires an issue-linked branch.
+    CREATE = "create"
+
+
+def resolve_pr_issue(project_cfg: dict, global_cfg: dict) -> IssueLink:
+    """`pr.issue` from the project file, else the global one, else off.
+
+    Read from the files only, like `ci:`: whether a PR needs an issue is
+    the repository's rule, not one run's. A value that is not `true` or
+    `false` is an error rather than off -- a quoted `"true"` silently read
+    as off is a setting the operator believes is in force and is not."""
+    for cfg, source in ((project_cfg, "project .reasona/reasona.yml"), (global_cfg, "global reasona.yml")):
+        section = cfg.get("pr")
+        if section is None:
+            continue
+        if not isinstance(section, dict):
+            raise ConfigError(f"{source}: pr must be a mapping, e.g. `pr: {{issue: true}}`")
+        if "issue" not in section:
+            continue
+
+        value = section["issue"]
+        if not isinstance(value, bool):
+            raise ConfigError(f"{source}: pr.issue must be true or false, got {value!r}")
+        return IssueLink.CREATE if value else IssueLink.NONE
+    return IssueLink.NONE
 
 
 # --- caps and timeouts, per command -------------------------------------------

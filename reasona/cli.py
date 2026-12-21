@@ -960,8 +960,8 @@ def _cmd_make_prd(args: argparse.Namespace) -> int:
 
 def _cmd_ship_plan(args: argparse.Namespace) -> int:
     """`ship-plan` -- the equivalent of `run-plan`'s ship path, for a plan
-    DOCUMENT rather than a code unit: preflight -> issue -> PR -> gh-review
-    -> squash-merge. See `reasona.ship_plan.run_ship_plan()`'s own
+    DOCUMENT rather than a code unit: preflight -> issue (`pr.issue` on
+    only) -> PR -> gh-review -> squash-merge. See `reasona.ship_plan.run_ship_plan()`'s own
     docstring for why this is a new driver rather than `gh_pr.run_gh_pr()`
     called with a different unit."""
     from reasona import config_file, console, ledger, run_lock, ship_plan
@@ -1389,8 +1389,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_ship_plan.add_argument(
         "--restart", action="store_true",
         help=(
-            "Drop this document's ship ledger and start over -- a fresh issue, "
-            "branch and PR. Use it when the recorded PR no longer exists or was "
+            "Drop this document's ship ledger and start over -- a fresh branch "
+            "and PR (and issue, with pr.issue on). Use it when the recorded PR "
+            "no longer exists or was "
             "closed. Also tears the ship worktree down and deletes its local "
             "branch unconditionally, discarding any unpushed commit sitting "
             "there. Nothing on GitHub is touched: whatever the ledger pointed at "

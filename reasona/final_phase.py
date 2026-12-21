@@ -1451,7 +1451,7 @@ def _widened_files_trailer(entries: list[dict]) -> str:
 
 def _apply_description_fix(
     workdir: Path, raw_output: str, *, pr_url: str, current: tuple[str, str] | None,
-    findings: list[Finding], plan_name: str | None = None,
+    findings: list[Finding], issue_link: config_file.IssueLink, plan_name: str | None = None,
 ) -> tuple[str, str] | None:
     """Write the PR description correction `raw_output` carries, if it
     carries one: one of `_DESC_APPLIED`/`_DESC_REJECTED`/`_DESC_UNSAFE`/
@@ -1480,10 +1480,12 @@ def _apply_description_fix(
     - a title naming no unit number, no plan of `plan_name`'s and no local
       path: the title becomes the squash subject, and cutting the
       reference out leaves a broken one;
-    - the issue number, resolved live from the branch checked out in
-      `workdir` -- `rename_branch_for_pr()` has already put it on
-      `issue/<N>-<slug>` by the time this stage runs, and the number is
-      what `Closes #N` has to agree with;
+    - with `issue_link` `CREATE` (`pr.issue` on), the issue number,
+      resolved live from the branch checked out in `workdir` --
+      `rename_branch_for_pr()` has already put it on `issue/<N>-<slug>` by
+      the time this stage runs, and the number is what `Closes #N` has to
+      agree with. With `NONE` the PR closes no issue and nothing is
+      resolved, whatever the branch is named;
     - `validate_pr_meta()` on the pair itself;
     - a baseline at all: `current` is `None` when this cycle could not read
       the PR, and a write with nothing to compare or restore to is one
@@ -1529,9 +1531,11 @@ def _apply_description_fix(
             "the title becomes the squash commit's subject, which carries none of them"
         )
     body = gh_pr.scrub_pr_body(body, plan_name)
-    issue_num = _live_issue_num(workdir)
-    if issue_num is None:
-        return _DESC_REJECTED, "no issue number resolved from this unit's checked-out branch"
+    issue_num = None
+    if issue_link is config_file.IssueLink.CREATE:
+        issue_num = _live_issue_num(workdir)
+        if issue_num is None:
+            return _DESC_REJECTED, "no issue number resolved from this unit's checked-out branch"
 
     violations = gh_pr.validate_pr_meta(title=title, body=body, issue_num=issue_num)
     if violations:
@@ -3115,18 +3119,23 @@ def run_final_audit(
         pr_current_title, pr_current_body = (
             pre_fix_pair if pr_url and pre_fix_pair is not None else (None, None)
         )
-        # The number `Closes #<N>` must carry -- resolved the same live way
-        # `_apply_description_fix()` resolves it again at write time
-        # (`_live_issue_num()`), rather than trusting whatever
-        # number the current body happens to hold. Telling dev to "keep the
-        # number currently present" left the prompt satisfiable by a block
-        # `_apply_description_fix()`'s own validation then rejects, e.g.
-        # after an operator edits `Closes #N` to the wrong issue: dev copies
-        # exactly what the instruction asked for and still fails the write.
-        # `None` when this branch was never renamed onto `issue/<N>-<slug>`
-        # -- `role_prompt.fix_task()` then tells dev not to emit a block at
-        # all rather than one this orchestrator can never write.
-        pr_issue_num = _live_issue_num(workdir) if pr_url else None
+        # The number `Closes #<N>` must carry, with `pr.issue` on --
+        # resolved the same live way `_apply_description_fix()` resolves it
+        # again at write time (`_live_issue_num()`), rather than trusting
+        # whatever number the current body happens to hold. Telling dev to
+        # "keep the number currently present" left the prompt satisfiable by
+        # a block `_apply_description_fix()`'s own validation then rejects,
+        # e.g. after an operator edits `Closes #N` to the wrong issue: dev
+        # copies exactly what the instruction asked for and still fails the
+        # write. `issue_unresolved` when this branch was never renamed onto
+        # `issue/<N>-<slug>` -- `role_prompt.fix_task()` then tells dev not
+        # to emit a block at all rather than one this orchestrator can never
+        # write. With `pr.issue` off the PR closes nothing and no number is
+        # needed.
+        issue_link = config_file.resolve_pr_issue(config_file.load_project(log_workdir), config_file.load_global())
+        issue_linked = pr_url is not None and issue_link is config_file.IssueLink.CREATE
+        pr_issue_num = _live_issue_num(workdir) if issue_linked else None
+        issue_unresolved = issue_linked and pr_issue_num is None
 
         # The two cases where a fix dispatch gets more than the findings: the
         # previous attempt was discarded, or it did the work and never
@@ -3148,15 +3157,15 @@ def run_final_audit(
         # Only where this prompt carries the block instruction AND the live
         # pair the note tells dev to rebuild from -- the same condition
         # `role_prompt.fix_task()` prints `Current title:` under: a PR URL, a
-        # resolved issue number (without one the prompt FORBIDS a block),
-        # and a readable pair. A cycle whose PR URL or metadata read failed
-        # leaves both the reason and `desc_fix_retry_used` untouched for the
-        # next dispatch that can use them; the stage budget still bounds how
-        # many such cycles run.
+        # resolved issue number where one is needed (without one the prompt
+        # FORBIDS a block), and a readable pair. A cycle whose PR URL or
+        # metadata read failed leaves both the reason and
+        # `desc_fix_retry_used` untouched for the next dispatch that can use
+        # them; the stage budget still bounds how many such cycles run.
         desc_prompt_usable = (
-            pr_url is not None and pr_issue_num is not None and pr_current_title is not None
+            pr_url is not None and not issue_unresolved and pr_current_title is not None
         )
-        if last_desc_fix_reason and pr_url and pr_issue_num is None:
+        if last_desc_fix_reason and issue_unresolved:
             # A prompt that forbids the block is not a delivery point that
             # will ever come right: the issue number is read from the
             # checked-out branch, which this stage does not rename. Keeping
@@ -3224,7 +3233,7 @@ def run_final_audit(
             label_suffix=f"final-r{round_num}",
             phase="final", name_scope=f"r{round_num}",
             pr_url=pr_url, pr_current_title=pr_current_title, pr_current_body=pr_current_body,
-            pr_issue_num=pr_issue_num,
+            pr_issue_num=pr_issue_num, issue_link=issue_link,
             addendum=retry_addendum,
             budget=budget, limits=dev_limits,
             on_unfinished=ci_gate.OnUnfinished.RERUN,
@@ -3287,7 +3296,7 @@ def run_final_audit(
                 raw_text = ""
             outcome = _apply_description_fix(
                 workdir, raw_text, pr_url=pr_url, current=pre_fix_pair,
-                findings=result.review_result.must_fix, plan_name=plan_name,
+                findings=result.review_result.must_fix, issue_link=issue_link, plan_name=plan_name,
             )
             if outcome is not None and outcome[0] == _DESC_IGNORED:
                 console.report(

@@ -266,6 +266,32 @@ read_only_paths: [/Volumes/store/data]
 
 See docs/ARCHITECTURE.md §3.369 and §3.380.
 
+### An issue per PR (`pr: issue:`)
+
+By default `run-plan` and `ship-plan` open a PR from the branch the work was built on, and the PR body
+ends at its `## Plan reference` section. A repository whose CI requires every PR to name an issue turns
+the issue path on:
+
+```yaml
+# <repo>/.reasona/reasona.yml, or ~/.reasona/reasona.yml
+pr:
+  issue: true
+```
+
+With it on, each PR first gets a GitHub issue (an open one with the same title is reused), its branch is
+renamed `issue/<N>-<slug>` before the first push, and its body ends with `Closes #N`. `ship-plan` does
+the same for the plan document's PR.
+
+- The project file wins over the global one. Absent from both, the path is off.
+- The value is `true` or `false`. Any other value, `"true"` and `1` included, stops the command with an
+  error naming the file.
+- Read from the files only: no flag or environment variable sets it.
+- The setting decides, not the ledger: a unit resumed with the path off ignores an issue an earlier run
+  recorded and opens its PR from the branch it stands on, with a body that closes nothing. A PR the
+  earlier run already opened is reused with its body as it is.
+
+See docs/ARCHITECTURE.md §3.395.
+
 ## Run options
 
 The same section, the same env prefix, the same five layers — for the

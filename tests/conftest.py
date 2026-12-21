@@ -177,6 +177,16 @@ def _no_developer_global_config(monkeypatch, tmp_path_factory):
     )
 
 
+@pytest.fixture
+def pr_issue_on(_no_developer_global_config):
+    """`pr: issue: true` in this test's global `reasona.yml`: every PR gets an
+    issue of its own, an `issue/<N>-<slug>` branch and a closing `Closes #N`.
+    Off is the default, so a test of that path asks for it."""
+    from reasona import config_file
+
+    config_file.GLOBAL_CONFIG_PATH.write_text("pr:\n  issue: true\n", encoding="utf-8")
+
+
 @pytest.fixture(autouse=True)
 def _no_live_settings():
     """`cli.main()` starts `read_only_paths:` and `env:` for the whole

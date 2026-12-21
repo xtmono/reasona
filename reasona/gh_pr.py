@@ -1,6 +1,8 @@
 """Ports `/gh-pr` (`target-dev-plugins/plugins/dev/skills/gh-pr/
 SKILL.md`): issue -> branch rename -> push -> PR, with the same structural
-title/body validation that skill enforces.
+title/body validation that skill enforces. The issue and the rename run only
+with `pr.issue` on (`config_file.IssueLink.CREATE`); off, the default, the
+PR is opened from the unit's branch as it is and its body closes nothing.
 
 **What is NOT ported, and why.** `/gh-pr` §4 re-runs `make ci`/
 `make lint-md` before creating the PR unconditionally, for any
@@ -23,9 +25,10 @@ standalone, against whatever the caller already has checked out --
 module is never invoked standalone: by the time it runs, the unit already
 has its own dedicated worktree (`reasona.worktree`), checked out on a
 unit-named branch, from before cycle-0 even started. There is no "on base"
-case to handle -- the worktree's branch is never literally base -- so this
-always takes the `/gh-pr` skill's "on a feature/temp branch: rename in
-place" path (`rename_branch_for_pr()`), never `checkout -b`.
+case to handle -- the worktree's branch is never literally base -- so with
+`pr.issue` on this always takes the `/gh-pr` skill's "on a feature/temp
+branch: rename in place" path (`rename_branch_for_pr()`), never
+`checkout -b`.
 
 **Title/body are built deterministically, then independently re-checked --
 the same `build()`/`guard()` split `reasona.squash` already uses.**
@@ -716,10 +719,14 @@ def pr_changed_files(workdir: Path, pr_number: int) -> set[str]:
     return {f["path"] for f in data.get("files", []) if f.get("path")}
 
 
-def build_pr_body(*, issue_num: int, plan_name: str, unit: PRUnit, summary: dict[str, str] | None = None) -> str:
+def build_pr_body(
+    *, issue_num: int | None, plan_name: str, unit: PRUnit, summary: dict[str, str] | None = None,
+) -> str:
     """The four sections this repository settled on, then the `Closes #N`
     line P4 checks for -- `## Changes`, `## Why we need this`, `## Test`,
-    `## Plan reference`, `Closes #N`, in that order.
+    `## Plan reference`, `Closes #N`, in that order. `issue_num` `None`
+    (`pr.issue` off) ends the body at `## Plan reference`: the PR closes
+    nothing.
 
     **The order and the section set are the contract, not a default.**
     Measured over the 60 most recently merged PRs in the target repo: the
@@ -764,15 +771,15 @@ def build_pr_body(*, issue_num: int, plan_name: str, unit: PRUnit, summary: dict
             "was opened."
         )
     reference = plan_unit_reference(plan_name or "none", unit.index)
-    return "\n\n".join(
-        [
-            _CHANGES_HEADING, changes or "(none)",
-            _WHY_HEADING, why,
-            _TEST_HEADING, test,
-            _PLAN_REF_HEADING, reference,
-            f"Closes #{issue_num}",
-        ]
-    )
+    sections = [
+        _CHANGES_HEADING, changes or "(none)",
+        _WHY_HEADING, why,
+        _TEST_HEADING, test,
+        _PLAN_REF_HEADING, reference,
+    ]
+    if issue_num is not None:
+        sections.append(f"Closes #{issue_num}")
+    return "\n\n".join(sections)
 
 
 #: The issue body's own skeleton, fixed for the same reason the PR body's is.
@@ -889,11 +896,15 @@ def _title_from_summary(summary: dict[str, str] | None) -> str | None:
     return build_pr_title(cc_type.strip().lower(), subject)
 
 
-def validate_pr_meta(*, title: str, body: str, issue_num: int) -> list[str]:
+def validate_pr_meta(*, title: str, body: str, issue_num: int | None) -> list[str]:
     """Independent re-derivation of `/gh-pr` SKILL.md §8's P1-P10 checks --
     never consults `build_pr_title()`/`build_pr_body()`'s own logic, the
     same `squash.guard()` re-derives `squash.build()`'s output rather than
     trusting it. Returns the violated check codes, `[]` if clean.
+
+    `issue_num` is the issue the body must close, or `None` when the PR
+    closes none (`pr.issue` off): P4 and P9 then do not apply, every other
+    check does.
 
     **P8 (`## Plan reference` header) exists so every PR body in the target
     repository has the same four-section skeleton regardless of which tool
@@ -925,7 +936,7 @@ def validate_pr_meta(*, title: str, body: str, issue_num: int) -> list[str]:
     if _TITLE_TRAILING_PERIOD_RE.search(title):
         violations.append("P3")
     m = _BODY_CLOSES_RE.search(body)
-    if not m or int(m.group("n")) != issue_num:
+    if issue_num is not None and (not m or int(m.group("n")) != issue_num):
         violations.append("P4")
     if not _BODY_CHANGES_RE.search(body):
         violations.append("P5")
@@ -937,7 +948,7 @@ def validate_pr_meta(*, title: str, body: str, issue_num: int) -> list[str]:
         violations.append("P8")
     non_blank = [line.strip() for line in body.splitlines() if line.strip()]
     last_m = _BODY_CLOSES_LAST_LINE_RE.match(non_blank[-1]) if non_blank else None
-    if not last_m or int(last_m.group("n")) != issue_num:
+    if issue_num is not None and (not last_m or int(last_m.group("n")) != issue_num):
         violations.append("P9")
     if _display_width(title) > _TITLE_WIDTH_LIMIT:
         violations.append("P10")
@@ -951,6 +962,8 @@ def validate_pr_meta(*, title: str, body: str, issue_num: int) -> list[str]:
 #: sentences below are kept beside the checks that produce them so the two
 #: move together, and both the heading names and the width limit are
 #: interpolated from the constants that define them rather than copied.
+#: `P4` and `P9` come only from a PR that closes an issue (`pr.issue` on), so
+#: a role correcting a PR without one is never told to add a `Closes` line.
 _PR_META_CONDITIONS = {
     "P1": "the title must not open with a `#<number>` prefix",
     "P2": "the title must read `<type>: <subject>` on a single line",
@@ -1498,7 +1511,7 @@ def parse_description_fix(text: str) -> tuple[str, str] | None:
 
 
 def repair_pr(
-    workdir: Path, *, pr_url: str, title: str, body: str, issue_num: int,
+    workdir: Path, *, pr_url: str, title: str, body: str, issue_num: int | None,
     max_attempts: int = MAX_PR_REPAIR_ATTEMPTS,
     expected: tuple[str, str] | None = None,
     owned: list[tuple[str, str]] | None = None,
@@ -1822,6 +1835,67 @@ def _base_failure_reason(
     )
 
 
+def _unit_issue(
+    *, workdir: Path, log_workdir: Path, stage_name: str, unit: PRUnit, plan_name: str | None,
+    title: str, summary: dict[str, str] | None, identity: TitleIdentity, repair_attempts: int,
+) -> tuple[int | None, str, str | None]:
+    """The issue this unit's PR closes, with `pr.issue` on: the one the
+    ledger recorded on an earlier run, an open one carrying this title, or
+    a new one. Returns `(issue_num, reason, meta_reason)`: `issue_num`
+    `None` when none could be had, with `reason` saying why; `meta_reason`
+    naming an issue-meta violation no repair cleared, which is recorded and
+    never blocks.
+
+    `identity` is derived from the PLAN's own `(unit_type, subject)`, not
+    from `title` -- which may by now be an LLM-generated title this module
+    never truncated. The question the duplicate gate asks is whether THIS
+    UNIT's subject is long enough that a sibling unit could share its built
+    title, and a subject that fails that test fails it whichever string ends
+    up on the issue. Refusing adoption there is the conservative direction:
+    an extra issue is untidy, closing another unit's is a defect."""
+    known_issue = ledger.known_issue_number(log_workdir, plan_name, stage_name) if plan_name else None
+    if known_issue is not None:
+        return known_issue, "issue known from an earlier run", None
+
+    issue_title = title  # same title the PR itself will carry (LLM-generated when available)
+    issue_body = build_issue_body(plan_name=plan_name or "", unit=unit, summary=summary)
+    # Checked before creating, the same way `find_duplicate_pr()` is:
+    # `--restart` wipes the ledger that recorded the issue, and without
+    # this a restart opens a second one for work that already has it.
+    dup_issue, _dup_url = find_duplicate_issue(workdir, title=issue_title, identity=identity)
+    if dup_issue is not None:
+        issue_num, issue_reason = dup_issue, "issue already open"
+    else:
+        issue_num, issue_reason = create_issue(workdir, title=issue_title, body=issue_body)
+    if issue_num is None:
+        return None, issue_reason, None
+    if plan_name:
+        ledger.mark_issue_created(log_workdir, plan_name, stage_name, issue_num)
+
+    # Detect against the issue's ACTUAL state (`gh issue view`), not the
+    # local `issue_title`/`issue_body` strings just handed to
+    # `create_issue()` -- see `_view_meta()`'s docstring. A `gh issue
+    # view` failure falls back to the local strings, the best
+    # information still available.
+    actual_title, actual_body, view_reason = _view_meta(workdir, kind="issue", ref=str(issue_num))
+    if view_reason:
+        actual_title, actual_body = issue_title, issue_body
+    issue_violations = validate_issue_meta(title=actual_title, body=actual_body)
+    if not issue_violations:
+        return issue_num, issue_reason, None
+
+    issue_repaired, _issue_repair_reason = repair_issue(
+        workdir, issue_num=issue_num, title=issue_title, body=issue_body, max_attempts=repair_attempts,
+    )
+    if issue_repaired:
+        return issue_num, issue_reason, None
+    # Recorded, never blocked: the PR itself is still worth creating even
+    # with an imperfect issue -- see module docstring's `repair_pr()`/
+    # `P1`-`P7` rationale for why a metadata violation is not a judgment
+    # about the code.
+    return issue_num, issue_reason, f"issue-meta violation persisted: {issue_violations}"
+
+
 def run_gh_pr(
     *,
     workdir: str | Path,
@@ -1836,7 +1910,10 @@ def run_gh_pr(
     budget: FixBudget | None = None,
 ) -> GhPrResult:
     """`duplicate check -> summarize actual diff -> create issue -> rename
-    branch -> push + create PR -> validate/repair`.
+    branch -> push + create PR -> validate/repair`. The issue and the rename
+    run only with `pr.issue` on (`config_file.resolve_pr_issue()`, read from
+    `repo_workdir`); off, the PR opens from the branch checked out in
+    `workdir` and `GhPrResult.issue_num` stays `None`.
 
     `repo_workdir`, when given, is the top-level target repo -- used only
     for the `ci: full:` command lookup below, same `workdir`-is-this-
@@ -1845,10 +1922,10 @@ def run_gh_pr(
     make. Defaults to `workdir` when not given.
 
     `plan_name`, when given, is the same resume flag `final_phase.py`
-    already threads through: a known issue number from an earlier,
-    interrupted run of this unit is reused (never a second throwaway issue
-    for the same unit), and a newly created issue's number is recorded back
-    for the next resume, mirroring `ledger.known_pr_url()`/
+    already threads through: with `pr.issue` on, a known issue number from
+    an earlier, interrupted run of this unit is reused (never a second
+    throwaway issue for the same unit), and a newly created issue's number
+    is recorded back for the next resume, mirroring `ledger.known_pr_url()`/
     `mark_pr_created()`'s existing pattern for the PR itself.
 
     `resolved`/`rundir`, when both given, drive one `generate_pr_summary()`
@@ -1921,59 +1998,24 @@ def run_gh_pr(
         if llm_title:
             title = llm_title
 
+    issue_link = config_file.resolve_pr_issue(config_file.load_project(log_workdir), config_file.load_global())
+    issue_num: int | None = None
     issue_meta_reason: str | None = None
-    known_issue = ledger.known_issue_number(log_workdir, plan_name, stage_name) if plan_name else None
-    if known_issue is not None:
-        issue_num = known_issue
-    else:
-        issue_title = title  # same title the PR itself will carry (LLM-generated when available)
-        issue_body = build_issue_body(plan_name=plan_name or "", unit=unit, summary=summary)
-        # Checked before creating, the same way `find_duplicate_pr()` is:
-        # `--restart` wipes the ledger that recorded the issue, and without
-        # this a restart opens a second one for work that already has it.
-        #
-        # `identity` is derived from the PLAN's own `(unit_type, subject)`,
-        # not from `issue_title` -- which may by now be an LLM-generated
-        # title (above) this function never truncated. The question the gate
-        # asks is whether THIS UNIT's subject is long enough that a sibling
-        # unit could share its built title, and a subject that fails that
-        # test fails it whichever string ends up on the issue. Refusing
-        # adoption there is the conservative direction: an extra issue is
-        # untidy, closing another unit's is a defect.
-        dup_issue, _dup_url = find_duplicate_issue(
-            workdir, title=issue_title, identity=title_identity(unit_type, subject),
+    if issue_link is config_file.IssueLink.CREATE:
+        issue_num, issue_reason, issue_meta_reason = _unit_issue(
+            workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, unit=unit, plan_name=plan_name,
+            title=title, summary=summary, identity=title_identity(unit_type, subject),
+            repair_attempts=dev_limits["pr_repair_attempts"],
         )
-        if dup_issue is not None:
-            issue_num, issue_reason = dup_issue, "issue already open"
-        else:
-            issue_num, issue_reason = create_issue(workdir, title=issue_title, body=issue_body)
         if issue_num is None:
             return GhPrResult(passed=False, reason=issue_reason)
-        if plan_name:
-            ledger.mark_issue_created(log_workdir, plan_name, stage_name, issue_num)
-
-        # Detect against the issue's ACTUAL state (`gh issue view`), not the
-        # local `issue_title`/`issue_body` strings just handed to
-        # `create_issue()` -- see `_view_meta()`'s docstring. A `gh issue
-        # view` failure falls back to the local strings, the best
-        # information still available.
-        actual_title, actual_body, view_reason = _view_meta(workdir, kind="issue", ref=str(issue_num))
-        if view_reason:
-            actual_title, actual_body = issue_title, issue_body
-        issue_violations = validate_issue_meta(title=actual_title, body=actual_body)
-        if issue_violations:
-            issue_repaired, _issue_repair_reason = repair_issue(
-                workdir, issue_num=issue_num, title=issue_title, body=issue_body,
-                max_attempts=dev_limits["pr_repair_attempts"],
-            )
-            if not issue_repaired:
-                # Recorded, never blocked: the PR itself is still worth
-                # creating even with an imperfect issue -- see module
-                # docstring's `repair_pr()`/`P1`-`P7` rationale for why a
-                # metadata violation is not a judgment about the code.
-                issue_meta_reason = f"issue-meta violation persisted: {issue_violations}"
-
-    branch, branch_reason = rename_branch_for_pr(workdir, issue_num=issue_num, subject=subject)
+        branch, branch_reason = rename_branch_for_pr(workdir, issue_num=issue_num, subject=subject)
+    else:
+        # No issue to name the branch after: the PR opens from the branch
+        # the unit was built on, and the ledger's issue from an earlier run
+        # with `pr.issue` on is left unread -- the setting decides.
+        branch = final_phase._current_branch(workdir)
+        branch_reason = "could not read the branch checked out in the unit's worktree"
     if branch is None:
         return GhPrResult(passed=False, reason=branch_reason, issue_num=issue_num)
 

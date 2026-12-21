@@ -9,9 +9,10 @@ reasona run-plan docs/plans/<plan>.md --workdir .
 ```
 
 **PR creation and merge run by default.** Shipping a passing plan the whole
-way to a merged PR is run-plan's own point: it opens a real PR (issue
-creation, structural title/body validation+repair, then CI/bot watching
-with an auto-fix loop -- see `docs/ARCHITECTURE.md` §3.12/§3.13) and
+way to a merged PR is run-plan's own point: it opens a real PR (structural
+title/body validation+repair, then CI/bot watching with an auto-fix loop --
+see `docs/ARCHITECTURE.md` §3.12/§3.13; an issue per PR only with
+`pr: issue: true`, see [configuration](configuration.md)) and
 squash-merges it once that settles
 -- both outward-facing, hard-to-undo actions on the target repo's real
 GitHub state, so opt OUT explicitly when that is not what you want:
@@ -255,9 +256,10 @@ anything else in the repository fails the run without being reverted.
 
 `refine-plan` converges a document; it does not put it on `main`. Once a
 plan's reviewers agree (any `## Open decisions (human)` a person still owns
-notwithstanding), `ship-plan` is the step that opens the issue, the PR, and
-squash-merges it -- `run-plan`'s own ship path (`gh-pr` -> `gh-review` ->
-squash-merge), reassembled for a document instead of a code unit:
+notwithstanding), `ship-plan` is the step that opens the PR (and its issue,
+with `pr: issue: true`) and squash-merges it -- `run-plan`'s own ship path
+(`gh-pr` -> `gh-review` -> squash-merge), reassembled for a document instead
+of a code unit:
 
 ```bash
 reasona ship-plan docs/plans/<plan>.md --workdir <target-repo>
@@ -278,15 +280,17 @@ falls through the same priority chain as every other role -- env var
 `.reasona/reasona.yml` > global `~/.reasona/reasona.yml` > hardcoded
 default.
 
-The branch is `issue/<N>-<slug>`, the same shape `run-plan` uses — a repo
-that enforces a branch-name rule in CI accepts both paths identically. It
-is created under a working name and renamed once the issue exists, always
-before the first push, because this command creates nothing on GitHub
-until the local commit has passed its scope guard.
+The branch is `ship-plan/<plan-name>`, and the PR body closes nothing. With
+`pr: issue: true` the branch is `issue/<N>-<slug>` instead, the same shape
+`run-plan` uses then — a repo that enforces a branch-name rule in CI accepts
+both paths identically. It is created under the working name and renamed
+once the issue exists, always before the first push, because this command
+creates nothing on GitHub until the local commit has passed its scope guard.
 
 `--restart` drops this document's ship ledger and starts over with a fresh
-issue, branch and PR. Use it when the recorded PR no longer exists or was
-closed — a plain re-run would otherwise find the same dead PR every time.
+branch and PR (and issue, with `pr: issue: true`). Use it when the recorded
+PR no longer exists or was closed — a plain re-run would otherwise find the
+same dead PR every time.
 It also tears the ship worktree below down and deletes its local branch
 unconditionally, discarding any unpushed commit sitting there. Nothing on
 GitHub is touched: whatever the ledger pointed at stays where it is.
@@ -307,7 +311,7 @@ content this command ever writes to it is the plan file itself, once, on
 the merged path's own delivery step (below) -- and it interrupts cleanly: a
 plain re-run of the same command resumes from wherever an earlier attempt
 left off (the ledger under `.reasona/log/dev/<plan-name>/ship-plan/` names
-the branch, the issue and the PR it already created). The finished document
+the branch, the issue if any, and the PR it already created). The finished document
 is delivered back over your own copy once the merge lands, and the worktree
 removed; on a `--no-merge` stop or any failure the worktree is kept instead,
 with its path in the result, so you can inspect what shipped or resume it
@@ -348,7 +352,7 @@ reasona run-plan docs/plans/<plan>.md --workdir <repo> --no-ship    # stop at th
 Opening a real PR and squash-merging it are outward-facing, hard-to-undo
 actions on the target repo's real GitHub state, so opt OUT explicitly
 (`--no-ship`/`--no-merge`) when that is not what you want. `--ship` runs
-`gh_pr.py` (issue creation, structural title/body
+`gh_pr.py` (issue creation with `pr: issue: true`, structural title/body
 validation and repair) then `gh_review.py` (CI/compliance/bugbot watching
 with an auto-fix loop) -- ports of dev-ralf's `/gh-pr`/`/gh-review`, see
 docs/ARCHITECTURE.md §3.12/§3.13. `--gh-review-max-wait SECONDS` (default
@@ -384,10 +388,10 @@ last checkpointed cycle rather than restarting from cycle 1. No flags are
 needed for a plain retry.
 
 `create_pr()` still asks `gh pr view` first on every resume (and `gh_pr.py`
-applies the same pattern to the GitHub issue it creates); the ledger's
-recorded PR url/issue number is consulted only as a fallback when that
-live check finds nothing (e.g. the push succeeded but the process died
-before the URL was read back). `sync_main()` uses no ledger at all -- git's
+applies the same pattern to the GitHub issue it creates with `pr: issue:
+true`); the ledger's recorded PR url/issue number is consulted only as a
+fallback when that live check finds nothing (e.g. the push succeeded but
+the process died before the URL was read back). `sync_main()` uses no ledger at all -- git's
 own merge is already idempotent, so re-running it is always safe on its
 own.
 

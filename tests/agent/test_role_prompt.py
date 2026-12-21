@@ -1,4 +1,5 @@
 from reasona.agent import role_prompt
+from reasona.config_file import IssueLink
 from reasona.finding_adapter import Disposition, DispositionBasis, Finding, Severity
 
 
@@ -303,7 +304,7 @@ def test_fix_prompt_with_a_pr_url_carries_the_current_title_and_body():
     prompt = role_prompt.fix_task(
         pr_title="t", findings=[_finding()], pr_url="https://gh/pr/9",
         pr_current_title="feat: old title", pr_current_body="old body text",
-        pr_issue_num=9,
+        pr_issue_num=9, issue_link=IssueLink.CREATE,
     )
     assert "gh pr edit" not in prompt
     assert "PR-DESCRIPTION-FIX" in prompt
@@ -323,7 +324,7 @@ def test_fix_prompt_states_what_the_orchestrator_checks_before_writing():
     prompt = role_prompt.fix_task(
         pr_title="t", findings=[_finding()], pr_url="https://gh/pr/9",
         pr_current_title="feat: old title", pr_current_body="old body text",
-        pr_issue_num=9,
+        pr_issue_num=9, issue_link=IssueLink.CREATE,
     )
     assert "## Changes" in prompt
     assert "## Why we need this" in prompt
@@ -340,6 +341,20 @@ def test_fix_prompt_states_what_the_orchestrator_checks_before_writing():
     assert "P4" not in prompt and "P9" not in prompt
 
 
+def test_fix_prompt_without_an_issue_asks_for_a_block_that_closes_nothing():
+    """`pr.issue` off (the default): there is no issue number to resolve, and
+    none is needed -- the block is still asked for, with every condition but
+    the closing line."""
+    prompt = role_prompt.fix_task(
+        pr_title="t", findings=[_finding()], pr_url="https://gh/pr/9",
+        pr_current_title="feat: old title", pr_current_body="old body text",
+    )
+    assert "=== PR-DESCRIPTION-FIX ===" in prompt
+    assert "## Plan reference" in prompt
+    assert "Closes" not in prompt
+    assert "could not resolve the issue number" not in prompt
+
+
 def test_a_description_findings_own_account_line_reconciles():
     """The plan asks for a description finding accounted on its own line to
     leave `fix_account`'s `unaccounted` empty. Its location is not a
@@ -353,7 +368,7 @@ def test_a_description_findings_own_account_line_reconciles():
     prompt = role_prompt.fix_task(
         pr_title="t", findings=[description], pr_url="https://gh/pr/9",
         pr_current_title="feat: old title", pr_current_body="old body text",
-        pr_issue_num=9,
+        pr_issue_num=9, issue_link=IssueLink.CREATE,
     )
     assert "- [CRITICAL] PR description" in prompt
 
@@ -370,6 +385,7 @@ def test_a_description_findings_own_account_line_reconciles():
 def test_fix_prompt_with_a_pr_url_but_unreadable_meta_tells_dev_not_to_guess():
     prompt = role_prompt.fix_task(
         pr_title="t", findings=[_finding()], pr_url="https://gh/pr/9", pr_issue_num=9,
+        issue_link=IssueLink.CREATE,
     )
     assert "PR-DESCRIPTION-FIX" in prompt
     assert "could not be read" in prompt
@@ -387,6 +403,7 @@ def test_fix_prompt_with_a_pr_url_but_unresolved_issue_num_tells_dev_not_to_emit
     prompt = role_prompt.fix_task(
         pr_title="t", findings=[_finding()], pr_url="https://gh/pr/9",
         pr_current_title="feat: old title", pr_current_body="old body text",
+        issue_link=IssueLink.CREATE,
     )
     # The instruction NAMES the block (to tell dev not to emit one), but the
     # block TEMPLATE itself -- what a cycle with a resolved number prints --

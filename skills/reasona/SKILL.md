@@ -306,7 +306,7 @@ report" page is not this report; it stays short.
 - Follow the operator's own writing rules, if they have any, and keep one register per report.
 - The push under §4 carries only the conclusion, under 200 characters.
 - A `ship-plan` that ran between the two stages gets one line in the `run-plan` report's section 1:
-  its issue, PR, merge commit, and unit count.
+  its PR, merge commit, and unit count, and its issue when `pr: issue: true` opened one.
 
 **Where the summary lives.** Every run appends its end-of-run summary to `run.log` under stamped
 `[summary]` headers, and one JSON line to `summary.jsonl` beside it:
@@ -497,7 +497,7 @@ plan.
 
 ### `ship-plan <plan_file> --workdir <repo>`
 Ships an already-converged plan document as ONE PR (no per-unit coding — that's `run-plan`'s job).
-- `--restart` — drops the ship ledger and starts a fresh issue/branch/PR; also tears down and
-  deletes the local ship worktree/branch unconditionally. Use only when the recorded PR no longer
-  exists or was closed.
+- `--restart` — drops the ship ledger and starts a fresh branch/PR (and issue, with `pr: issue:
+  true`); also tears down and deletes the local ship worktree/branch unconditionally. Use only when
+  the recorded PR no longer exists or was closed.
 - `--no-merge` — stop at an open PR instead of squash-merging once it's mergeable.

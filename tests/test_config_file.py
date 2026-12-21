@@ -1038,3 +1038,64 @@ def test_shared_source_exempt_is_empty_without_the_key():
 def test_shared_source_exempt_rejects_anything_but_a_list_of_paths(value):
     with pytest.raises(config_file.ConfigError, match="shared_source_exempt"):
         config_file.shared_source_exempt(_exempt(value), {})
+
+
+# --- pr.issue: ------------------------------------------------------------------
+
+
+def _pr_issue(value) -> dict:
+    return {"pr": {"issue": value}}
+
+
+def test_pr_issue_is_off_without_the_key():
+    assert config_file.resolve_pr_issue({}, {}) is config_file.IssueLink.NONE
+    assert config_file.resolve_pr_issue({"pr": {}}, {"pr": {}}) is config_file.IssueLink.NONE
+
+
+def test_pr_issue_global_true_turns_it_on():
+    assert config_file.resolve_pr_issue({}, _pr_issue(True)) is config_file.IssueLink.CREATE
+
+
+def test_pr_issue_project_value_wins_over_the_global_one():
+    assert config_file.resolve_pr_issue(_pr_issue(False), _pr_issue(True)) is config_file.IssueLink.NONE
+    assert config_file.resolve_pr_issue(_pr_issue(True), _pr_issue(False)) is config_file.IssueLink.CREATE
+
+
+def test_pr_issue_read_from_the_two_files(tmp_path):
+    """The files the resolver is fed by every caller: the repository's own
+    `.reasona/reasona.yml` over the global one (`tests/conftest.py` points
+    `GLOBAL_CONFIG_PATH` at a file of the test's own)."""
+    config_file.GLOBAL_CONFIG_PATH.write_text("pr:\n  issue: true\n", encoding="utf-8")
+    assert config_file.resolve_pr_issue(
+        config_file.load_project(tmp_path), config_file.load_global(),
+    ) is config_file.IssueLink.CREATE
+
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yml").write_text("pr:\n  issue: false\n", encoding="utf-8")
+    assert config_file.resolve_pr_issue(
+        config_file.load_project(tmp_path), config_file.load_global(),
+    ) is config_file.IssueLink.NONE
+
+
+@pytest.mark.parametrize("value", ["yes", "true", 1, 0, None, ["true"]])
+def test_pr_issue_rejects_anything_but_a_boolean(value):
+    with pytest.raises(config_file.ConfigError, match="pr.issue"):
+        config_file.resolve_pr_issue(_pr_issue(value), {})
+
+
+@pytest.mark.parametrize("section", ["issue", ["issue"], True])
+def test_pr_section_must_be_a_mapping(section):
+    with pytest.raises(config_file.ConfigError, match="pr"):
+        config_file.resolve_pr_issue({}, {"pr": section})
+
+
+def test_the_example_states_the_pr_issue_default():
+    """`examples/reasona.yml.example` spells `pr.issue` out; read as a
+    project file it must resolve to what no file at all resolves to."""
+    import yaml
+
+    example = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "examples" / "reasona.yml.example").read_text(encoding="utf-8")
+    )
+    assert "issue" in example["pr"]
+    assert config_file.resolve_pr_issue(example, {}) is config_file.resolve_pr_issue({}, {})

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from reasona.config_file import IssueLink
 from reasona.finding_adapter import DispositionBasis
 from reasona.plan_compile import is_source
 from reasona.squash import CC_TYPES
@@ -267,6 +268,7 @@ def fix_task(
     pr_current_title: str | None = None,
     pr_current_body: str | None = None,
     pr_issue_num: int | None = None,
+    issue_link: IssueLink = IssueLink.NONE,
 ) -> str:
     """The fix-cycle task body, WITHOUT the invariant preamble -- same split
     as `dev_task()`, for the same reason (`pr_cycle._build_role_description`
@@ -398,12 +400,14 @@ def fix_task(
     body currently carries": the body's own number can be wrong -- an
     operator's edit, or a description this cycle never validated -- and a
     dev faithfully copying it produces a block the write-time check then
-    refuses every cycle until the escalation budget is gone. `None` means
-    this cycle could not resolve it (the branch was never renamed onto
-    `issue/<N>-<slug>`), and the instruction below then tells dev not to
-    emit a `PR-DESCRIPTION-FIX` block at all -- one this orchestrator could
-    never validate is worse than none, since it reads as an attempt that
-    silently never lands.
+    refuses every cycle until the escalation budget is gone. `None` with
+    `issue_link` `CREATE` (`pr.issue` on) means this cycle could not resolve
+    it (the branch was never renamed onto `issue/<N>-<slug>`), and the
+    instruction below then tells dev not to emit a `PR-DESCRIPTION-FIX`
+    block at all -- one this orchestrator could never validate is worse than
+    none, since it reads as an attempt that silently never lands. With
+    `issue_link` `NONE` the PR closes no issue: the block is asked for with
+    no closing line among its conditions.
     """
     sweep_scope = (
         "every file in this repository"
@@ -443,7 +447,7 @@ def fix_task(
     # runs no `gh` command (`role_preamble._DEV_EXTRA`'s ban on every one),
     # so the correction travels back in dev's own final message instead,
     # for the caller to apply outside the agent.
-    if pr_url and pr_issue_num is None:
+    if pr_url and issue_link is IssueLink.CREATE and pr_issue_num is None:
         # The issue number could not be resolved live this cycle (the
         # branch was never renamed onto `issue/<N>-<slug>`), so
         # `_apply_description_fix()` has nothing to validate a `Closes #N`
@@ -500,9 +504,12 @@ def fix_task(
             # import would cycle and this module is deliberately a leaf.
             # Named so an edit to either finds both.
             "- the body keeps its `## Changes`, `## Why we need this`, `## Test` and "
-            "`## Plan reference` headings, spelled exactly that way, each on its own line;",
-            f"- the body's LAST non-blank line is exactly `Closes #{pr_issue_num}` -- this PR's "
-            "own issue number, not whatever number the current body above happens to show.",
+            "`## Plan reference` headings, spelled exactly that way, each on its own line"
+            + (";" if issue_link is IssueLink.CREATE else "."),
+            *([
+                f"- the body's LAST non-blank line is exactly `Closes #{pr_issue_num}` -- this PR's "
+                "own issue number, not whatever number the current body above happens to show.",
+            ] if issue_link is IssueLink.CREATE else []),
             "",
             "Emit the block only for a finding that is genuinely about the title or body, "
             "and account for it on its own `fixed:`/`not fixed:` line like any other finding "

@@ -3,7 +3,8 @@ plan DOCUMENT rather than a code unit. Takes `plan_doc.preflight()`'s
 shippability decision and `plan_doc_body.build()`'s four built strings and
 performs the actual shipping: ledger resume -> preflight -> ship worktree ->
 duplicate check -> branch -> commit -> issue -> PR -> gh-review watch ->
-squash-merge.
+squash-merge. The issue, and the branch rename it names, run only with
+`pr.issue` on (`config_file.IssueLink.CREATE`).
 
 **Why this is not `gh_pr.run_gh_pr()` called with a different unit.** That
 function takes a single `PRUnit` and runs every step -- including the branch
@@ -102,11 +103,12 @@ from reasona.squash import SquashMessage
 #: spelling, so it cannot.
 STAGE_NAME = "ship-plan"
 
-#: The branch a fresh run commits onto before its issue exists. Replaced by
+#: The branch a fresh run commits onto. With `pr.issue` off it is the PR's
+#: head as it is. With it on, it is a working name only: replaced by
 #: `gh_pr.branch_name()` in the rename step, always before the first push,
-#: so this name never reaches the remote and never faces a target repo's
-#: branch-name CI. It survives only on a run interrupted between the commit
-#: and the issue.
+#: so it never reaches the remote and never faces a target repo's
+#: branch-name CI, and it survives only on a run interrupted between the
+#: commit and the issue.
 WORKING_BRANCH_PREFIX = "ship-plan/"
 
 #: This driver's own runtime-state root, always inside `repo_root` -- the
@@ -262,9 +264,10 @@ def _with_recovery_hint(reason: str) -> str:
     return (
         f"{reason} -- the ledger still names this PR, so a plain re-run will "
         f"find it again. Re-run with --restart to start over from a fresh "
-        f"issue, branch and PR -- this also tears the ship worktree down and "
-        f"deletes its local branch unconditionally, discarding any unpushed "
-        f"commit sitting there. Nothing on GitHub is touched."
+        f"branch and PR (and issue, with pr.issue on) -- this also tears the "
+        f"ship worktree down and deletes its local branch unconditionally, "
+        f"discarding any unpushed commit sitting there. Nothing on GitHub is "
+        f"touched."
     )
 
 
@@ -1509,7 +1512,7 @@ def run_ship_plan(
     doc_state = result.state.value
     context = result.context
     unit_count, undecided_count = len(context.units), context.open_decision_undecided
-    body = plan_doc_body.build(context, issue_num=0)  # issue number unknown yet; rebuilt once known below
+    body = plan_doc_body.build(context, issue_num=None)  # no issue yet; rebuilt below once one exists
 
     # Checked once the document is known shippable, so a malformed plan is
     # reported as that rather than as a base problem, and the fetch this
@@ -1624,7 +1627,13 @@ def run_ship_plan(
             )
 
     # --- remaining reads, before any creation ----------------------------------
-    known_issue = ledger.known_issue_number(repo_root, plan_name, STAGE_NAME)
+    # The setting decides, not the ledger: with `pr.issue` off, an issue an
+    # earlier run recorded is neither read nor closed.
+    issue_link = config_file.resolve_pr_issue(config_file.load_project(repo_root), config_file.load_global())
+    known_issue = (
+        ledger.known_issue_number(repo_root, plan_name, STAGE_NAME)
+        if issue_link is config_file.IssueLink.CREATE else None
+    )
     known_pr_url = ledger.known_pr_url(repo_root, plan_name, STAGE_NAME)
 
     pr_url = known_pr_url
@@ -1649,12 +1658,13 @@ def run_ship_plan(
         branch = ship_branch_from_ledger
         branch_created = False
     else:
-        # A WORKING name only. The issue that supplies the real one does not
-        # exist yet (it is created after the commit's scope guard passes, so
-        # a run that aborts locally leaves nothing on GitHub), and the rename
-        # right after that block replaces this before anything is pushed.
-        # Named for the driver rather than the document so an operator who
-        # finds one left behind by an interrupted run knows what made it.
+        # With `pr.issue` on, a WORKING name only. The issue that supplies
+        # the real one does not exist yet (it is created after the commit's
+        # scope guard passes, so a run that aborts locally leaves nothing on
+        # GitHub), and the rename right after that block replaces this
+        # before anything is pushed. Off, this is the PR's head. Named for
+        # the driver rather than the document so an operator who finds one
+        # left behind by an interrupted run knows what made it.
         branch = f"{WORKING_BRANCH_PREFIX}{plan_name}"
         # Branch creation is not the only possibility here: a same-named
         # local branch can outlive its own ledger entry (a prior run that
@@ -1860,14 +1870,17 @@ def run_ship_plan(
             state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch,
         )
 
-    # --- issue -------------------------------------------------------------------
+    # --- issue (`pr.issue` on) ---------------------------------------------------
     # Deliberately AFTER the commit and its scope guard: this driver creates
     # nothing on GitHub until the local work is verified clean
     # (`test_a_commit_carrying_a_second_path_fails_before_the_issue_and_the_pr`
     # pins that). The branch below therefore cannot be named from the issue
     # number at creation time, which is what the rename right after this
     # block is for -- `/gh-pr` SKILL.md §6's own second arm.
-    if known_issue is not None:
+    issue_num: int | None
+    if issue_link is config_file.IssueLink.NONE:
+        issue_num = None
+    elif known_issue is not None:
         issue_num = known_issue
     else:
         # `--restart` drops the ledger, which is the only record that an
@@ -1886,7 +1899,8 @@ def run_ship_plan(
             return _fail(issue_reason, state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch)
         ledger.mark_issue_created(repo_root, plan_name, STAGE_NAME, issue_num)
 
-    body = plan_doc_body.build(context, issue_num=issue_num)  # `Closes #N` needs the real issue number
+    if issue_num is not None:
+        body = plan_doc_body.build(context, issue_num=issue_num)  # `Closes #N` needs the real issue number
 
     # --- branch rename: the legal name, now that the number exists ---------------
     # Target repositories enforce the `issue/<N>-<slug>` shape in CI (a
@@ -1903,7 +1917,8 @@ def run_ship_plan(
     # once one exists), so a run resumed after its issue would otherwise
     # rename an already-legal branch onto a differently-suffixed legal one
     # every time. A name that already belongs to THIS issue is left alone.
-    if pr_url is None and not branch.startswith(f"issue/{issue_num}-"):
+    # Without an issue there is nothing to rename onto.
+    if issue_num is not None and pr_url is None and not branch.startswith(f"issue/{issue_num}-"):
         desired = gh_pr_mod.branch_name(issue_num, context.subject)
         renamed, rename_reason = gh_pr_mod.rename_branch_for_pr(
             worktree_dir, issue_num=issue_num, subject=context.subject,

@@ -53,6 +53,13 @@ def test_closes_n_matches_issue_number():
     assert body.pr_body.strip().endswith("Closes #77")
 
 
+def test_without_an_issue_the_pr_body_closes_nothing():
+    body = build(_context(), issue_num=None)
+    assert "closes" not in body.pr_body.lower()
+    assert body.pr_body.rstrip().endswith("## Plan reference\n\nnone")
+    assert gh_pr.validate_pr_meta(title=body.pr_title, body=body.pr_body, issue_num=None) == []
+
+
 def test_issue_body_carries_all_three_sections_in_order():
     body = build(_context(), issue_num=1)
     order = [h for h in gh_pr.ISSUE_SECTIONS if f"## {h}" in body.issue_body]

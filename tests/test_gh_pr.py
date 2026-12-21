@@ -5,12 +5,23 @@ from pathlib import Path
 import pytest
 
 from reasona import ci_gate  # noqa: F401
-from reasona import final_phase, gh_pr, squash
+from reasona import config_file, final_phase, gh_pr, squash
 from reasona.cycle_gate import FixBudget
 from reasona.finding_adapter import ReviewResult, RoleStatus
 from reasona.model_config import ResolvedModel
 from reasona.plan_compile import PRUnit
 from reasona.pr_cycle import RoleRunResult
+
+#: This suite was written around the issue path, so it runs with `pr: issue:
+#: true` (`tests/conftest.py`). A test of the default path calls
+#: `_without_pr_issue()` first.
+pytestmark = pytest.mark.usefixtures("pr_issue_on")
+
+
+def _without_pr_issue():
+    """`pr.issue` absent from both files -- the default -- for one test."""
+    config_file.GLOBAL_CONFIG_PATH.unlink()
+
 
 #: The one role `run_gh_pr()`'s own dispatches need (`dev`), shared by the
 #: pre-PR CI fix tests below.
@@ -519,6 +530,26 @@ def test_validate_pr_meta_p4_missing_closes():
     body = "## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n"
     v = gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=1)
     assert "P4" in v
+
+
+def test_validate_pr_meta_without_an_issue_requires_no_closes_line():
+    """`issue_num=None` -- `pr.issue` off: the PR closes nothing, so neither
+    P4 nor P9 applies, and the rest of the checks still do."""
+    body = "## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n\n## Plan reference\nnone\n"
+    assert gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=None) == []
+    assert gh_pr.validate_pr_meta(title="feat: x.", body=body.replace("## Test\n", ""), issue_num=None) == [
+        "P3", "P7",
+    ]
+
+
+def test_build_pr_body_without_an_issue_keeps_the_four_sections_and_closes_nothing():
+    body = gh_pr.build_pr_body(issue_num=None, plan_name="plan", unit=UNIT)
+
+    assert "closes" not in body.lower()
+    assert body.rstrip().splitlines()[-1] == gh_pr.plan_unit_reference("plan", UNIT.index)
+    assert gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=None) == []
+    # The same body is NOT acceptable where an issue is required.
+    assert gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=3) == ["P4", "P9"]
 
 
 def test_validate_pr_meta_p4_closes_the_wrong_issue():
@@ -2145,6 +2176,108 @@ def test_run_gh_pr_creates_issue_renames_branch_and_creates_pr(tmp_path, monkeyp
     assert seen["head"] == "issue/42-add-subtract"
     assert seen["base"] == "main"
     assert seen["title"] == "feat: add subtract()"
+
+
+def _issueless_unit_repo(path):
+    """A committed repository checked out on the unit branch `worktree`
+    names, the branch an issueless PR is opened from as it is."""
+    import subprocess
+
+    from reasona import worktree
+
+    _committed_repo(path)
+    branch = worktree.unit_branch_name("plan", "pr-1")
+    subprocess.run(["git", "checkout", "-q", "-b", branch], cwd=path, check=True)
+    return branch
+
+
+def _stub_shell_without_issues(monkeypatch):
+    """`gh` for a run with `pr.issue` off: every issue call and every branch
+    rename fails the test, and `gh pr view` reads a body that closes
+    nothing."""
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:2] == ["gh", "issue"]:
+            pytest.fail(f"no issue call when pr.issue is off: {cmd}")
+        if cmd[:3] == ["git", "branch", "-m"]:
+            pytest.fail(f"no branch rename when pr.issue is off: {cmd}")
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, "[]", ""
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, _view_json("feat: x", gh_pr.build_pr_body(issue_num=None, plan_name="plan", unit=UNIT)), ""
+        raise AssertionError(f"unexpected shell call: {cmd}")
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+
+
+def test_run_gh_pr_without_pr_issue_opens_the_pr_from_the_unit_branch(tmp_path, monkeypatch):
+    """`pr.issue` absent from both files: no issue, no rename, and a body
+    that keeps the four sections and closes nothing."""
+    from reasona import ledger
+
+    _without_pr_issue()
+    branch = _issueless_unit_repo(tmp_path)
+    _stub_shell_without_issues(monkeypatch)
+    seen = {}
+
+    def _fake_create_pr(workdir, *, title, body, head, base, known_pr_url):
+        seen.update(head=head, body=body)
+        return "https://github.com/o/r/pull/7", "PR created"
+
+    monkeypatch.setattr(final_phase, "create_pr", _fake_create_pr)
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name="plan")
+
+    assert result.passed, result.reason
+    assert result.issue_num is None
+    assert result.branch == branch
+    assert seen["head"] == branch
+    assert "closes" not in seen["body"].lower()
+    assert gh_pr.validate_pr_meta(title="feat: x", body=seen["body"], issue_num=None) == []
+    assert ledger.known_issue_number(tmp_path, "plan", "pr-1") is None
+
+
+def test_run_gh_pr_without_pr_issue_ignores_an_issue_an_earlier_run_recorded(tmp_path, monkeypatch):
+    """A unit resumed with `pr.issue` off after a run that had it on: the
+    setting decides, so the ledger's issue is neither closed by the body
+    nor used to rename the branch."""
+    from reasona import ledger
+
+    _without_pr_issue()
+    branch = _issueless_unit_repo(tmp_path)
+    ledger.mark_issue_created(tmp_path, "plan", "pr-1", 99)
+    _stub_shell_without_issues(monkeypatch)
+    seen = {}
+    monkeypatch.setattr(
+        final_phase, "create_pr",
+        lambda workdir, *, title, body, head, base, known_pr_url: seen.update(head=head, body=body)
+        or ("https://github.com/o/r/pull/7", "PR created"),
+    )
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name="plan")
+
+    assert result.passed, result.reason
+    assert result.issue_num is None
+    assert seen["head"] == branch
+    assert "#99" not in seen["body"]
+
+
+def test_run_gh_pr_with_pr_issue_on_closes_the_issue_and_renames_the_branch(tmp_path, monkeypatch):
+    """The same repository with `pr: issue: true`: the issue path runs."""
+    _issueless_unit_repo(tmp_path)
+    _stub_shell(monkeypatch)
+    seen = {}
+    monkeypatch.setattr(
+        final_phase, "create_pr",
+        lambda workdir, *, title, body, head, base, known_pr_url: seen.update(head=head, body=body)
+        or ("https://github.com/o/r/pull/7", "PR created"),
+    )
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
+
+    assert result.passed, result.reason
+    assert result.issue_num == 42
+    assert seen["head"] == "issue/42-add-subtract"
+    assert seen["body"].rstrip().splitlines()[-1] == "Closes #42"
 
 
 def test_run_gh_pr_reports_the_created_pr_via_console(tmp_path, monkeypatch):

@@ -515,6 +515,7 @@ def _dev_dispatches(dispatches):
     return [d for d in dispatches if not d.is_final_audit]
 
 
+@pytest.mark.usefixtures("pr_issue_on")
 def test_a_description_only_fix_counts_as_landed_despite_no_commit(tmp_path, rust_dev_prompts, monkeypatch):
     """Real incident (target-repo PR #1454): three of the findings
     were about the PR's own DESCRIPTION. `gh_pr.repair_pr()` is the only way
@@ -560,6 +561,67 @@ def test_a_description_only_fix_counts_as_landed_despite_no_commit(tmp_path, rus
     # The fix landed on the PR's metadata alone -- nothing was left behind
     # in the worktree, so no uncommitted-work retry is in play here.
     assert [d.uncommitted_paths for d in _dev_dispatches(dispatches)] == [()]
+
+
+#: A body `validate_pr_meta()` accepts when the PR closes no issue.
+_ISSUELESS_BODY = "## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n\n## Plan reference\nnone"
+
+
+def test_without_pr_issue_a_description_fix_lands_on_the_unit_branch(tmp_path, rust_dev_prompts, monkeypatch):
+    """`pr.issue` off: the branch was never renamed and the PR closes no
+    issue, so the block is validated without a closing line and written."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "reasona/plan/pr-1", cwd=tmp_path)
+
+    meta = {"pair": ("old title", "old body")}
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: meta["pair"])
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    repair_calls = []
+
+    def _repair_pr(workdir, *, pr_url, title, body, issue_num, **kw):
+        repair_calls.append((title, body, issue_num))
+        meta["pair"] = (title, body)
+        return True, "repaired after 1 attempt(s)"
+
+    monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
+    block = _description_fix_block(tmp_path, body=_ISSUELESS_BODY)
+    fix_prompts: list[str] = []
+
+    def _fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
+        if role == "compliance":
+            text = PR_META_MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        fix_prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=block)
+
+    passed, reason, _dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+
+    assert passed is True, reason
+    assert repair_calls == [("fix: corrected title", _ISSUELESS_BODY, None)]
+    assert "=== PR-DESCRIPTION-FIX ===" in fix_prompts[0]
+    assert "Closes" not in fix_prompts[0]
+
+
+def test_without_pr_issue_a_refused_block_names_no_closing_line(tmp_path, rust_dev_prompts, monkeypatch):
+    """The refusal a dev role reads names only the conditions that apply:
+    a missing heading, never a `Closes` line the PR does not carry."""
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("repair_pr must not be called"))
+    fix_prompts, _dev = _failing_apply_run(
+        tmp_path, monkeypatch, issue_branch=False,
+        block=_description_fix_block(tmp_path, body=_ISSUELESS_BODY.replace("## Test\nz\n\n", "")),
+    )
+
+    assert len(fix_prompts) >= 2
+    assert "was NOT applied" in fix_prompts[1]
+    assert "`## Test` heading" in fix_prompts[1]
+    assert "Closes" not in fix_prompts[1]
 
 
 _PLAN = "66-3-retired-history-comment-cleanup-plan"
@@ -1756,6 +1818,7 @@ def test_a_failed_description_repair_applies_nothing_and_notes_it_next_cycle(
     assert UNCOMMITTED_FIX_LEAD not in fix_prompts[1]
 
 
+@pytest.mark.usefixtures("pr_issue_on")
 def test_a_block_that_fails_the_pre_write_check_is_never_written(tmp_path, rust_dev_prompts, monkeypatch):
     """`repair_pr()` writes first and validates second, so a block missing
     its `Closes #N` line would already BE the PR's description by the time
@@ -1778,6 +1841,7 @@ def test_a_block_that_fails_the_pre_write_check_is_never_written(tmp_path, rust_
     assert "P4" not in fix_prompts[1] and "P9" not in fix_prompts[1]
 
 
+@pytest.mark.usefixtures("pr_issue_on")
 def test_no_resolvable_issue_number_applies_nothing_and_notes_it_next_cycle(
     tmp_path, rust_dev_prompts, monkeypatch,
 ):
@@ -1849,6 +1913,7 @@ def test_a_description_finding_accounted_on_its_own_line_is_not_unaccounted(
     assert row["fix_account"]["unaccounted"] == []
 
 
+@pytest.mark.usefixtures("pr_issue_on")
 def test_the_fix_prompt_names_the_pr_when_one_exists(tmp_path, rust_dev_prompts, monkeypatch):
     """Dev is the only role allowed to write anything, so it is the one that
     has to be told the description is reachable at all -- the reviewer that
@@ -2369,6 +2434,7 @@ def test_a_landed_code_fix_does_not_withdraw_a_pending_description_retry(
     assert "was NOT applied" in fix_prompts[2]
 
 
+@pytest.mark.usefixtures("pr_issue_on")
 @pytest.mark.parametrize("branch_state", ["unrenamed", "detached"])
 def test_a_branch_with_no_issue_number_settles_the_pending_reason(
     tmp_path, rust_dev_prompts, monkeypatch, branch_state,

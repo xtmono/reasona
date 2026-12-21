@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from reasona import cycles_log, final_phase, gh_pr, gh_review, ledger, plan_doc, plan_history, run_artifacts, ship_plan
+from reasona import (
+    config_file, cycles_log, final_phase, gh_pr, gh_review, ledger, plan_doc, plan_history, run_artifacts, ship_plan,
+)
 from reasona.finding_adapter import RoleStatus
 from reasona.gh_review import GhReviewResult
 from reasona.model_config import ResolvedModel
@@ -16,6 +18,11 @@ from reasona.squash import SquashMessage
 #: `model=None` can no longer stand in for "the adapter ignores this
 #: field" the way it did before this PR.
 _MODEL = ResolvedModel(role="dev", adapter="claude", model="sonnet", effort="medium", source="default")
+
+#: This suite was written around the issue path, so it runs with `pr: issue:
+#: true` (`tests/conftest.py`). A test of the default path unlinks that global
+#: file first.
+pytestmark = pytest.mark.usefixtures("pr_issue_on")
 
 # --- fixtures & helpers -------------------------------------------------------
 
@@ -344,6 +351,57 @@ def test_call_order_ledger_through_merge(repo, monkeypatch):
     # and PR ones -- only after the merge that follows `squash_merge`.
     assert calls.index("save_progress") < calls.index("stage_and_commit")
     assert calls[-2:] == ["squash_merge", "clear"]
+
+
+def test_without_pr_issue_the_document_pr_opens_from_its_working_branch(repo, monkeypatch):
+    """`pr.issue` absent from both files: no issue is looked up, filed or
+    read from the ledger, the branch keeps its working name, and the PR
+    body closes nothing."""
+    config_file.GLOBAL_CONFIG_PATH.unlink()
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    opened: dict = {}
+    orig_known_issue = ledger.known_issue_number
+    monkeypatch.setattr(
+        ledger, "known_issue_number", lambda *a, **k: calls.append("known_issue_number") or orig_known_issue(*a, **k),
+    )
+    _stub_gh(monkeypatch, calls=calls)
+    monkeypatch.setattr(
+        final_phase, "create_pr", lambda *a, **k: opened.update(k) or ("https://github.com/o/r/pull/5", "PR created"),
+    )
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True, result.reason
+    assert result.issue_num is None
+    assert not {"known_issue_number", "find_duplicate_issue", "create_issue"} & set(calls)
+    working = f"{ship_plan.WORKING_BRANCH_PREFIX}{plan.stem}"
+    assert result.branch == working
+    assert opened["head"] == working
+    assert "closes" not in opened["body"].lower()
+    assert "issue:" not in result.render()
+
+
+def test_with_pr_issue_on_the_document_pr_closes_its_issue(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    opened: dict = {}
+    _stub_gh(monkeypatch)
+    monkeypatch.setattr(
+        final_phase, "create_pr", lambda *a, **k: opened.update(k) or ("https://github.com/o/r/pull/5", "PR created"),
+    )
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True, result.reason
+    assert result.issue_num == 101
+    assert opened["head"] == _shipped_branch()
+    assert opened["body"].rstrip().endswith("Closes #101")
 
 
 def test_the_merge_gets_the_pr_and_the_gh_review_wait(repo, monkeypatch):

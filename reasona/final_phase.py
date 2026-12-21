@@ -3765,7 +3765,7 @@ def run_final_phase(
         if sync_substantive:
             return None, "needs_review", dispatches, (
                 "sync resolved a substantive merge conflict -- review/scan must re-run "
-                "before this unit may proceed (worker.md's mechanical/substantive rule)"
+                "before this unit may proceed"
             )
 
         audit_changed = False
@@ -4387,7 +4387,7 @@ def run_final_stage(
     if pre_substantive:
         return _needs_review(
             "pre-ship sync resolved a substantive merge conflict -- review/scan must re-run "
-            "before this unit may proceed (worker.md's mechanical/substantive rule)",
+            "before this unit may proceed",
             dispatches,
         )
 

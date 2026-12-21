@@ -358,7 +358,7 @@ def _add_origin(workdir: Path) -> Path:
     tree its own fake fix cycle runs `git add -A` in, which would other-
     wise pick up the bare repo as an untracked directory."""
     bare = workdir.parent / f"{workdir.name}-origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True, capture_output=True, text=True)
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True, capture_output=True, text=True)
     _run_git("git", "remote", "add", "origin", str(bare), cwd=workdir)
     return bare
 
@@ -2615,7 +2615,7 @@ def _run_git(*args, cwd):
 
 
 def _init_repo(path: Path) -> None:
-    _run_git("git", "init", "-q", cwd=path)
+    _run_git("git", "init", "-q", "-b", "main", cwd=path)
     _run_git("git", "config", "user.email", "t@t.test", cwd=path)
     _run_git("git", "config", "user.name", "t", cwd=path)
     (path / "a.txt").write_text("original\n")

@@ -872,7 +872,7 @@ def _reasona_state(repo):
     (repo / ".reasona" / "acceptance-pr-1.json").write_text("{}\n")
 
 
-def test_reasonas_own_state_is_never_folded(tmp_path, no_global_gitignore):
+def test_reasonas_own_state_is_never_folded(tmp_path):
     """`.reasona/` holds reasona's runtime state -- the synced config copy, a
     unit's acceptance file. It is never part of a fix, whether or not the
     target repository ignores it."""
@@ -889,7 +889,7 @@ def test_reasonas_own_state_is_never_folded(tmp_path, no_global_gitignore):
     assert ".reasona/acceptance-pr-1.json" not in tracked
 
 
-def test_only_reasonas_own_state_left_folds_nothing(tmp_path, no_global_gitignore):
+def test_only_reasonas_own_state_left_folds_nothing(tmp_path):
     repo = _repo(tmp_path)
     pre = _head(repo)
     _commit(repo, "the fix\n")
@@ -912,7 +912,7 @@ def _staged(repo):
     ).stdout.split()
 
 
-def test_a_refused_amend_leaves_nothing_staged_and_says_why(tmp_path, capsys, no_global_gitignore):
+def test_a_refused_amend_leaves_nothing_staged_and_says_why(tmp_path, capsys):
     """A fold that staged its files and then could not amend left them
     staged, and the next base merge refused to run over them."""
     repo = _repo(tmp_path)
@@ -940,7 +940,7 @@ def _subject(repo, rev="HEAD"):
     ).stdout.strip()
 
 
-def test_left_behind_changes_become_one_new_commit(tmp_path, no_global_gitignore):
+def test_left_behind_changes_become_one_new_commit(tmp_path):
     """Staged, unstaged and new files alike; HEAD's own commit is not amended."""
     repo = _repo(tmp_path)
     _commit(repo, "the fix\n")
@@ -957,7 +957,7 @@ def test_left_behind_changes_become_one_new_commit(tmp_path, no_global_gitignore
     assert _status(repo) == [".reasona/"]
 
 
-def test_a_clean_tree_commits_nothing(tmp_path, no_global_gitignore):
+def test_a_clean_tree_commits_nothing(tmp_path):
     repo = _repo(tmp_path)
     head = _head(repo)
 
@@ -965,7 +965,7 @@ def test_a_clean_tree_commits_nothing(tmp_path, no_global_gitignore):
     assert _head(repo) == head
 
 
-def test_only_reasonas_own_state_left_commits_nothing(tmp_path, no_global_gitignore):
+def test_only_reasonas_own_state_left_commits_nothing(tmp_path):
     repo = _repo(tmp_path)
     head = _head(repo)
     _reasona_state(repo)
@@ -974,7 +974,7 @@ def test_only_reasonas_own_state_left_commits_nothing(tmp_path, no_global_gitign
     assert _head(repo) == head
 
 
-def test_a_merge_in_progress_is_not_committed(tmp_path, no_global_gitignore):
+def test_a_merge_in_progress_is_not_committed(tmp_path):
     """A conflicted merge is dev's to conclude: a commit here would conclude
     it with the conflict markers in."""
     repo = _repo(tmp_path)
@@ -989,7 +989,7 @@ def test_a_merge_in_progress_is_not_committed(tmp_path, no_global_gitignore):
     assert _head(repo) == head
 
 
-def test_a_refused_left_behind_commit_leaves_nothing_staged_and_says_why(tmp_path, capsys, no_global_gitignore):
+def test_a_refused_left_behind_commit_leaves_nothing_staged_and_says_why(tmp_path, capsys):
     repo = _repo(tmp_path)
     head = _head(repo)
     _refuse_commits(repo)

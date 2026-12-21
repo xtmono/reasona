@@ -169,7 +169,7 @@ def _init_git_repo(path):
     subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "root"], cwd=str(path), check=True)
 
     remote = pathlib.Path(path).parent / f"{pathlib.Path(path).name}.origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
     subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=str(path), check=True)
     subprocess.run(["git", "push", "-q", "origin", "main"], cwd=str(path), check=True)
 

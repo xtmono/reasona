@@ -217,17 +217,30 @@ def _no_real_gh(monkeypatch, _gh_stub_dir):
     monkeypatch.setenv("PATH", f"{_gh_stub_dir}{os.pathsep}{os.environ.get('PATH', '')}")
 
 
-@pytest.fixture
-def no_global_gitignore(monkeypatch, tmp_path_factory):
-    """Hide this machine's own git config and global excludes. A developer
-    whose `core.excludesFile` ignores `.reasona/` would otherwise see a test
-    about a target repository that does NOT ignore it pass for the wrong
-    reason."""
-    home = tmp_path_factory.mktemp("gitconfig")
-    empty = home / "gitconfig"
-    empty.write_text("")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
+@pytest.fixture(scope="session")
+def _test_git_config(tmp_path_factory):
+    """One git configuration for the whole suite: a test identity and nothing
+    else. No default branch name, so a test that needs `main` says so."""
+    home = tmp_path_factory.mktemp("git-home")
+    config = home / "gitconfig"
+    config.write_text(
+        "[user]\n\tname = Test\n\temail = test@example.invalid\n"
+        "[advice]\n\tdefaultBranchName = false\n"
+    )
+    return home
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_git(monkeypatch, _test_git_config):
+    """Hide this machine's own git configuration from every test: the global
+    file, the system file and the XDG one, global excludes included. A test
+    otherwise passes on a machine whose configuration happens to cover its
+    gap and fails on another. Measured: a global excludes file listing
+    `.reasona/` and macOS's system `init.defaultBranch = main` kept seven
+    tests green on a developer machine that failed on a fresh Linux runner."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(_test_git_config / "gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(_test_git_config))
 
 
 @pytest.fixture

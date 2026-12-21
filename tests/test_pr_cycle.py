@@ -1549,6 +1549,10 @@ def test_run_pr_cycle_session_retry_allowance_is_independent_across_review_and_r
     docs/plans/09-session-liveness.md PR 3's `[key: session-retry-budget]`
     requires the two to stay apart on."""
     _init_repo(tmp_path)
+    # A target repository ignores `.reasona/`, as Getting started tells it
+    # to; the fake fix's `git add -A` would otherwise commit the seeded
+    # prompts and widen the fix beyond `src/a.rs`.
+    (tmp_path / ".gitignore").write_text(".reasona/\n")
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "a.rs").write_text("original\n")
     _run("git", "add", "-A", cwd=tmp_path)
@@ -5840,7 +5844,7 @@ def test_a_scan_fix_that_widens_its_own_files_resumes_into_scan(tmp_path, rust_d
     assert "reviewer" not in roles  # resumed into scan, review not reopened
 
 
-def test_reasonas_own_state_is_not_work_left_uncommitted(tmp_path, no_global_gitignore):
+def test_reasonas_own_state_is_not_work_left_uncommitted(tmp_path):
     """What `gh_pr` refuses a PR over and the named retry names. Neither may
     count reasona's own `.reasona/` writes -- a unit's acceptance file lands
     there in every worktree -- as work a fix left behind."""

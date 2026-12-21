@@ -490,27 +490,36 @@ class IssueLink(Enum):
     CREATE = "create"
 
 
-def resolve_pr_issue(project_cfg: dict, global_cfg: dict) -> IssueLink:
-    """`pr.issue` from the project file, else the global one, else off.
-
-    Read from the files only, like `ci:`: whether a PR needs an issue is
-    the repository's rule, not one run's. A value that is not `true` or
-    `false` is an error rather than off -- a quoted `"true"` silently read
-    as off is a setting the operator believes is in force and is not."""
+def _pr_value(project_cfg: dict, global_cfg: dict, key: str) -> tuple[object, str] | None:
+    """`pr.<key>` and the file it came from: the project file's, else the
+    global one's, else `None`. Every `pr:` key is the repository's rule,
+    not one run's, so all of them are read from the files only, like
+    `ci:`."""
     for cfg, source in ((project_cfg, "project .reasona/reasona.yml"), (global_cfg, "global reasona.yml")):
         section = cfg.get("pr")
         if section is None:
             continue
         if not isinstance(section, dict):
             raise ConfigError(f"{source}: pr must be a mapping, e.g. `pr: {{issue: true}}`")
-        if "issue" not in section:
-            continue
+        if key in section:
+            return section[key], source
+    return None
 
-        value = section["issue"]
-        if not isinstance(value, bool):
-            raise ConfigError(f"{source}: pr.issue must be true or false, got {value!r}")
-        return IssueLink.CREATE if value else IssueLink.NONE
-    return IssueLink.NONE
+
+def resolve_pr_issue(project_cfg: dict, global_cfg: dict) -> IssueLink:
+    """`pr.issue` from the project file, else the global one, else off.
+
+    A value that is not `true` or `false` is an error rather than off -- a
+    quoted `"true"` silently read as off is a setting the operator believes
+    is in force and is not."""
+    found = _pr_value(project_cfg, global_cfg, "issue")
+    if found is None:
+        return IssueLink.NONE
+
+    value, source = found
+    if not isinstance(value, bool):
+        raise ConfigError(f"{source}: pr.issue must be true or false, got {value!r}")
+    return IssueLink.CREATE if value else IssueLink.NONE
 
 
 # --- caps and timeouts, per command -------------------------------------------

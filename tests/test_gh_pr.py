@@ -671,7 +671,7 @@ def test_validate_pr_meta_p10_never_fires_on_a_builder_produced_title():
 # --- validate_issue_meta (I2-I4) helper, reused across `run_gh_pr()` tests -----
 
 def _valid_issue_body():
-    return "## 배경\nb\n\n## 변경 사항\nc\n\n## 검증\nt\n"
+    return "## Why we need this\nb\n\n## Changes\nc\n\n## Test\nt\n"
 
 
 # --- create_issue / rename_branch_for_pr (mocked subprocess) ------------------
@@ -3351,7 +3351,7 @@ def test_run_gh_pr_repairs_an_issue_violation_and_still_creates_the_pr(tmp_path,
     assert "issue-meta" not in result.reason
     assert seen["title"] == "feat: add subtract()"
     assert "## Changes" in seen["body"]
-    assert "## 배경" not in seen["body"]
+    assert "## Plan reference" in seen["body"]
 
 
 def test_run_gh_pr_records_a_persisting_issue_violation_without_blocking(tmp_path, monkeypatch):
@@ -3453,7 +3453,7 @@ def test_issue_body_demotes_headings_in_injected_prose():
     from reasona.gh_pr import build_issue_body
     body = build_issue_body(plan_name="p", unit=_unit(), summary=None)
     lines = body.splitlines()
-    assert [l for l in lines if l.startswith("## ")] == ["## 배경", "## 변경 사항", "## 검증"]
+    assert [l for l in lines if l.startswith("## ")] == ["## Why we need this", "## Changes", "## Test"]
 
 
 def test_issue_body_fallback_cites_no_plan_or_unit_number():
@@ -3490,9 +3490,9 @@ def test_validate_issue_meta_i1_collapses_every_title_shape_rule_into_one_code()
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
-        ("## 변경 사항\nc\n\n## 검증\nt\n", ["I2"]),
-        ("## 배경\nb\n\n## 검증\nt\n", ["I3"]),
-        ("## 배경\nb\n\n## 변경 사항\nc\n", ["I4"]),
+        ("## Changes\nc\n\n## Test\nt\n", ["I2"]),
+        ("## Why we need this\nb\n\n## Test\nt\n", ["I3"]),
+        ("## Why we need this\nb\n\n## Changes\nc\n", ["I4"]),
     ],
 )
 def test_validate_issue_meta_flags_each_missing_section_alone(body, expected):
@@ -3509,7 +3509,7 @@ def test_validate_issue_meta_all_missing():
 
 def test_repair_issue_pushes_the_corrected_title_and_body(tmp_path, monkeypatch):
     calls = []
-    clean_body = "## 배경\nx\n\n## 변경 사항\ny\n\n## 검증\nz\n"
+    clean_body = "## Why we need this\nx\n\n## Changes\ny\n\n## Test\nz\n"
 
     def _fake_run(cmd, workdir, **kw):
         calls.append(cmd)
@@ -3530,7 +3530,7 @@ def test_repair_issue_pushes_the_corrected_title_and_body(tmp_path, monkeypatch)
 def test_repair_issue_reports_gh_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: (1, "", "gh: not authenticated"))
     ok, reason = gh_pr.repair_issue(
-        tmp_path, issue_num=42, title="feat: x", body="## 배경\nx\n\n## 변경 사항\ny\n\n## 검증\nz\n",
+        tmp_path, issue_num=42, title="feat: x", body="## Why we need this\nx\n\n## Changes\ny\n\n## Test\nz\n",
     )
     assert not ok
     assert "not authenticated" in reason

@@ -783,21 +783,16 @@ def build_pr_body(
     return "\n\n".join(sections)
 
 
-#: The issue body's own skeleton, fixed for the same reason the PR body's is.
-#: Measured over the 60 most recent issues in the target repo, 60 bodies
-#: produced roughly 50 distinct section layouts -- the most common appeared
-#: twice -- with synonyms competing for one slot (`배경` 42 against `문제` 5,
-#: `요구사항` 11 against `요구` 5, `완료 기준` 5 against `기대 동작` 10). Three
+#: The issue body's own skeleton: three of the PR body's own headings, so an
+#: issue and its PR name the same parts of one change the same way. Three
 #: sections is the whole skeleton: this pipeline files an issue for work it has
 #: already done, so a separate requirements/scope split has nothing to hold.
-ISSUE_SECTIONS = ("배경", "변경 사항", "검증")
-_ISSUE_BACKGROUND_RE = re.compile(r"^## 배경\s*$", re.MULTILINE)
-_ISSUE_CHANGES_RE = re.compile(r"^## 변경 사항\s*$", re.MULTILINE)
-_ISSUE_TEST_RE = re.compile(r"^## 검증\s*$", re.MULTILINE)
+ISSUE_SECTIONS = tuple(h.removeprefix("## ") for h in (_WHY_HEADING, _CHANGES_HEADING, _TEST_HEADING))
 
 
 def build_issue_body(*, plan_name: str, unit: PRUnit, summary: dict[str, str] | None = None) -> str:
-    """`## 배경` / `## 변경 사항` / `## 검증`, always all three, always in order.
+    """`ISSUE_SECTIONS` -- `## Why we need this` / `## Changes` / `## Test` --
+    always all three, always in order.
 
     Fed by the same parsed `summary` the PR body uses, so the issue and the PR
     never describe the change differently. Without one, the fallbacks say what
@@ -823,7 +818,7 @@ def _demote_headings(text: str, *, floor: int = 3) -> str:
 
     The fallback path drops a plan unit's prose in verbatim, and that prose
     opens with its own `## PR <n>:` heading -- which lands as a sibling of
-    `## 배경`/`## 변경 사항`/`## 검증` and splits the issue into sections the
+    the `ISSUE_SECTIONS` headings and splits the issue into sections the
     skeleton never declared. Demoting keeps the injected text as content of the
     section it was placed in, which is what it is.
     """
@@ -861,11 +856,11 @@ def validate_issue_meta(*, title: str, body: str) -> list[str]:
         or _display_width(title) > _TITLE_WIDTH_LIMIT
     ):
         violations.append("I1")
-    if not _ISSUE_BACKGROUND_RE.search(body):
+    if not _BODY_WHY_RE.search(body):
         violations.append("I2")
-    if not _ISSUE_CHANGES_RE.search(body):
+    if not _BODY_CHANGES_RE.search(body):
         violations.append("I3")
-    if not _ISSUE_TEST_RE.search(body):
+    if not _BODY_TEST_RE.search(body):
         violations.append("I4")
     return violations
 

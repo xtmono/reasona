@@ -415,8 +415,9 @@ A plan drafted in chat is written straight into the strict format; it never goes
 `make-prd`. The chat already has the repository and the format spec, so a reformat pass would only
 add a dispatch and a chance to alter agreed content that nothing checks (`make-prd` verifies format
 and PR count, not wording).
-1. **Read the format spec first:** `~/.claude/rules/plan-format.md` — a per-machine symlink into the
-   installed reasona package (setup below). Never write a machine's absolute path into this skill.
+1. **Read the format spec first:** `$PKG/reference/plan-format.md` (setup below). Claude Code links it
+   as `~/.claude/rules/plan-format.md`; Codex's `AGENTS.md` names its path. Never write a machine's
+   absolute path into this skill.
    Optionally, to meet `refine-plan`'s reviewers before they run, read their `review.md` and
    `final_review.md` from the first directory that has them: `<repo>/.reasona/prompts/<profile>/`,
    `~/.reasona/prompts/<profile>/`, then `$PKG/reference/prompts/<profile>/`. `<profile>` is the
@@ -436,14 +437,15 @@ A skeleton not yet split into PRs goes straight to `refine-plan` instead, which 
 **Per-machine setup (once per PC, and again if reasona moves):** `$PKG` is the installed
 `reasona/plan` directory, located through the Python that runs the `reasona` command:
 ```sh
-PKG=$("$(head -1 "$(command -v reasona)" | cut -c3-)" -c \
+PKG=$("$(head -1 "$(command -v reasona)" | cut -c3-)" -I -c \
   'import reasona.plan, os; print(os.path.dirname(reasona.plan.__file__))')
 ln -sfn "$PKG/reference/plan-format.md" ~/.claude/rules/plan-format.md
 grep -qx '@rules/plan-format.md' ~/.claude/CLAUDE.md 2>/dev/null \
   || echo '@rules/plan-format.md' >> ~/.claude/CLAUDE.md
 ```
-The link alone is not read: `~/.claude/CLAUDE.md` must import it. Codex uses `~/.codex/rules/` and
-`~/.codex/AGENTS.md` the same way.
+The link alone is not read: `~/.claude/CLAUDE.md` must import it. Codex's `AGENTS.md` has no import
+line, so it carries a sentence naming `$PKG/reference/plan-format.md` instead; the full setup for both
+agents is in the README's "Use it from a coding agent".
 
 ### `make-prd <source-prd> --out <dir>`
 Only for an EXISTING free-form PRD written elsewhere (already split into PRs, any heading style):

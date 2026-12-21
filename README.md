@@ -30,6 +30,77 @@ Kotlin, C#, C/C++, Go, Rust, PHP, Ruby, Swift and Elixir.
 
 Next: [Getting started](docs/getting-started.md) puts reasona on your own repository in four steps.
 
+## Use it from a coding agent
+
+The commands above drive reasona from a shell. A coding agent can drive it from a chat session
+instead, once it has two files:
+
+| File | What the agent does with it |
+|---|---|
+| `plan-format.md`, the plan format spec | Writes a plan you describe in chat straight into the format `compile-plan` accepts |
+| The `reasona` skill ([`skills/reasona/`](skills/reasona/SKILL.md)) | Runs `refine-plan`, `ship-plan` and `run-plan` in `tmux`, watches the run, and reports when it stops or needs you |
+
+Each agent finds the two files in its own place:
+
+| Agent | Skill directory | How it reads the spec | Calls the skill with |
+|---|---|---|---|
+| [Claude Code](#claude-code) | `~/.claude/skills/` | `@rules/plan-format.md` import in `~/.claude/CLAUDE.md` | `/reasona` |
+| [Codex](#codex) | `~/.codex/skills/` | A sentence in `~/.codex/AGENTS.md` naming its path | `$reasona` |
+
+### Common setup
+
+The skill needs `tmux`. It lives in the repository, not in the installed package, so link it from a
+clone you keep; `git pull` in that clone updates it. `plan-format.md` ships with the package, and
+`PKG` is where the installed package keeps it.
+
+```bash
+REASONA_SRC=~/src/reasona                 # any directory you keep
+git clone https://github.com/xtmono/reasona "$REASONA_SRC"
+PKG=$("$(head -1 "$(command -v reasona)" | cut -c3-)" -I -c \
+  'import reasona.plan, os; print(os.path.dirname(reasona.plan.__file__))')
+```
+
+Then run the section for your agent in the same shell.
+
+### Claude Code
+
+`~/.claude/CLAUDE.md` imports the spec, and the skill goes in `~/.claude/skills/`:
+
+```bash
+mkdir -p ~/.claude/rules ~/.claude/skills
+ln -sfn "$PKG/reference/plan-format.md" ~/.claude/rules/plan-format.md
+grep -qx '@rules/plan-format.md' ~/.claude/CLAUDE.md 2>/dev/null \
+  || echo '@rules/plan-format.md' >> ~/.claude/CLAUDE.md
+ln -sfn "$REASONA_SRC/skills/reasona" ~/.claude/skills/reasona
+```
+
+In a new session, describe the plan you want, or run `/reasona run-plan docs/plans/<plan>.md`.
+
+### Codex
+
+`AGENTS.md` has no import line, so `~/.codex/AGENTS.md` gets a sentence naming the spec, and the
+skill goes in `~/.codex/skills/`:
+
+```bash
+mkdir -p ~/.codex/skills
+ln -sfn "$REASONA_SRC/skills/reasona" ~/.codex/skills/reasona
+echo "Before you write or edit a plan under docs/plans/, read $PKG/reference/plan-format.md." \
+  >> ~/.codex/AGENTS.md
+```
+
+In a new session, describe the plan you want, or ask `$reasona run-plan docs/plans/<plan>.md`.
+
+### Another agent
+
+Antigravity, OpenCode and the other agents reasona dispatches are not documented here yet. An agent
+that loads `SKILL.md` skills and reads a global instruction file takes the same two steps: link
+`$REASONA_SRC/skills/reasona` into its skill directory, and make its instruction file name
+`$PKG/reference/plan-format.md`. Documenting one adds a row to the table above and a section like
+the two above.
+
+If you reinstall reasona under a different Python, repeat the setup: the spec link and the Codex
+sentence name the old install's path. Delete the old Codex sentence first.
+
 ## How it works
 
 ```

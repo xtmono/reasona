@@ -76,24 +76,11 @@ reasona develops, reviews and scans the plan's two PR units, each in its own wor
 
 The end of `run.log` holds the result: one `[summary]` block per run.
 
-## 5. Let your coding agent write plans (optional)
+## 5. Connect your coding agent
 
-Claude Code and Codex can draft plans in the right format once they see it:
-
-```bash
-PKG=$("$(head -1 "$(command -v reasona)" | cut -c3-)" -c \
-  'import reasona.plan, os; print(os.path.dirname(reasona.plan.__file__))')
-mkdir -p ~/.claude/rules
-ln -sfn "$PKG/reference/plan-format.md" ~/.claude/rules/plan-format.md
-grep -qx '@rules/plan-format.md' ~/.claude/CLAUDE.md 2>/dev/null \
-  || echo '@rules/plan-format.md' >> ~/.claude/CLAUDE.md
-```
-
-For Codex, use `~/.codex/rules/` and `~/.codex/AGENTS.md` in the same commands.
-
-The agent skill in [`skills/reasona/`](../skills/reasona/SKILL.md) runs the whole pipeline from a
-chat session. Link it with `ln -s <clone>/skills/reasona ~/.claude/skills/reasona` (Codex:
-`~/.codex/skills/reasona`).
+Steps 3 and 4 drive reasona from a shell. To drive it from Claude Code or Codex instead, give the
+agent the plan format spec and the `reasona` skill:
+[Use it from a coding agent](../README.md#use-it-from-a-coding-agent) has the setup for each agent.
 
 ## More
 

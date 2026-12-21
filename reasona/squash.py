@@ -285,8 +285,7 @@ def _wrap(text: str, first: str = "- ", cont: str = "  ") -> list[str]:
 
 
 def build(
-    pr_type: str, subject: str, body_lines: list[str], issue_num: int | None = None,
-    plan_name: str | None = None,
+    pr_type: str, subject: str, body_lines: list[str], plan_name: str | None = None,
 ) -> SquashMessage:
     """The ONLY place a squash message is constructed.
 

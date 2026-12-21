@@ -314,7 +314,8 @@ def _pr_summary_prompt(*, unit: PRUnit, plan_name: str, cc_types: frozenset[str]
     types = ", ".join(sorted(cc_types))
     return (
         "You are writing the title and description for a pull request this "
-        "pipeline is about to open, its tracking issue, AND the commit message it will squash "
+        "pipeline is about to open (and for its issue, where the repository asks for one), AND "
+        "the commit message it will squash "
         "onto the default branch as (same title, one of the two carries a "
         "short body too -- your TITLE line drives both). Before you start: you will output "
         "ONLY four labeled sections -- TITLE, CHANGES, WHY, TEST -- nothing before or after; "

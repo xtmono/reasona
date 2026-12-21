@@ -5,12 +5,13 @@ from pathlib import Path
 import pytest
 
 from reasona import ci_gate  # noqa: F401
-from reasona import config_file, final_phase, gh_pr, squash
+from reasona import config_file, final_phase, gh_pr, pr_template, squash
 from reasona.cycle_gate import FixBudget
 from reasona.finding_adapter import ReviewResult, RoleStatus
 from reasona.model_config import ResolvedModel
 from reasona.plan_compile import PRUnit
 from reasona.pr_cycle import RoleRunResult
+from tests.test_pr_template import BUG_TEMPLATE, FEATURE_TEMPLATE, KOREAN_HEADINGS, KOREAN_PR_TEMPLATE
 
 #: This suite was written around the issue path, so it runs with `pr: issue:
 #: true` (`tests/conftest.py`). A test of the default path calls
@@ -213,19 +214,18 @@ def test_build_pr_title_strips_a_period_run_subject_to_empty():
 # --- _title_from_summary (LLM-proposed title, sanitized via build_pr_title) ---
 
 def test_title_from_summary_splits_and_sanitizes_the_llm_title():
-    summary = {"changes": "x", "why": "y", "test": "z", "title": "fix: correct the thing."}
+    summary = gh_pr.PrSummary(title="fix: correct the thing.", texts={})
     assert gh_pr._title_from_summary(summary) == "fix: correct the thing"  # trailing period stripped
 
 
 def test_title_from_summary_normalizes_a_multi_line_llm_title():
-    """HIGH finding: `_parse_pr_summary()` keeps everything between `TITLE:`
-    and the next label, so a model that adds a line under `TITLE:` leaves a
-    newline in the subject. Under the width limit that title used to pass
+    """HIGH finding: a title read from a model can carry a second line, and
+    a newline left in the subject Under the width limit that title used to pass
     both `validate_pr_meta()` and `validate_issue_meta()` untouched and only
     fail later, as `squash.guard()`'s `T1`, where `build_squash_message()`
     silently falls back to the plan's title instead of the PR's own."""
     raw = "feat: rayon 워크스페이스 의존성 추가\n(diff 기준으로 고른 제목)"
-    title = gh_pr._title_from_summary({"title": raw, "changes": "c", "why": "w", "test": "t"})
+    title = gh_pr._title_from_summary(gh_pr.PrSummary(title=raw, texts={}))
     assert title == "feat: rayon 워크스페이스 의존성 추가 (diff 기준으로 고른 제목)"
     assert gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1) == []
     assert gh_pr.validate_issue_meta(title=title, body=_valid_issue_body()) == []
@@ -233,12 +233,12 @@ def test_title_from_summary_normalizes_a_multi_line_llm_title():
 
 
 def test_title_from_summary_none_when_summary_has_no_title():
-    assert gh_pr._title_from_summary({"changes": "x", "why": "y", "test": "z"}) is None
+    assert gh_pr._title_from_summary(gh_pr.PrSummary(title=None, texts={"changes": "x"})) is None
     assert gh_pr._title_from_summary(None) is None
 
 
 def test_title_from_summary_none_when_the_title_has_no_colon():
-    summary = {"changes": "x", "why": "y", "test": "z", "title": "just a subject with no type"}
+    summary = gh_pr.PrSummary(title="just a subject with no type", texts={})
     assert gh_pr._title_from_summary(summary) is None
 
 
@@ -247,7 +247,7 @@ def test_title_from_summary_none_when_subject_is_a_period_run():
     caught here, before `build_pr_title()` strips it to `""` -- the caller's
     cue to keep the deterministic title instead of shipping a title with no
     subject at all."""
-    summary = {"changes": "x", "why": "y", "test": "z", "title": "fix: ..."}
+    summary = gh_pr.PrSummary(title="fix: ...", texts={})
     assert gh_pr._title_from_summary(summary) is None
 
 
@@ -258,7 +258,7 @@ def test_title_from_summary_none_when_subject_is_hash_prefix_and_period_run():
     so this guard has to test the subject the same way, not just the raw
     period-run case, or it hands `build_pr_title()` a subject that still
     collapses to `""` there."""
-    summary = {"changes": "x", "why": "y", "test": "z", "title": "fix: #12 ..."}
+    summary = gh_pr.PrSummary(title="fix: #12 ...", texts={})
     assert gh_pr._title_from_summary(summary) is None
 
 
@@ -267,7 +267,7 @@ def test_title_from_summary_truncates_an_overlong_llm_title_the_same_way():
     LLM-proposed title too wide for `_TITLE_WIDTH_LIMIT` is truncated
     identically to a deterministic one -- no second truncation rule."""
     overlong_subject = " ".join(f"word{i}" for i in range(30))
-    summary = {"changes": "x", "why": "y", "test": "z", "title": f"fix: {overlong_subject}"}
+    summary = gh_pr.PrSummary(title=f"fix: {overlong_subject}", texts={})
     title = gh_pr._title_from_summary(summary)
     assert squash.display_width(title) <= gh_pr._TITLE_WIDTH_LIMIT
 
@@ -283,7 +283,9 @@ def test_build_pr_body_has_the_required_sections_and_closing_ref():
 
 
 def test_build_pr_body_uses_the_summary_when_given():
-    summary = {"changes": "reverted the error.rs edit", "why": "poc-scope violation", "test": "533 tests pass"}
+    summary = gh_pr.PrSummary(title=None, texts={
+        "changes": "reverted the error.rs edit", "why we need this": "poc-scope violation", "test": "533 tests pass",
+    })
     body = gh_pr.build_pr_body(issue_num=7, plan_name="myplan", unit=UNIT, summary=summary)
     assert "reverted the error.rs edit" in body
     assert "poc-scope violation" in body
@@ -304,58 +306,38 @@ def test_build_pr_body_fallback_cites_the_unit_only_in_the_plan_reference():
 
 
 def test_build_pr_body_keeps_the_identity_line_beside_a_scrubbed_summary():
-    summary = {"changes": "- parser bound check", "why": "w", "test": "t"}
+    summary = gh_pr.PrSummary(title=None, texts={"changes": "- parser bound check", "why we need this": "w"})
     body = gh_pr.build_pr_body(issue_num=7, plan_name="07-retry-plan", unit=UNIT, summary=summary)
     assert gh_pr.body_has_reference(body, gh_pr.plan_unit_reference("07-retry-plan", "1"))
 
 
 # --- _parse_pr_summary / generate_pr_summary ------------------------------------
 
-def test_parse_pr_summary_extracts_all_three_labeled_sections():
-    text = "CHANGES: did the thing\nWHY: because reasons\nTEST: ran pytest, 12 passed"
-    summary = gh_pr._parse_pr_summary(text)
-    assert summary == {"changes": "did the thing", "why": "because reasons", "test": "ran pytest, 12 passed"}
-
-
-def test_parse_pr_summary_tolerates_leading_prose_and_reordering():
-    text = "Sure, here it is:\n\nWHY: because reasons\nTEST: ran pytest\nCHANGES: did the thing"
-    summary = gh_pr._parse_pr_summary(text)
-    assert summary == {"changes": "did the thing", "why": "because reasons", "test": "ran pytest"}
-
-
-def test_parse_pr_summary_none_when_a_section_is_missing():
-    assert gh_pr._parse_pr_summary("CHANGES: x\nWHY: y") is None
-
-
-def test_parse_pr_summary_none_for_unrelated_text():
-    assert gh_pr._parse_pr_summary("just some random output") is None
-
-
-def test_parse_pr_summary_extracts_the_optional_title():
-    text = "TITLE: fix: correct the thing\nCHANGES: did it\nWHY: because\nTEST: ran it"
-    summary = gh_pr._parse_pr_summary(text)
-    assert summary["title"] == "fix: correct the thing"
-
-
-def test_parse_pr_summary_valid_without_a_title():
-    """`title` is optional -- a missing/malformed TITLE: line must not
-    invalidate an otherwise-complete summary (falls back to
-    build_pr_title() instead)."""
-    text = "CHANGES: did it\nWHY: because\nTEST: ran it"
-    summary = gh_pr._parse_pr_summary(text)
-    assert summary is not None
-    assert "title" not in summary
+def _default_prompt():
+    return gh_pr._pr_summary_prompt(
+        unit=UNIT, plan_name="p", cc_types=frozenset({"feat", "fix"}),
+        sections=gh_pr._summary_sections(pr_template.DEFAULT_PR, None), language="en",
+    )
 
 
 def test_pr_summary_prompt_states_the_section_shape_before_the_plan_section_too():
-    """§3.76: the TITLE/CHANGES/WHY/TEST shape used to be stated only after
-    the plan's `## PR <n>:` section text -- stated again up front now, same
-    convention as every other content-then-format prompt in this project."""
-    prompt = gh_pr._pr_summary_prompt(unit=UNIT, plan_name="p", cc_types=frozenset({"feat", "fix"}))
+    """§3.76: the output shape used to be stated only after the plan's
+    `## PR <n>:` section text -- stated again up front now, same convention
+    as every other content-then-format prompt in this project."""
+    prompt = _default_prompt()
     front_idx = prompt.index("Before you start")
     section_idx = prompt.index(UNIT.section.strip())
-    back_idx = prompt.index("Write exactly four labeled sections")
+    back_idx = prompt.index("Output exactly this")
     assert front_idx < section_idx < back_idx
+
+
+def test_pr_summary_prompt_asks_the_default_sections_by_number():
+    prompt = _default_prompt()
+    assert "ONLY a TITLE line and 3 numbered section blocks" in prompt
+    for i, heading in enumerate(["Changes", "Why we need this", "Test"], 1):
+        assert f"SECTION {i} -- `## {heading}`" in prompt
+        assert f"=== SECTION {i} ===" in prompt
+    assert "squash commit body" in prompt.split("SECTION 1 --", 1)[1].split("SECTION 2 --", 1)[0]
 
 
 def test_pr_summary_prompt_examples_carry_no_korean_text():
@@ -364,9 +346,9 @@ def test_pr_summary_prompt_examples_carry_no_korean_text():
     target repo whose own convention is Korean prose. Read against a repo
     with no such convention (this project's own history), an unlabelled
     example primes the model to answer in the example's language rather
-    than the repo's. The illustration itself must carry no Hangul."""
-    prompt = gh_pr._pr_summary_prompt(unit=UNIT, plan_name="p", cc_types=frozenset({"feat", "fix"}))
-    assert not re.search(r"[가-힣]", prompt)
+    than the repo's. The illustration itself must carry no Hangul; the
+    language is `pr.language`'s to name."""
+    assert not re.search(r"[가-힣]", _default_prompt())
 
 
 def test_generate_pr_summary_returns_none_on_dispatch_error(tmp_path):
@@ -400,7 +382,10 @@ def test_generate_pr_summary_parses_the_dispatched_roles_output(tmp_path):
         seen_phases.append(phase)
         out = rundir / "pr_body-c1.raw.txt"
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text("CHANGES: did x\nWHY: needed for y\nTEST: 5 tests pass", encoding="utf-8")
+        out.write_text(
+            "=== SECTION 1 ===\ndid x\n=== SECTION 2 ===\nneeded for y\n=== SECTION 3 ===\n5 tests pass",
+            encoding="utf-8",
+        )
         return RoleRunResult(
             role=label or role, cycle=cycle,
             review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=out,
@@ -411,7 +396,9 @@ def test_generate_pr_summary_parses_the_dispatched_roles_output(tmp_path):
         model=ResolvedModel("dev", "sonnet", "claude", "high", "default"),
         rundir=tmp_path / "run", run_role_fn=fake_run_role_fn,
     )
-    assert summary == {"changes": "did x", "why": "needed for y", "test": "5 tests pass"}
+    assert summary == gh_pr.PrSummary(
+        title=None, texts={"changes": "did x", "why we need this": "needed for y", "test": "5 tests pass"},
+    )
     # docs/plans/03-run-log-naming.md's own naming field: `generate_pr_
     # summary()` dispatches under `phase="pr"`.
     assert seen_phases == ["pr"]
@@ -428,9 +415,9 @@ def test_generate_pr_summary_drops_plan_refs_and_masks_local_paths(tmp_path):
 
     raw = (
         "TITLE: docs: plan 66-3 PR 7 files 확장\n"
-        "CHANGES:\n- plan 66-3 PR 7 `files:` 확장\n- parser bound check in /Users/alice/x.rs\n"
-        "WHY: the bound was off by one\n"
-        "TEST: ran pytest under ~/repo"
+        "=== SECTION 1 ===\n- plan 66-3 PR 7 `files:` 확장\n- parser bound check in /Users/alice/x.rs\n"
+        "=== SECTION 2 ===\nthe bound was off by one\n"
+        "=== SECTION 3 ===\nran pytest under ~/repo"
     )
 
     def fake_run_role_fn(*, workdir, role, prompt, model, rundir, cycle, label=None,
@@ -448,11 +435,11 @@ def test_generate_pr_summary_drops_plan_refs_and_masks_local_paths(tmp_path):
         model=ResolvedModel("dev", "sonnet", "claude", "high", "default"),
         rundir=tmp_path / "run", run_role_fn=fake_run_role_fn,
     )
-    assert summary == {
+    assert summary == gh_pr.PrSummary(title=None, texts={
         "changes": "- parser bound check in <local path>",
-        "why": "the bound was off by one",
+        "why we need this": "the bound was off by one",
         "test": "ran pytest under <local path>",
-    }
+    })
 
 
 def test_generate_pr_summary_logs_to_cycles_log_when_given_a_stage_name(tmp_path):
@@ -469,7 +456,7 @@ def test_generate_pr_summary_logs_to_cycles_log_when_given_a_stage_name(tmp_path
     def fake_run_role_fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
         out = rundir / "pr_body-c1.raw.txt"
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text("CHANGES: did x\nWHY: needed for y\nTEST: 5 tests pass", encoding="utf-8")
+        out.write_text("=== SECTION 1 ===\ndid x", encoding="utf-8")
         return RoleRunResult(
             role=label or role, cycle=cycle,
             review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=out,
@@ -538,7 +525,7 @@ def test_validate_pr_meta_without_an_issue_requires_no_closes_line():
     body = "## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n\n## Plan reference\nnone\n"
     assert gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=None) == []
     assert gh_pr.validate_pr_meta(title="feat: x.", body=body.replace("## Test\n", ""), issue_num=None) == [
-        "P3", "P7",
+        "P3", "P5",
     ]
 
 
@@ -557,24 +544,16 @@ def test_validate_pr_meta_p4_closes_the_wrong_issue():
     assert "P4" in v
 
 
-@pytest.mark.parametrize(
-    ("body", "expected"),
-    [
-        ("## Why we need this\ny\n\n## Test\nz\n\n## Plan reference\nnone\n\nCloses #1\n", ["P5"]),
-        ("## Changes\nx\n\n## Test\nz\n\n## Plan reference\nnone\n\nCloses #1\n", ["P6"]),
-        ("## Changes\nx\n\n## Why we need this\ny\n\n## Plan reference\nnone\n\nCloses #1\n", ["P7"]),
-    ],
-)
-def test_validate_pr_meta_flags_each_missing_section_alone(body, expected):
-    """Same independence P5-P7 are written to have: one body per code, missing
-    only that code's own section, so a body missing all three cannot hide two
-    of the three regexes reading the same heading."""
-    assert gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=1) == expected
+@pytest.mark.parametrize("heading", ["Changes", "Why we need this", "Test", "Plan reference"])
+def test_validate_pr_meta_flags_each_missing_default_heading(heading):
+    """Any one of the default template's headings missing is P5, with
+    nothing else flagged."""
+    body = _valid_body().replace(f"## {heading}\n", "")
+    assert gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=1) == ["P5"]
 
 
-def test_validate_pr_meta_p5_p6_p7_missing_sections():
-    v = gh_pr.validate_pr_meta(title="feat: x", body="Closes #1\n", issue_num=1)
-    assert {"P5", "P6", "P7"} <= set(v)
+def test_validate_pr_meta_p5_every_section_missing():
+    assert gh_pr.validate_pr_meta(title="feat: x", body="Closes #1\n", issue_num=1) == ["P5"]
 
 
 # --- _TITLE_CC_RE is derived from squash.CC_TYPES, not independently typed out --
@@ -618,14 +597,14 @@ def test_title_cc_re_tracks_a_new_member_added_to_cc_types(monkeypatch):
         importlib.reload(gh_pr)
 
 
-def test_validate_pr_meta_p8_missing_plan_reference():
+def test_validate_pr_meta_p5_missing_plan_reference():
     body = "Closes #1\n\n## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n"
     v = gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=1)
-    assert "P8" in v
+    assert "P5" in v
 
 
-def test_validate_pr_meta_p8_passes_with_a_none_plan_reference():
-    """P8 only requires the header to exist -- a PR with no plan behind it
+def test_validate_pr_meta_p5_passes_with_a_none_plan_reference():
+    """P5 only requires the heading to exist -- a PR with no plan behind it
     writes `none` under it, same as a real plan name, and both pass."""
     assert gh_pr.validate_pr_meta(title="feat: x", body=_valid_body(), issue_num=1) == []
 
@@ -1638,7 +1617,7 @@ def test_repair_issue_default_attempt_budget_matches_max_pr_repair_attempts(tmp_
         raise AssertionError(f"unexpected shell call: {cmd}")
 
     monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
-    monkeypatch.setattr(gh_pr, "validate_issue_meta", lambda *, title, body: ["I2"])
+    monkeypatch.setattr(gh_pr, "validate_issue_meta", lambda *, title, body, **_: ["I2"])
     ok, reason = gh_pr.repair_issue(tmp_path, issue_num=42, title="feat: x", body=_valid_issue_body())
     assert not ok
     assert len(edit_calls) == gh_pr.MAX_PR_REPAIR_ATTEMPTS
@@ -1675,8 +1654,8 @@ def test_repair_issue_and_repair_pr_have_independent_attempt_budgets_in_one_run(
         raise AssertionError(f"unexpected shell call: {cmd}")
 
     monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
-    monkeypatch.setattr(gh_pr, "validate_issue_meta", lambda *, title, body: ["I2"])
-    monkeypatch.setattr(gh_pr, "validate_pr_meta", lambda *, title, body, issue_num: ["P1"])
+    monkeypatch.setattr(gh_pr, "validate_issue_meta", lambda *, title, body, **_: ["I2"])
+    monkeypatch.setattr(gh_pr, "validate_pr_meta", lambda *, title, body, issue_num, **_: ["P1"])
     monkeypatch.setattr(
         final_phase, "create_pr",
         lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"),
@@ -2333,7 +2312,8 @@ def test_run_gh_pr_uses_the_llm_title_for_issue_pr_and_the_result(tmp_path, monk
         out = rundir / "pr_body-c1.raw.txt"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(
-            "TITLE: fix: correct the actual bug\nCHANGES: x\nWHY: y\nTEST: z", encoding="utf-8",
+            "TITLE: fix: correct the actual bug\n=== SECTION 1 ===\nx\n=== SECTION 2 ===\ny\n=== SECTION 3 ===\nz",
+            encoding="utf-8",
         )
         return RoleRunResult(
             role=label or role, cycle=cycle,
@@ -3118,7 +3098,7 @@ def test_run_gh_pr_repairs_a_violation_and_still_passes(tmp_path, monkeypatch):
     def _fake_create_pr(workdir, *, title, body, head, base, known_pr_url):
         return "https://github.com/o/r/pull/7", "PR created"
 
-    def _fake_validate(*, title, body, issue_num):
+    def _fake_validate(*, title, body, issue_num, **_):
         # First call (post-create) reports a violation; the repair_pr()
         # internal re-check (second call) reports clean.
         edits.append(1)
@@ -3336,7 +3316,7 @@ def test_run_gh_pr_repairs_an_issue_violation_and_still_creates_the_pr(tmp_path,
 
     calls = []
 
-    def _fake_validate_issue(*, title, body):
+    def _fake_validate_issue(*, title, body, **_):
         # First call (post-create) reports a violation; repair_issue()'s
         # internal re-check (second call) reports clean.
         calls.append(1)
@@ -3381,7 +3361,7 @@ def test_run_gh_pr_records_a_persisting_issue_violation_without_blocking(tmp_pat
         raise AssertionError(f"unexpected shell call: {cmd}")
 
     monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
-    monkeypatch.setattr(gh_pr, "validate_issue_meta", lambda *, title, body: ["I2"])
+    monkeypatch.setattr(gh_pr, "validate_issue_meta", lambda *, title, body, **_: ["I2"])
     monkeypatch.setattr(
         final_phase, "create_pr",
         lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"),
@@ -3404,7 +3384,7 @@ def _unit():
 def test_pr_body_section_order_and_closes_last():
     from reasona.gh_pr import build_pr_body
     body = build_pr_body(issue_num=1265, plan_name="49-plan-compile-scaling-plan",
-                         unit=_unit(), summary={"changes": "c", "why": "w", "test": "t"})
+                         unit=_unit(), summary=_summary(changes="c", why_we_need_this="w", test="t"))
     heads = [l for l in body.splitlines() if l.startswith("## ")]
     assert heads == ["## Changes", "## Why we need this", "## Test", "## Plan reference"]
     assert body.splitlines()[-1] == "Closes #1265"
@@ -3431,19 +3411,19 @@ def test_pr_body_plan_reference_is_none_with_no_plan_name():
 
 
 def test_issue_body_always_carries_all_three_sections():
-    from reasona.gh_pr import build_issue_body, ISSUE_SECTIONS
-    for summary in ({"changes": "c", "why": "w", "test": "t"}, None):
+    from reasona.gh_pr import build_issue_body
+    for summary in (_summary(changes="c", why_we_need_this="w", test="t"), None):
         body = build_issue_body(plan_name="p", unit=_unit(), summary=summary)
         heads = [l[3:] for l in body.splitlines() if l.startswith("## ")]
-        assert heads == list(ISSUE_SECTIONS)
+        assert heads == list(pr_template.DEFAULT_ISSUE.headings())
 
 
 def test_issue_and_pr_describe_the_same_change():
     from reasona.gh_pr import build_issue_body, build_pr_body
-    s = {"changes": "매트릭스로 갱신", "why": "선행 고정", "test": "make ci"}
+    s = _summary(changes="매트릭스로 갱신", why_we_need_this="선행 고정", test="make ci")
     issue = build_issue_body(plan_name="p", unit=_unit(), summary=s)
     pr = build_pr_body(issue_num=9, plan_name="p", unit=_unit(), summary=s)
-    for v in s.values():
+    for v in s.texts.values():
         assert v in issue and v in pr
 
 
@@ -3467,7 +3447,7 @@ def test_issue_body_fallback_cites_no_plan_or_unit_number():
     assert "- [ ] x" in body
 
 
-# --- validate_issue_meta (I1-I4) / repair_issue --------------------------------
+# --- validate_issue_meta (I1-I2) / repair_issue --------------------------------
 
 def test_validate_issue_meta_clean_body():
     from reasona.gh_pr import build_issue_body
@@ -3487,24 +3467,19 @@ def test_validate_issue_meta_i1_collapses_every_title_shape_rule_into_one_code()
         assert gh_pr.validate_issue_meta(title=bad_title, body=_valid_issue_body()) == ["I1"]
 
 
-@pytest.mark.parametrize(
-    ("body", "expected"),
-    [
-        ("## Changes\nc\n\n## Test\nt\n", ["I2"]),
-        ("## Why we need this\nb\n\n## Test\nt\n", ["I3"]),
-        ("## Why we need this\nb\n\n## Changes\nc\n", ["I4"]),
-    ],
-)
-def test_validate_issue_meta_flags_each_missing_section_alone(body, expected):
-    """I2/I3/I4 each read a different heading, so each needs a body omitting
-    exactly that one. A body missing two sections at once passes just as well
-    with two of the three regexes swapped, which is what the plan means by
-    flagging each of `I1`-`I4` independently."""
-    assert gh_pr.validate_issue_meta(title="feat: x", body=body) == expected
+@pytest.mark.parametrize("heading", ["Why we need this", "Changes", "Test"])
+def test_validate_issue_meta_flags_each_missing_default_heading(heading):
+    body = _valid_issue_body().replace(f"## {heading}\n", "")
+    assert gh_pr.validate_issue_meta(title="feat: x", body=body) == ["I2"]
+
+
+def test_validate_issue_meta_flags_reordered_headings():
+    body = "## Changes\nc\n\n## Why we need this\nb\n\n## Test\nt\n"
+    assert gh_pr.validate_issue_meta(title="feat: x", body=body) == ["I2"]
 
 
 def test_validate_issue_meta_all_missing():
-    assert set(gh_pr.validate_issue_meta(title="feat: x", body="nothing here")) == {"I2", "I3", "I4"}
+    assert gh_pr.validate_issue_meta(title="feat: x", body="nothing here") == ["I2"]
 
 
 def test_repair_issue_pushes_the_corrected_title_and_body(tmp_path, monkeypatch):
@@ -3806,3 +3781,249 @@ def test_the_pr_summary_dispatch_reads_the_top_level_repo_s_limits(tmp_path, mon
         )
 
     assert seen["backend"]["review_dispatch_timeout_s"] == 4000
+
+
+# --- the repository's own PR and issue templates (pr_template) ------------------
+
+
+KOREAN = pr_template.with_reference(pr_template.parse(KOREAN_PR_TEMPLATE))
+
+
+def _headings(body: str) -> list[str]:
+    return [line[3:] for line in body.splitlines() if line.startswith("## ")]
+
+
+def _summary(title=None, **texts):
+    """A `PrSummary` keyed the way `generate_pr_summary()` keys one: by
+    each section's heading, case-folded."""
+    return gh_pr.PrSummary(title=title, texts={k.replace("_", " "): v for k, v in texts.items()})
+
+
+def test_build_pr_body_follows_a_korean_commented_template():
+    body = gh_pr.build_pr_body(issue_num=7, plan_name="myplan", unit=UNIT, template=KOREAN)
+
+    assert _headings(body) == list(KOREAN_HEADINGS)
+    assert "<!--" not in body and "-->" not in body
+    assert "- [ ] 양성·음성 시험을 함께 추가하거나 갱신하였다" in body
+    assert "[x]" not in body
+    assert body.rstrip().splitlines()[-1] == "Closes #7"
+    assert body.count("Closes") == 1
+    assert gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=7, template=KOREAN) == []
+
+
+def test_build_pr_body_without_a_template_is_the_four_fixed_sections():
+    body = gh_pr.build_pr_body(issue_num=None, plan_name="myplan", unit=UNIT)
+    assert _headings(body) == ["Changes", "Why we need this", "Test", "Plan reference"]
+    assert body.startswith("## Changes\n\n")
+    assert "Implements add subtract()." in body
+    assert body.rstrip().endswith(gh_pr.plan_unit_reference("myplan", "1"))
+
+
+def test_build_pr_body_appends_the_plan_reference_to_a_template_without_one():
+    template = pr_template.with_reference(pr_template.parse("## Summary\n\n## Risk\n\n## Rollout\n"))
+    summary = _summary(summary="- parser bound check", risk="low", rollout="none needed")
+    body = gh_pr.build_pr_body(issue_num=3, plan_name="myplan", unit=UNIT, summary=summary, template=template)
+
+    assert _headings(body) == ["Summary", "Risk", "Rollout", "Plan reference"]
+    lines = body.rstrip().splitlines()
+    assert lines[-1] == "Closes #3"
+    assert gh_pr.plan_unit_reference("myplan", "1") in lines
+    assert gh_pr.body_has_reference(body, gh_pr.plan_unit_reference("myplan", "1"))
+
+
+def test_build_pr_body_falls_back_section_by_section():
+    """A section the model left out falls back alone: the change description
+    for the first section, the template's checklist or `(none)` for the
+    rest."""
+    summary = _summary(why_we_need_this="the bound was off by one")
+    body = gh_pr.build_pr_body(issue_num=None, plan_name="myplan", unit=UNIT, summary=summary, template=KOREAN)
+
+    sections = {h: t for h, t in zip(_headings(body), re.split(r"(?m)^## .*\n", body)[1:])}
+    assert "implement it" in sections["Changes"]
+    assert sections["Why we need this"].strip() == "the bound was off by one"
+    assert "Verified by this pipeline" in sections["Test"] and "- [ ] `make check` 통과" in sections["Test"]
+    assert sections["Checklist"].strip().startswith("- [ ] PR 제목이")
+
+
+def test_validate_pr_meta_checks_the_template_headings_in_order():
+    body = gh_pr.build_pr_body(issue_num=None, plan_name="myplan", unit=UNIT, template=KOREAN)
+    assert gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=None, template=KOREAN) == []
+
+    missing = body.replace("## Checklist\n", "")
+    assert gh_pr.validate_pr_meta(title="feat: x", body=missing, issue_num=None, template=KOREAN) == ["P5"]
+
+    reordered = body.replace("## Test\n", "## TMP\n").replace("## Changes\n", "## Test\n").replace("## TMP\n", "## Changes\n")
+    assert gh_pr.validate_pr_meta(title="feat: x", body=reordered, issue_num=None, template=KOREAN) == ["P5"]
+
+    # The default body lacks the template's `## Checklist`.
+    default_body = gh_pr.build_pr_body(issue_num=None, plan_name="myplan", unit=UNIT)
+    assert gh_pr.validate_pr_meta(title="feat: x", body=default_body, issue_num=None, template=KOREAN) == ["P5"]
+
+
+def test_validate_pr_meta_reads_no_heading_inside_a_line():
+    body = gh_pr.build_pr_body(issue_num=None, plan_name="myplan", unit=UNIT, template=KOREAN)
+    inline = body.replace("## Checklist\n", "see `## Checklist` below\n")
+    assert gh_pr.validate_pr_meta(title="feat: x", body=inline, issue_num=None, template=KOREAN) == ["P5"]
+
+
+def test_describe_pr_meta_names_the_template_headings():
+    said = gh_pr.describe_pr_meta(["P5"], template=KOREAN)
+    assert said.index("`## Changes`") < said.index("`## Plan reference`") < said.index("`## Checklist`")
+    assert "P5" not in said
+
+
+def test_pr_summary_prompt_carries_the_template_sections_and_the_language():
+    sections = gh_pr._summary_sections(KOREAN, None)
+    prompt = gh_pr._pr_summary_prompt(
+        unit=UNIT, plan_name="p", cc_types=frozenset({"feat", "fix"}), sections=sections, language="Korean",
+    )
+    assert [s.heading for s in sections] == ["Changes", "Why we need this", "Test", "Checklist"]
+    for i, heading in enumerate(["Changes", "Why we need this", "Test", "Checklist"], 1):
+        assert f"SECTION {i} -- `## {heading}`" in prompt
+    assert "-- `## Plan reference`" not in prompt
+    assert "무엇을 변경하였는가" in prompt
+    assert "- [ ] `make check` 통과" in prompt
+    assert "<!--" not in prompt
+    assert "in this language: Korean" in prompt
+
+
+def test_pr_summary_prompt_names_each_issue_only_section_once():
+    issue = pr_template.parse(FEATURE_TEMPLATE.split("---\n", 2)[2] + "\n## Changes\n")
+    sections = gh_pr._summary_sections(pr_template.DEFAULT_PR, issue)
+    assert [s.heading for s in sections] == ["Changes", "Why we need this", "Test", "Background", "Proposal"]
+
+
+def test_parse_pr_summary_reads_numbered_section_blocks():
+    keys = ["changes", "why we need this", "test"]
+    text = (
+        "Here it is.\nTITLE: fix: correct the bound\n"
+        "=== SECTION 2 ===\nbecause\n=== SECTION 1 ===\n- bound check\n"
+        "=== SECTION 3 ===\nran pytest\n=== END SECTIONS ===\ntrailing prose"
+    )
+    summary = gh_pr._parse_pr_summary(text, keys)
+    assert summary == gh_pr.PrSummary(
+        title="fix: correct the bound",
+        texts={"changes": "- bound check", "why we need this": "because", "test": "ran pytest"},
+    )
+
+
+def test_parse_pr_summary_leaves_out_an_empty_or_unknown_section():
+    keys = ["changes", "test"]
+    text = "=== SECTION 1 ===\n- x\n=== SECTION 2 ===\n\n=== SECTION 9 ===\nstray\n"
+    summary = gh_pr._parse_pr_summary(text, keys)
+    assert summary == gh_pr.PrSummary(title=None, texts={"changes": "- x"})
+
+
+def test_parse_pr_summary_none_without_any_section_block():
+    assert gh_pr._parse_pr_summary("TITLE: feat: x\nCHANGES: y", ["changes"]) is None
+    assert gh_pr._parse_pr_summary("just some random output", ["changes"]) is None
+
+
+def test_generate_pr_summary_hands_the_language_and_template_to_the_prompt(tmp_path):
+    prompts = []
+
+    def fake_run_role_fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
+        prompts.append(prompt)
+        out = rundir / "pr_body-c1.raw.txt"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("=== SECTION 1 ===\n- 경계 검사 추가\n=== SECTION 5 ===\nn/a", encoding="utf-8")
+        return RoleRunResult(
+            role=label or role, cycle=cycle,
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=out,
+        )
+
+    summary = gh_pr.generate_pr_summary(
+        workdir=tmp_path, unit=UNIT, plan_name="myplan", model=_RESOLVED["dev"],
+        rundir=tmp_path / "run", run_role_fn=fake_run_role_fn,
+        template=KOREAN, language="ko",
+    )
+    assert "in this language: ko" in prompts[0]
+    assert "`## Checklist`" in prompts[0]
+    assert summary.texts == {"changes": "- 경계 검사 추가"}
+
+
+def test_build_issue_body_follows_an_issue_template():
+    issue = pr_template.parse(BUG_TEMPLATE.split("---\n", 2)[2])
+    summary = _summary(description="the parser read past the end", steps_to_reproduce="1. parse `[]`")
+    body = gh_pr.build_issue_body(plan_name="myplan", unit=UNIT, summary=summary, template=issue)
+
+    assert _headings(body) == ["Description", "Steps to Reproduce"]
+    assert "<!--" not in body
+    assert gh_pr.validate_issue_meta(title="fix: x", body=body, template=issue) == []
+    assert gh_pr.validate_issue_meta(title="fix: x", body=body.replace("## Description\n", ""), template=issue) == ["I2"]
+    # The default skeleton is not what this template asks for.
+    assert gh_pr.validate_issue_meta(title="fix: x", body=_valid_issue_body(), template=issue) == ["I2"]
+
+
+def _repo_with_templates(root: Path, *, language: str | None = None) -> None:
+    (root / ".github" / "ISSUE_TEMPLATE").mkdir(parents=True)
+    (root / ".github" / "pull_request_template.md").write_text(KOREAN_PR_TEMPLATE, encoding="utf-8")
+    (root / ".github" / "ISSUE_TEMPLATE" / "bug_report.md").write_text(BUG_TEMPLATE, encoding="utf-8")
+    (root / ".github" / "ISSUE_TEMPLATE" / "feature_request.md").write_text(FEATURE_TEMPLATE, encoding="utf-8")
+    if language:
+        (root / ".reasona").mkdir()
+        (root / ".reasona" / "reasona.yml").write_text(f"pr:\n  language: {language}\n", encoding="utf-8")
+
+
+def test_run_gh_pr_writes_the_repository_templates_in_its_language(tmp_path, monkeypatch):
+    """The base checkout (`repo_workdir`) holds the templates and the
+    setting, not the unit's worktree: the PR body follows the PR template,
+    the issue body the issue template a `feat` unit picks, and the summary
+    prompt asks for the configured language."""
+    repo, worktree = tmp_path / "repo", tmp_path / "wt"
+    repo.mkdir(), worktree.mkdir()
+    _repo_with_templates(repo, language="ko")
+    seen, prompts, issue_bodies = {}, [], []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] in (["gh", "pr", "list"], ["gh", "issue", "list"]):
+            return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "create"]:
+            issue_bodies.append(cmd[cmd.index("--body") + 1])
+            return 0, "https://github.com/o/r/issues/42\n", ""
+        if cmd[:3] == ["gh", "issue", "view"]:
+            return 0, _view_json("feat: x", issue_bodies[-1]), ""
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, _view_json("feat: x", seen["body"]), ""
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 1, "", "not a git repository"
+        if cmd[:3] == ["git", "branch", "-m"]:
+            return 0, "", ""
+        raise AssertionError(f"unexpected shell call: {cmd}")
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    monkeypatch.setattr(
+        final_phase, "create_pr",
+        lambda workdir, *, title, body, head, base, known_pr_url: seen.update(body=body)
+        or ("https://github.com/o/r/pull/7", "PR created"),
+    )
+
+    def fake_run_role_fn(*, workdir, role, prompt, model, rundir, cycle, label=None, **_):
+        prompts.append(prompt)
+        out = rundir / "pr_body-c1.raw.txt"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(
+            "TITLE: feat: 뺄셈 함수 추가\n=== SECTION 1 ===\n- `subtract()` 추가\n"
+            "=== SECTION 5 ===\n두 수의 차이가 필요하다\n=== END SECTIONS ===",
+            encoding="utf-8",
+        )
+        return RoleRunResult(
+            role=label or role, cycle=cycle,
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=out,
+        )
+
+    result = gh_pr.run_gh_pr(
+        workdir=worktree, repo_workdir=repo, stage_name="pr-1", unit=UNIT, plan_name="myplan",
+        resolved=_RESOLVED, rundir=tmp_path / "run", run_role_fn=fake_run_role_fn,
+    )
+
+    assert result.passed, result.reason
+    assert "in this language: ko" in prompts[0]
+    assert "SECTION 5 -- `## Background`" in prompts[0]
+    assert _headings(seen["body"]) == list(KOREAN_HEADINGS)
+    assert seen["body"].rstrip().splitlines()[-1] == "Closes #42"
+    assert "- [ ] `make check` 통과" in seen["body"]
+    assert _headings(issue_bodies[0]) == ["Background", "Proposal"]
+    assert "두 수의 차이가 필요하다" in issue_bodies[0]
+    assert result.title == "feat: 뺄셈 함수 추가"
+    assert result.body_lines == ["- `subtract()` 추가"]

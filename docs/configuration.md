@@ -269,8 +269,7 @@ See docs/ARCHITECTURE.md §3.369 and §3.380.
 ### An issue per PR (`pr: issue:`)
 
 By default `run-plan` and `ship-plan` open a PR from the branch the work was built on, and the PR body
-ends at its `## Plan reference` section. A repository whose CI requires every PR to name an issue turns
-the issue path on:
+closes no issue. A repository whose CI requires every PR to name an issue turns the issue path on:
 
 ```yaml
 # <repo>/.reasona/reasona.yml, or ~/.reasona/reasona.yml
@@ -291,6 +290,76 @@ the same for the plan document's PR.
   earlier run already opened is reused with its body as it is.
 
 See docs/ARCHITECTURE.md §3.395.
+
+### PR and issue format (`pr: template:`, `pr: language:`)
+
+A PR that `run-plan` or `ship-plan` opens follows the target repository's own PR template. Without
+one, the body has four sections: `## Changes`, `## Why we need this`, `## Test`, `## Plan reference`.
+
+```yaml
+# <repo>/.reasona/reasona.yml, or ~/.reasona/reasona.yml
+pr:
+  language: ko                                    # default: en
+  template: .github/PULL_REQUEST_TEMPLATE/reasona.md   # default: discovered, see below
+```
+
+The PR template is read from the repository's base checkout, in this order:
+
+1. `pr.template`, a path relative to the repository. A path that names no file stops the command with
+   an error naming the setting's file.
+2. `pull_request_template.md` in `.github/`, then the repository root, then `docs/`. The file name
+   is matched case-insensitively, so `.github/PULL_REQUEST_TEMPLATE.md` counts.
+3. The one `*.md` file in `.github/PULL_REQUEST_TEMPLATE/`, when the directory holds exactly one.
+   With two or more, none is chosen.
+4. The built-in four sections.
+
+reasona reads a template as its `## ` sections:
+
+- Each `## ` heading is a required section. The body carries every one, in the template's order.
+  `validate_pr_meta()` checks that as `P5`.
+- Text above the first `## ` heading (a `# Pull Request` title, an intro) is dropped.
+- An HTML comment is guidance. The model that writes the body reads it; the body never carries it.
+- A checklist line (`- [ ] …`) is kept as it is, with its indented continuation lines. A ticked box
+  is unticked: reasona ticks nothing it has not verified.
+- A `Closes #` placeholder is dropped. With `pr.issue` on, reasona writes its own `Closes #N` last.
+- Without a `## Plan reference` section, reasona appends one at the end, before `Closes #N`. It holds
+  the unit's identity line, ``plan `<stem>` -- PR <n>``, which reasona uses to find the PR again.
+- A template without any `## ` heading is not used; the built-in sections are.
+
+With `pr.issue` on, the issue body follows a Markdown issue template from `.github/ISSUE_TEMPLATE/`
+(`*.md` with YAML front matter). A `fix` unit takes the first template, by file name, whose `name`
+or `labels` mention "bug". Any other unit type takes the first that mentions "feature" or
+"enhancement". Failing both, the first template is used. The front matter's `labels` and `title`
+are not applied. Issue forms (`*.yml`, `*.yaml`) are not supported. Without a Markdown template, the
+issue body has `## Why we need this`, `## Changes` and `## Test`.
+
+One model dispatch writes every section of the PR and its issue from the actual diff. Example: with a
+template of `## Summary`, `## Risk` and `## Checklist`, the model writes text for the three sections.
+reasona puts the template's checklist under the `## Checklist` text and appends
+`## Plan reference`. A section the model leaves out falls back on its own:
+
+| Section | Text without the model's |
+|---|---|
+| Named `Changes`, or the template's first section when none is | The unit's plan section |
+| Named `Why we need this` | `Implements <unit title>.` |
+| Named `Test` | The gates the unit passed |
+| `Plan reference` | The identity line (never the model's) |
+| Any other | The template's checklist, else `(none)` |
+
+Headings are matched to these names case-insensitively. The section describing the change is also the
+squash commit body.
+
+`pr.language` is the language the model writes in: the PR title's subject, every PR and issue
+section, and so the squash commit body. It is free text handed to the model (`en`, `ko`, `Korean`,
+`ja`). The default is `en`. An empty or non-text value stops the command with an error. Headings
+always come from the template. The fallback text in the table above stays English. Commit messages
+the dev roles write are not covered: the target repository's own guide governs them. `ship-plan`
+dispatches no model for its document PR, so its text is the deterministic fallback in any language
+setting.
+
+Both keys are read from the files only. The project file wins over the global one.
+
+See docs/ARCHITECTURE.md §3.397.
 
 ## Run options
 

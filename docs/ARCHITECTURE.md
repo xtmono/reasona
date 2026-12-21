@@ -58,7 +58,7 @@ worktree ─▶ cycle-0 (dev) ─▶ review ─▶ scan (bugbot + compliance)
 | Review and scan cycles | `pr_cycle.py`, `cycle_gate.py` | §3.5.4, §3.14 |
 | Pre-merge verdict | `ship_gate.py`, `acceptance.py` | §3.7.3, §3.7.8 |
 | Final phase | `final_phase.py` | §3.9 |
-| PR creation, CI and bot watch | `gh_pr.py`, `gh_review.py`, `gh_review_watch.py` | §3.12, §3.13 |
+| PR creation, CI and bot watch | `gh_pr.py`, `pr_template.py`, `gh_review.py`, `gh_review_watch.py` | §3.12, §3.13, §3.397 |
 | Role dispatch | `agent/` | §3.37 |
 | Plan authoring | `plan/` | Appendix A |
 
@@ -97,6 +97,7 @@ reasona/
 │   ├── ship_gate.py          the single pre-merge verdict — review AND acceptance, logical AND; called FROM final_phase, with its own bounded dev-fix loop (§3.7.8, §3.9.4, §3.9.5)
 │   ├── final_phase.py        gh check → final phase (sync ↔ conflict-fix → final_audit passes → ship_gate ↔ acceptance-fix, re-verified as a round) → gh-pr → gh-review → squash-merge (§3.9, §3.12, §3.13)
 │   ├── gh_pr.py              issue → branch rename (both only with `pr.issue`, §3.395) → push+create PR → structural validate/repair (§3.12)
+│   ├── pr_template.py        PR/issue body skeleton from the repository's own templates, the built-in sections without them (§3.397)
 │   ├── gh_review_watch.py    CI/compliance/bugbot GraphQL snapshot + classify (§3.13)
 │   ├── gh_review.py          the PR review auto-fix loop — dispatch dev against actionable signals, one push per cycle, budget-bounded (§3.13)
 │   ├── cycles_log.py         per-cycle finding measurement (.reasona/log/cycles.jsonl) — the basis for attribution measurement (§3.7.6)

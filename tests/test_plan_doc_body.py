@@ -1,6 +1,7 @@
-from reasona import gh_pr, plan_doc_body
+from reasona import gh_pr, plan_doc_body, pr_template
 from reasona.plan_doc import PlanDocContext, PlanDocUnit
 from reasona.plan_doc_body import WHY_MAX_CHARS, build
+from tests.test_pr_template import FEATURE_TEMPLATE, KOREAN_HEADINGS, KOREAN_PR_TEMPLATE
 
 
 def _context(
@@ -62,8 +63,26 @@ def test_without_an_issue_the_pr_body_closes_nothing():
 
 def test_issue_body_carries_all_three_sections_in_order():
     body = build(_context(), issue_num=1)
-    order = [h for h in gh_pr.ISSUE_SECTIONS if f"## {h}" in body.issue_body]
-    assert order == list(gh_pr.ISSUE_SECTIONS)
+    headings = [line[3:] for line in body.issue_body.splitlines() if line.startswith("## ")]
+    assert headings == list(pr_template.DEFAULT_ISSUE.headings())
+
+
+def test_the_bodies_follow_the_repository_templates():
+    """A repository PR template with a section the plan document has no text
+    for, and an issue template named unlike the default sections."""
+    template = pr_template.with_reference(pr_template.parse(KOREAN_PR_TEMPLATE))
+    issue_template = pr_template.parse(FEATURE_TEMPLATE.split("---\n", 2)[2])
+    body = build(_context(), issue_num=12, template=template, issue_template=issue_template)
+
+    headings = [line[3:] for line in body.pr_body.splitlines() if line.startswith("## ")]
+    assert headings == list(KOREAN_HEADINGS)
+    assert "<!--" not in body.pr_body
+    assert "- [ ] PR 제목이 Conventional Commits 형식이다" in body.pr_body
+    assert body.pr_body.rstrip().splitlines()[-1] == "Closes #12"
+    assert gh_pr.validate_pr_meta(title=body.pr_title, body=body.pr_body, issue_num=12, template=template) == []
+
+    assert gh_pr.validate_issue_meta(title=body.issue_title, body=body.issue_body, template=issue_template) == []
+    assert "- Add a feature" in body.issue_body.split("## Proposal", 1)[0]
 
 
 def test_changes_lists_units_in_manifest_index_order():

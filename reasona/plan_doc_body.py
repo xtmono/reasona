@@ -7,10 +7,10 @@ body when a model and a rundir are both available, but this module's output
 is always the fallback, never edited to know that. A new module rather than
 `gh_pr.build_pr_body()` because that function's fallback text comes from one
 `PRUnit`'s own plan section, and the document path has no unit -- only the
-document -- while the section skeleton itself (`## Plan reference` included,
-`none` when there is nothing to cite) is the same one `build_pr_body()`
-already uses, which is why both builders' output passes one
-`gh_pr.validate_pr_meta()` unmodified.
+document -- while the section skeleton itself (the repository's PR template,
+`## Plan reference` included, `none` under it when there is nothing to cite)
+is the one `build_pr_body()` renders too, which is why both builders' output
+passes one `gh_pr.validate_pr_meta()` against that template unmodified.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 from reasona import gh_pr
 from reasona.plan_doc import PlanDocContext
+from reasona.pr_template import DEFAULT_ISSUE, DEFAULT_PR, BodyTemplate, Fill, render
 
 #: The authority for the shortening bound, once it exists -- raising it
 #: later needs no other change. Starting value per the plan's own item.
@@ -350,7 +351,7 @@ def _neutralize_refs(text: str) -> str:
     Injected verbatim, `closes #12` in a background paragraph is the FIRST
     `closes #N` in the body, which is the one `gh_pr.validate_pr_meta()`'s
     `P4` reads -- so the plan's own requirement that this builder produce
-    output passing P1 through P8 fails on a document that merely mentions
+    output passing P1 through P5 fails on a document that merely mentions
     another issue. GitHub reads the same line as a closing keyword and would
     close that issue on merge. A code span settles both: `P4` then finds
     this builder's own `Closes #N` line, and GitHub links nothing.
@@ -552,34 +553,32 @@ def revised_sections(doc_text: str, changed_lines: set[int]) -> list[str]:
     return named
 
 
-def build(context: PlanDocContext, *, issue_num: int | None) -> PlanDocBody:
+def build(
+    context: PlanDocContext, *, issue_num: int | None,
+    template: BodyTemplate = DEFAULT_PR, issue_template: BodyTemplate = DEFAULT_ISSUE,
+) -> PlanDocBody:
     """`context` in, four strings out. Title assembly reuses
     `gh_pr.build_pr_title()` so the PR title, the issue title and the
     eventual squash title are the exact same string everywhere it appears --
     `context.subject` already carries the plan's own H1-derived, path-checked
     subject, so this call only re-sanitizes and re-derives width, never
     picks a different subject. `issue_num` `None` -- no issue yet, or none
-    at all with `pr.issue` off -- ends the PR body at `## Plan reference`."""
+    at all with `pr.issue` off -- ends the PR body at its last section.
+
+    The bodies follow the repository's templates (`pr_template.load_pr()`,
+    `load_issue()`), the built-in skeletons without them. The document's
+    unit titles, background and gate results fill the sections named like
+    the default ones (`pr_template.Fill`); without a model, any other
+    section carries the template's checklist or `(none)`."""
     pr_title = gh_pr.build_pr_title("docs", context.subject)
     issue_title = pr_title
 
-    changes = _demote_headings(_build_changes(context))
-    why = _demote_headings(_build_why(context))
-    test = _demote_headings(_build_test(context))
-
-    sections = [
-        "## Changes", changes,
-        "## Why we need this", why,
-        "## Test", test,
-        "## Plan reference", "none",
-    ]
-    if issue_num is not None:
-        sections.append(f"Closes #{issue_num}")
-    pr_body = "\n\n".join(sections)
-
-    parts: list[str] = []
-    for heading, text in zip(gh_pr.ISSUE_SECTIONS, (why, changes, test)):
-        parts += [f"## {heading}", text.strip() or "(none)"]
-    issue_body = "\n\n".join(parts)
+    fallback = {
+        Fill.CHANGES: _demote_headings(_build_changes(context)),
+        Fill.PURPOSE: _demote_headings(_build_why(context)),
+        Fill.VERIFICATION: _demote_headings(_build_test(context)),
+    }
+    pr_body = render(template, written={}, fallback={**fallback, Fill.REFERENCE: "none"}, closes=issue_num)
+    issue_body = render(issue_template, written={}, fallback=fallback, closes=None)
 
     return PlanDocBody(pr_title=pr_title, pr_body=pr_body, issue_title=issue_title, issue_body=issue_body)

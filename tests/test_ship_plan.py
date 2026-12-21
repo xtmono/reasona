@@ -404,6 +404,38 @@ def test_with_pr_issue_on_the_document_pr_closes_its_issue(repo, monkeypatch):
     assert opened["body"].rstrip().endswith("Closes #101")
 
 
+def test_the_document_pr_and_issue_follow_the_repository_templates(repo, monkeypatch):
+    """The base checkout's PR template shapes the document PR's body, and
+    a `docs` unit takes the feature issue template."""
+    from tests.test_pr_template import BUG_TEMPLATE, FEATURE_TEMPLATE, KOREAN_HEADINGS, KOREAN_PR_TEMPLATE
+
+    (repo / ".github" / "ISSUE_TEMPLATE").mkdir(parents=True)
+    (repo / ".github" / "pull_request_template.md").write_text(KOREAN_PR_TEMPLATE, encoding="utf-8")
+    (repo / ".github" / "ISSUE_TEMPLATE" / "bug_report.md").write_text(BUG_TEMPLATE, encoding="utf-8")
+    (repo / ".github" / "ISSUE_TEMPLATE" / "feature_request.md").write_text(FEATURE_TEMPLATE, encoding="utf-8")
+    _git(repo, "add", ".github")
+    _git(repo, "commit", "-m", "templates")
+    _git(repo, "push", "origin", "main")
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    opened: dict = {}
+    issues: list[str] = []
+    _stub_gh(monkeypatch)
+    monkeypatch.setattr(gh_pr, "create_issue", lambda *a, **k: issues.append(k["body"]) or (101, "issue created"))
+    monkeypatch.setattr(
+        final_phase, "create_pr", lambda *a, **k: opened.update(k) or ("https://github.com/o/r/pull/5", "PR created"),
+    )
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True, result.reason
+    assert [line[3:] for line in opened["body"].splitlines() if line.startswith("## ")] == list(KOREAN_HEADINGS)
+    assert opened["body"].rstrip().endswith("Closes #101")
+    assert [line[3:] for line in issues[0].splitlines() if line.startswith("## ")] == ["Background", "Proposal"]
+
+
 def test_the_merge_gets_the_pr_and_the_gh_review_wait(repo, monkeypatch):
     """A merge queue makes `squash_merge()` wait on GitHub CI for the
     merge group, so it asks the PR by number and waits as long as

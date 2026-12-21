@@ -355,6 +355,29 @@ def test_fix_prompt_without_an_issue_asks_for_a_block_that_closes_nothing():
     assert "could not resolve the issue number" not in prompt
 
 
+def test_fix_prompt_names_the_repository_template_headings_and_language():
+    from reasona import pr_template
+
+    template = pr_template.with_reference(pr_template.parse("## Summary\n\n## Risk\n"))
+    prompt = role_prompt.fix_task(
+        pr_title="t", findings=[_finding()], pr_url="https://gh/pr/9",
+        pr_current_title="feat: old title", pr_current_body="old body text",
+        pr_format=pr_template.PrFormat(template, "Korean"),
+    )
+    assert "in this order: `## Summary`, `## Risk`, `## Plan reference`" in prompt
+    assert "written in this language: Korean" in prompt
+    assert "## Changes" not in prompt
+
+
+def test_fix_prompt_without_a_template_names_the_default_headings_in_english():
+    prompt = role_prompt.fix_task(
+        pr_title="t", findings=[_finding()], pr_url="https://gh/pr/9",
+        pr_current_title="feat: old title", pr_current_body="old body text",
+    )
+    assert "in this order: `## Changes`, `## Why we need this`, `## Test`, `## Plan reference`" in prompt
+    assert "written in this language: en" in prompt
+
+
 def test_a_description_findings_own_account_line_reconciles():
     """The plan asks for a description finding accounted on its own line to
     leave `fix_account`'s `unaccounted` empty. Its location is not a

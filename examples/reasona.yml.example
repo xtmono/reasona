@@ -141,6 +141,15 @@ pr:
   # `Closes #N` ending the body -- for a repository whose CI requires an
   # issue-linked branch. false: the PR opens from its own branch, closing nothing.
   issue: false
+  # The language the model writes the PR title subject, the PR and issue
+  # bodies and the squash commit body in: free text handed to the model
+  # (`en`, `ko`, `Korean`, `ja`). Headings come from the template.
+  language: en
+  # The PR template, as a repository-relative path. Unset: the repository's
+  # own pull_request_template.md (.github/, root, docs/), else the built-in
+  # Changes / Why we need this / Test / Plan reference skeleton. A path that
+  # names no file is an error.
+  # template: .github/pull_request_template.md
 
 run_plan:                        # models: `dev-models:` above, all 7 roles
   # --- how many cycles each stage may spend ------------------------------

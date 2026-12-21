@@ -33,16 +33,18 @@ the same `build()`/`guard()` split `reasona.squash` already uses.**
 `build_pr_title()`/`build_pr_body()` sanitize the plan's own freeform
 `## PR <index>: <title>` heading text (strip a stray `#N` prefix, a
 trailing period, an unrecognized type) the same way `squash.build()`
-sanitizes commit body lines, so a P1-P7 violation on a fresh build should
-be vanishingly rare. `validate_pr_meta()` re-derives the same P1-P7 checks
-independently of the builder, and
+sanitizes commit body lines, so a P1-P5 violation on a fresh build should
+be vanishingly rare. The body's skeleton is the repository's own PR template
+(`pr_template`), the built-in four sections without one.
+`validate_pr_meta()` re-derives the same checks independently of the
+builder, against the same template, and
 `repair_pr()` pushes a corrected title/body via `gh pr edit` (never
 `gh pr create` again) up to `MAX_PR_REPAIR_ATTEMPTS` times before the unit
 is reported `blocked` -- not `failed`: a PR-metadata violation is not a
 judgment about the code's quality.
 
 **The issue gets the same independent re-check, but a softer outcome.**
-`validate_issue_meta()` re-derives `I1`-`I4` against the issue's own
+`validate_issue_meta()` re-derives `I1`-`I2` against the issue's own
 title/body right after `create_issue()` succeeds (`I1` reuses the exact
 `P1`-`P3`+`P10` rules, collapsed into one code -- an issue title and a PR
 title are, in this pipeline, the exact same string), and `repair_issue()`
@@ -72,11 +74,14 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from reasona import _shell, base_ci, ci_fix, ci_gate, config_file, console, cycles_log, final_phase, ledger, squash
+from reasona import (
+    _shell, base_ci, ci_fix, ci_gate, config_file, console, cycles_log, final_phase, ledger, pr_template, squash,
+)
 from reasona.model_config import ResolvedModel
 from reasona.cycle_gate import FixBudget, name_paths
 from reasona.plan_compile import PRUnit
 from reasona.pr_cycle import ModelUnavailableAbort, _uncommitted_paths, repo_bound, run_role
+from reasona.pr_template import BodyTemplate, Fill, Section
 
 MAX_PR_REPAIR_ATTEMPTS = config_file.RUN_PLAN_DEFAULTS["pr_repair_attempts"]
 
@@ -114,28 +119,6 @@ _TITLE_CC_RE = re.compile(
 #: width test does not see it either.
 _TITLE_MULTI_LINE_RE = re.compile(r"\n")
 _BODY_CLOSES_RE = re.compile(r"\bcloses\s+#(?P<n>\d+)\b", re.IGNORECASE)
-#: The four `##` headings every PR body in this repository carries, in the
-#: order `build_pr_body()` writes them. Three readers inside this module:
-#: the regexes below check for them, `build_pr_body()` writes them, and
-#: `_PR_META_CONDITIONS` quotes them to a role being asked to keep them.
-#:
-#: Two copies live outside it and a heading that changes has to change in
-#: all three places. `role_prompt.fix_task()`'s block instruction keeps
-#: one, for the import cycle its own comment records.
-#: `plan_doc_body._body()` keeps the other: the plan-document ship path
-#: assembles its own PR body, and what it assembles is validated by the
-#: regexes here (`tests/test_plan_doc_body.py` asserts
-#: `validate_pr_meta(...) == []` over it), so a heading edited here alone
-#: fails there.
-_CHANGES_HEADING = "## Changes"
-_WHY_HEADING = "## Why we need this"
-_TEST_HEADING = "## Test"
-_PLAN_REF_HEADING = "## Plan reference"
-
-_BODY_CHANGES_RE = re.compile(rf"^{re.escape(_CHANGES_HEADING)}\s*$", re.MULTILINE)
-_BODY_WHY_RE = re.compile(rf"^{re.escape(_WHY_HEADING)}\s*$", re.MULTILINE)
-_BODY_TEST_RE = re.compile(rf"^{re.escape(_TEST_HEADING)}\s*$", re.MULTILINE)
-_BODY_PLAN_REF_RE = re.compile(rf"^{re.escape(_PLAN_REF_HEADING)}\s*$", re.MULTILINE)
 _BODY_CLOSES_LAST_LINE_RE = re.compile(r"^closes\s+#(?P<n>\d+)$", re.IGNORECASE)
 
 
@@ -154,10 +137,11 @@ class GhPrResult:
     # the SAME title the PR itself carries, rather than the plan's own possibly-stale
     # one -- see `docs/ARCHITECTURE.md` on why both are LLM-generated now.
     title: str | None = None
-    # The LLM-written `CHANGES` section from `generate_pr_summary()`, split into
-    # lines -- `final_phase.py`'s squash-merge message reuses this as its
-    # `body_lines` so the squash commit describes what actually changed. `None`
-    # when no summary was generated -- the squash body is then empty.
+    # The model's text for the PR section describing the change
+    # (`pr_template.Fill.CHANGES`), split into lines -- `final_phase.py`'s
+    # squash-merge message reuses this as its `body_lines` so the squash
+    # commit describes what actually changed. `None` when the model wrote
+    # none -- the squash body is then empty.
     body_lines: list[str] | None = None
 
 
@@ -299,23 +283,147 @@ def build_pr_title(unit_type: str, subject: str) -> str:
     return prefix + truncated
 
 
-_SUMMARY_LABEL_RE = re.compile(r"(?im)^\s*(TITLE|CHANGES|WHY|TEST)\s*:\s*")
+@dataclass(frozen=True)
+class PrSummary:
+    """What `generate_pr_summary()`'s model wrote: an optional title and
+    each section's text, keyed by `Section.key` (the heading case-folded).
+    A section the model left out or left empty has no key; the body
+    builders fall back for it alone."""
+
+    title: str | None
+    texts: dict[str, str]
 
 
-def _pr_summary_prompt(*, unit: PRUnit, plan_name: str, cc_types: frozenset[str]) -> str:
+class _Target(Enum):
+    """Where a summary section's text goes, as the prompt names it."""
+
+    SQUASH = "PR body, and the squash commit body"
+    BOTH = "PR body and issue body"
+    PR = "PR body"
+    ISSUE = "issue body"
+
+
+@dataclass(frozen=True)
+class _AskedSection:
+    """One section the summary prompt asks for, and where its text goes."""
+
+    section: Section
+    target: _Target
+
+    @property
+    def heading(self) -> str:
+        return self.section.heading
+
+
+def _summary_sections(template: BodyTemplate, issue_template: BodyTemplate | None) -> list[_AskedSection]:
+    """The sections one summary dispatch writes: the PR template's, then
+    the issue template's whose heading the PR template does not already
+    have -- an issue section named like a PR section takes that section's
+    text, so one change is described once. `## Plan reference` is never
+    asked for: it is the unit's identity line, not the model's to write.
+    The PR section describing the change is the squash commit body."""
+    issue_keys = {s.key for s in issue_template.sections} if issue_template else set()
+    squash_section = template.section_for(Fill.CHANGES)
+    asked = [
+        _AskedSection(
+            s, _Target.SQUASH if s is squash_section else _Target.BOTH if s.key in issue_keys else _Target.PR,
+        )
+        for s in template.sections if s.fill is not Fill.REFERENCE
+    ]
+    pr_keys = {s.key for s in template.sections}
+    for s in issue_template.sections if issue_template else ():
+        if s.key not in pr_keys and s.fill is not Fill.REFERENCE:
+            asked.append(_AskedSection(s, _Target.ISSUE))
+    return asked
+
+
+#: What each kind of section asks the model for, before the template's own
+#: guidance. The squash body section's own rule is `_SQUASH_BODY_RULE`.
+_FILL_ASKS = {
+    Fill.PURPOSE: "why this change is needed -- plain prose, concise",
+    Fill.VERIFICATION: (
+        "how this change was verified -- cite the actual test/review evidence you find (test "
+        "files, CI config, review artifacts), not a generic claim -- plain prose, concise"
+    ),
+    Fill.TEMPLATE: (
+        "what this section asks for, as its guidance below describes, based on the actual "
+        f"change -- or `{pr_template.EMPTY_TEXT}` when it asks for nothing this change has"
+    ),
+}
+
+_SQUASH_BODY_RULE = (
+    "what this PR actually changed, based on the diff/commits you just read. ONE change per "
+    "line, each line a `- ` bullet under 100 display columns (a CJK glyph counts as two), each "
+    "ending in a NOUN (`update`/`add`/`removal`) and never in a declarative verb "
+    "(`updates`/`added`). These lines become the squash commit body verbatim, where "
+    "`reasona.squash`'s B3/B8 check exactly that -- and nothing downstream can rewrite a verb "
+    "ending for you"
+)
+
+
+def _section_brief(number: int, asked: _AskedSection) -> str:
+    """One numbered section as the summary prompt describes it."""
+    # Outside the squash body, a `CHANGES` section is only the template's
+    # first one standing in for a missing `Changes` heading -- a position,
+    # not a meaning -- so its own guidance says what it asks for.
+    fill = asked.section.fill
+    ask = (
+        _SQUASH_BODY_RULE if asked.target is _Target.SQUASH
+        else _FILL_ASKS[Fill.TEMPLATE] if fill is Fill.CHANGES
+        else _FILL_ASKS[fill]
+    )
+    lines = [f"SECTION {number} -- `## {asked.heading}` ({asked.target.value}): {ask}."]
+    if asked.section.guidance:
+        lines += ["The template's guidance for this section (read it, do not copy it):", asked.section.guidance]
+    if asked.section.checklist:
+        lines += [
+            "reasona adds this checklist under your text as it is, every box unticked -- do not "
+            "repeat it and do not tick it:",
+            *asked.section.checklist,
+        ]
+    return "\n".join(lines)
+
+
+_SECTION_MARK_RE = re.compile(r"(?m)^[ \t]*===[ \t]*SECTION[ \t]+(\d+)[ \t]*===[ \t]*$")
+_SECTIONS_END_RE = re.compile(r"(?m)^[ \t]*===[ \t]*END SECTIONS[ \t]*===[ \t]*$")
+_TITLE_LINE_RE = re.compile(r"(?im)^[ \t]*TITLE[ \t]*:[ \t]*(?P<title>.*)$")
+
+
+def _pr_summary_prompt(
+    *, unit: PRUnit, plan_name: str, cc_types: frozenset[str], sections: list[_AskedSection], language: str,
+) -> str:
     """Asks the dispatched role to describe what this unit's diff ACTUALLY
     did, not what the plan originally intended -- the two can diverge (a
     fix made mid-review, a scope correction), and the plan's own prose is
     only the starting intent, not necessarily the final shape of the
-    change. See `generate_pr_summary()`'s docstring for why this exists."""
+    change. See `generate_pr_summary()`'s docstring for why this exists.
+
+    `sections` (`_summary_sections()`) come from the repository's templates:
+    each is asked for by number, with the template's guidance and
+    checklist, and the answer comes back as one numbered block per section
+    (`_parse_pr_summary()`). `language` is `pr.language`, handed over as
+    written."""
     types = ", ".join(sorted(cc_types))
+    count = len(sections)
+    briefs = "\n\n".join(_section_brief(i, s) for i, s in enumerate(sections, 1))
+    shape = "\n".join([
+        f"TITLE: <a single Conventional Commits line, `type: subject` -- type must be exactly one "
+        f"of: {types}; the subject is a NOUN PHRASE naming what changed (`add rayon workspace "
+        "dependency`), never a sentence ending in a declarative verb (`adds rayon` / `changed the "
+        "workspace`) -- the same rule the commit bullets follow, and the one a squash subject keeps "
+        "forever since it cannot be amended after the merge; under 60 chars, no trailing period, no "
+        "leading `#N`, no `Closes #N` -- describing what this PR ACTUALLY did, based on the "
+        "diff/commits you just read, not the plan's original title if it diverged>",
+        *(f"=== SECTION {i} ===\n<the text for SECTION {i}>" for i in range(1, count + 1)),
+        "=== END SECTIONS ===",
+    ])
     return (
         "You are writing the title and description for a pull request this "
         "pipeline is about to open (and for its issue, where the repository asks for one), AND "
         "the commit message it will squash "
         "onto the default branch as (same title, one of the two carries a "
         "short body too -- your TITLE line drives both). Before you start: you will output "
-        "ONLY four labeled sections -- TITLE, CHANGES, WHY, TEST -- nothing before or after; "
+        f"ONLY a TITLE line and {count} numbered section blocks -- nothing before or after; "
         "exact shape given again below. Look at the "
         "ACTUAL change in the current worktree -- `git log <base>..HEAD "
         "--oneline` and `git diff <base>...HEAD` (against this repo's "
@@ -325,71 +433,60 @@ def _pr_summary_prompt(*, unit: PRUnit, plan_name: str, cc_types: frozenset[str]
         f"The plan's own `## PR {unit.index}:` section for this unit "
         "(starting intent, for reference only):\n\n"
         f"{unit.section.strip() or '(no plan section)'}\n\n"
-        "Write exactly four labeled sections, output ONLY this, nothing "
-        "before or after:\n\n"
-        f"TITLE: <a single Conventional Commits line, `type: subject` -- "
-        f"type must be exactly one of: {types}; the subject is a NOUN PHRASE "
-        "naming what changed (`add rayon workspace dependency`), never a "
-        "sentence ending in a declarative verb (`adds rayon` / `changed the "
-        "workspace`) -- the same rule the commit bullets follow, and the one "
-        "a squash subject keeps forever since it cannot be amended after the "
-        "merge; under 60 chars, no trailing period, no leading `#N`, no "
-        "`Closes #N` -- describing what this PR ACTUALLY did, based on the "
-        "diff/commits you just read, not the plan's original title if it "
-        "diverged>\n"
-        "CHANGES: <what this PR actually changed, based on the diff/commits "
-        "you just read. ONE change per line, each line a `- ` bullet under 100 "
-        "display columns (a CJK glyph counts as two), each ending in a NOUN "
-        "(`update`/`add`/`removal`) and never in a declarative verb "
-        "(`updates`/`added`). These lines become the squash commit "
-        "body verbatim, where `reasona.squash`'s B3/B8 check exactly that "
-        "-- and nothing downstream can rewrite a verb ending for you. Never cite the plan by "
-        "name or path, never a plan unit number (`PR 7`), never a local filesystem path "
-        "(`/Users/...`, `~/...`): the plan reference lives in the PR body's own section, and "
-        "a bullet carrying one is dropped (an edit to the plan document itself is described "
-        "without them)>\n"
-        "WHY: <why this change is needed -- plain prose, concise>\n"
-        "TEST: <how this change was verified -- cite the actual test/review "
-        "evidence you find (test files, CI config, review artifacts), not a "
-        "generic claim -- plain prose, concise>"
+        f"Write the TITLE subject and every section in this language: {language}. Keep the "
+        "`type:` prefix, code identifiers, file paths, commands and quoted text exactly as they "
+        "are.\n\n"
+        "Never cite the plan by name or path, never a plan unit number (`PR 7`), never a local "
+        "filesystem path (`/Users/...`, `~/...`), in the title or any section: the plan reference "
+        "lives in the PR body's own section, and a line carrying one is dropped (an edit to the "
+        "plan document itself is described without them).\n\n"
+        "The sections, from the repository's own PR template (and issue template, where an "
+        "issue is filed). This pipeline writes each `##` heading itself, so write only the text "
+        "under it:\n\n"
+        f"{briefs}\n\n"
+        "Output exactly this, nothing before or after:\n\n"
+        f"{shape}"
     )
 
 
-def _parse_pr_summary(text: str) -> dict[str, str] | None:
-    """Split on `TITLE:`/`CHANGES:`/`WHY:`/`TEST:` labels, in any order,
-    tolerating extra prose around them -- real LLM output is not guaranteed
-    to match a single rigid template. `None` (not a partial dict) when any
-    of `changes`/`why`/`test` is missing or empty, so the caller has one
-    unambiguous fallback condition rather than three. `title` is optional --
-    its own structural validity (Conventional Commits form) is re-checked
-    independently by `validate_pr_meta()`/`repair_pr()` downstream, the same
-    build/guard split every other title source in this module already goes
-    through, so a malformed or missing `TITLE:` here just falls back to the
-    deterministic `build_pr_title()` rather than invalidating the whole
-    summary."""
-    matches = list(_SUMMARY_LABEL_RE.finditer(text))
-    if not matches:
+def _parse_pr_summary(text: str, keys: list[str]) -> PrSummary | None:
+    """The numbered blocks in `text`, each keyed by `keys[number - 1]` (the
+    prompt's section order), tolerating prose around them -- real LLM
+    output is not guaranteed to match a single rigid template. `None` when
+    `text` holds no section block at all, the caller's one fallback
+    condition for the whole summary. A block numbered outside `keys`, or
+    left empty, is left out, so that section alone falls back; a number
+    given twice keeps its last block.
+
+    `title` is the last `TITLE:` line above the first block, `None` without
+    one -- its own structural validity is re-checked by `validate_pr_meta()`/
+    `repair_pr()` downstream, so a malformed or missing title just falls
+    back to the deterministic `build_pr_title()`."""
+    marks = list(_SECTION_MARK_RE.finditer(text))
+    if not marks:
         return None
-    sections: dict[str, str] = {}
-    for i, m in enumerate(matches):
-        label = m.group(1).upper()
-        start = m.end()
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        sections[label] = text[start:end].strip()
-    changes, why, test = sections.get("CHANGES"), sections.get("WHY"), sections.get("TEST")
-    if not (changes and why and test):
-        return None
-    result = {"changes": changes, "why": why, "test": test}
-    if sections.get("TITLE"):
-        result["title"] = sections["TITLE"]
-    return result
+    end = _SECTIONS_END_RE.search(text, marks[-1].end())
+    limit = end.start() if end else len(text)
+
+    texts: dict[str, str] = {}
+    for i, mark in enumerate(marks):
+        stop = marks[i + 1].start() if i + 1 < len(marks) else limit
+        number, body = int(mark.group(1)), text[mark.end():stop].strip()
+        if 1 <= number <= len(keys) and body:
+            texts[keys[number - 1]] = body
+
+    titles = list(_TITLE_LINE_RE.finditer(text, 0, marks[0].start()))
+    title = titles[-1].group("title").strip() if titles else None
+    return PrSummary(title=title or None, texts=texts)
 
 
 def generate_pr_summary(
     *, workdir: Path, unit: PRUnit, plan_name: str, model: ResolvedModel,
     rundir: str | Path, run_role_fn=None,
     stage_name: str | None = None, log_workdir: Path | None = None,
-) -> dict[str, str] | None:
+    template: BodyTemplate = pr_template.DEFAULT_PR, issue_template: BodyTemplate | None = None,
+    language: str = config_file.PR_LANGUAGE_DEFAULT,
+) -> PrSummary | None:
     """Dispatch a role against THIS unit's own worktree to summarize what
     its diff/commits actually did, for the issue/PR bodies about to be
     created -- instead of dumping the plan's own pre-development prose
@@ -414,11 +511,16 @@ def generate_pr_summary(
     Returns `None` -- never raises -- on any ORDINARY dispatch failure or
     unparsable output; `run_gh_pr()` falls back to `build_pr_body()`'s
     deterministic plan-section dump in that case, so a flaky/exhausted
-    model never blocks PR creation outright. The optional `title` key in
-    the returned dict (see `_parse_pr_summary()`) similarly falls back to
-    `build_pr_title()` when absent or structurally invalid --
-    `validate_pr_meta()`/`repair_pr()` catch that the same way they already
-    catch any other title violation.
+    model never blocks PR creation outright. A section the output leaves
+    out falls back alone (`pr_template.render()`). The optional `title`
+    (see `_parse_pr_summary()`) similarly falls back to `build_pr_title()`
+    when absent or structurally invalid -- `validate_pr_meta()`/
+    `repair_pr()` catch that the same way they already catch any other
+    title violation.
+
+    `template` is the PR body's skeleton and `issue_template` the issue's,
+    `None` when no issue is filed: one dispatch writes the sections of
+    both (`_summary_sections()`), in `language` (`pr.language`).
 
     `ModelUnavailableAbort` (PR 4's hard blocker) is the one exception this
     still lets through -- swallowing it here would turn "the configured
@@ -428,11 +530,14 @@ def generate_pr_summary(
     """
     if run_role_fn is None:
         from reasona.pr_cycle import run_role as run_role_fn
+    sections = _summary_sections(template, issue_template)
     try:
         result = run_role_fn(
             workdir=workdir, role="backend", label="pr_body",
             phase="pr",
-            prompt=_pr_summary_prompt(unit=unit, plan_name=plan_name, cc_types=_CC_TYPES),
+            prompt=_pr_summary_prompt(
+                unit=unit, plan_name=plan_name, cc_types=_CC_TYPES, sections=sections, language=language,
+            ),
             model=model, rundir=Path(rundir), cycle=1,
         )
     except ModelUnavailableAbort:
@@ -458,32 +563,39 @@ def generate_pr_summary(
     if result.error_detail or not result.raw_output_path.is_file():
         return None
     text = result.raw_output_path.read_text(encoding="utf-8")
-    return _scrub_summary(_parse_pr_summary(text), plan_name)
+    return _scrub_summary(_parse_pr_summary(text, [s.section.key for s in sections]), plan_name)
 
 
-def _scrub_summary(summary: dict[str, str] | None, plan_name: str) -> dict[str, str] | None:
+def _scrub_summary(summary: PrSummary | None, plan_name: str) -> PrSummary | None:
     """`summary` with every plan reference and local path gone
     (`squash.scrub()`), once, since the PR body, the issue body and the squash
-    body are all built from it. A title naming either is dropped, so
-    `build_pr_title()`'s takes its place, rather than cut into a broken
-    subject."""
+    body are all built from it. A section the scrub empties is left out, so
+    it falls back like one the model never wrote. A title naming either is
+    dropped, so `build_pr_title()`'s takes its place, rather than cut into a
+    broken subject."""
     if summary is None:
         return None
-    out = {key: squash.scrub(summary[key], plan_name) for key in ("changes", "why", "test")}
-    title = summary.get("title")
-    if title and not squash.cites_plan(title, plan_name):
-        out["title"] = squash.mask_local_paths(title)
-    return out
+    texts = {key: squash.scrub(text, plan_name) for key, text in summary.texts.items()}
+    title = summary.title
+    if title and squash.cites_plan(title, plan_name):
+        title = None
+    return PrSummary(
+        title=squash.mask_local_paths(title) if title else None,
+        texts={key: text for key, text in texts.items() if text.strip()},
+    )
 
 
 def scrub_pr_body(body: str, plan_name: str | None) -> str:
     """A whole PR body as `_scrub_summary()` leaves its sections: every
     section but `## Plan reference` goes through `squash.scrub()`. That one
     names the plan on purpose -- it is the unit's identity line
-    (`plan_unit_reference()`) -- so it loses only local paths."""
+    (`plan_unit_reference()`) -- so it loses only local paths. Whatever
+    template the body follows, that section carries this heading
+    (`pr_template.with_reference()`), compared case-insensitively."""
     out: list[str] = []
     for section in re.split(r"(?m)^(?=## )", body):
-        if section.split("\n", 1)[0].strip() == _PLAN_REF_HEADING:
+        heading = section.split("\n", 1)[0].strip().removeprefix("## ").strip()
+        if section.startswith("## ") and heading.casefold() == pr_template.PLAN_REFERENCE.casefold():
             out.append(squash.mask_local_paths(section))
             continue
         text = section.rstrip("\n")
@@ -714,96 +826,80 @@ def pr_changed_files(workdir: Path, pr_number: int) -> set[str]:
 
 
 def build_pr_body(
-    *, issue_num: int | None, plan_name: str, unit: PRUnit, summary: dict[str, str] | None = None,
+    *, issue_num: int | None, plan_name: str, unit: PRUnit, summary: PrSummary | None = None,
+    template: BodyTemplate = pr_template.DEFAULT_PR,
 ) -> str:
-    """The four sections this repository settled on, then the `Closes #N`
-    line P4 checks for -- `## Changes`, `## Why we need this`, `## Test`,
-    `## Plan reference`, `Closes #N`, in that order. `issue_num` `None`
-    (`pr.issue` off) ends the body at `## Plan reference`: the PR closes
-    nothing.
+    """`template`'s sections in order, then the `Closes #N` line P4 checks
+    for. Without a repository template that is `## Changes`, `## Why we
+    need this`, `## Test`, `## Plan reference`, `Closes #N`. `issue_num`
+    `None` (`pr.issue` off) ends the body at the last section: the PR
+    closes nothing.
 
-    **The order and the section set are the contract, not a default.**
-    Measured over the 60 most recently merged PRs in the target repo: the
+    **The default's order and section set were measured, not chosen.**
+    Over the 60 most recently merged PRs in one target repository: the
     first three appeared in 59, `## Plan reference` in only 39, and `Closes`
     sat at the top in 49 bodies and at the bottom in 10, with one missing it
-    entirely. The shape this restores is the one the repo's own early PRs
-    used (`owner/repo#126`), with `Closes` last so the
-    body reads as a description that ends by naming what it closes, rather
-    than opening with a reference to something the reader has not been told
-    about yet.
+    entirely. The shape restores the one that repository's early PRs used,
+    with `Closes` last so the body reads as a description that ends by
+    naming what it closes. A repository with a PR template of its own gets
+    that template's sections instead (`pr_template.load_pr()`).
 
     **`## Plan reference` cites the plan by NAME and unit index, never by a
-    `docs/plans/*.md` path.** A path is exactly the kind of statement
-    `plan-format.md`'s own drift discipline rules out -- it goes stale when a
-    plan is renamed or moved, and this function is not given the plan's
-    location anyway, only its identity. `plan_name` falsy writes
-    `plan_unit_reference("none", unit.index)` under the header instead of a
-    bare `none` -- `unit.index` is still known even when `plan_name` is not
-    (`orchestrate._process_unit()`'s `--restart` call), so the body keeps a
-    per-unit identity line that `find_duplicate_pr()` and
-    `orchestrate._shipped_on_github()` can match against a TRUNCATED title,
-    instead of losing identity entirely. `validate_pr_meta()`'s `P8`
-    requires the header itself to always exist, never its content, so a PR
-    with nothing to cite still gets the same four-section skeleton as every
-    other PR in the target repository, not a one-off shape.
+    `docs/plans/*.md` path.** A path goes stale when a plan is renamed or
+    moved, and this function is not given the plan's location anyway, only
+    its identity. `plan_name` falsy writes
+    `plan_unit_reference("none", unit.index)` instead of a bare `none` --
+    `unit.index` is still known even when `plan_name` is not, so the body
+    keeps a per-unit identity line that `find_duplicate_pr()` and
+    `orchestrate._shipped_on_github()` can match against a TRUNCATED title.
+    Every template carries the section (`pr_template.with_reference()`).
 
     `summary`, when given (`generate_pr_summary()`'s parsed output), fills
-    all three sections with the actual-diff description an LLM wrote.
-    Omitted (or `None`, e.g. the dispatch failed or wasn't configured),
-    "Why"/"Test" fall back to what this pipeline knows without a model
-    call: this unit's plan section as the change description, and the fact
-    that review/scan/ship_gate's acceptance axis already passed.
-    """
-    if summary:
-        changes, why, test = summary["changes"], summary["why"], summary["test"]
-    else:
-        changes = squash.scrub(unit.section.strip(), plan_name) or unit.title
-        why = f"Implements {unit.title}."
-        test = (
-            "Verified by this pipeline's review/scan cycle and the plan's "
-            "own executable acceptance criteria (ship_gate) before this PR "
-            "was opened."
-        )
+    each section it wrote. A section it did not write -- or every section,
+    without a summary -- falls back to what this pipeline knows without a
+    model call (`_unit_fallbacks()`). Each section's text has its own
+    headings demoted below `##`, so no text can add or reorder a section."""
     reference = plan_unit_reference(plan_name or "none", unit.index)
-    sections = [
-        _CHANGES_HEADING, changes or "(none)",
-        _WHY_HEADING, why,
-        _TEST_HEADING, test,
-        _PLAN_REF_HEADING, reference,
-    ]
-    if issue_num is not None:
-        sections.append(f"Closes #{issue_num}")
-    return "\n\n".join(sections)
+    return pr_template.render(
+        template, written=_demoted_texts(summary),
+        fallback={**_unit_fallbacks(plan_name, unit), Fill.REFERENCE: reference}, closes=issue_num,
+    )
 
 
-#: The issue body's own skeleton: three of the PR body's own headings, so an
-#: issue and its PR name the same parts of one change the same way. Three
-#: sections is the whole skeleton: this pipeline files an issue for work it has
-#: already done, so a separate requirements/scope split has nothing to hold.
-ISSUE_SECTIONS = tuple(h.removeprefix("## ") for h in (_WHY_HEADING, _CHANGES_HEADING, _TEST_HEADING))
+def _unit_fallbacks(plan_name: str, unit: PRUnit) -> dict[Fill, str]:
+    """A section's text without a model: the unit's plan section as the
+    change description, its title as the purpose, and the gates already
+    passed as the verification. Always English -- `pr.language` reaches
+    only text a model writes."""
+    return {
+        Fill.CHANGES: _demote_headings(squash.scrub(unit.section.strip(), plan_name) or unit.title),
+        Fill.PURPOSE: f"Implements {unit.title}.",
+        Fill.VERIFICATION: (
+            "Verified by this pipeline's review/scan cycle and the plan's own executable "
+            "acceptance criteria (ship_gate)."
+        ),
+    }
 
 
-def build_issue_body(*, plan_name: str, unit: PRUnit, summary: dict[str, str] | None = None) -> str:
-    """`ISSUE_SECTIONS` -- `## Why we need this` / `## Changes` / `## Test` --
-    always all three, always in order.
+def _demoted_texts(summary: PrSummary | None) -> dict[str, str]:
+    return {key: _demote_headings(text) for key, text in summary.texts.items()} if summary else {}
+
+
+def build_issue_body(
+    *, plan_name: str, unit: PRUnit, summary: PrSummary | None = None,
+    template: BodyTemplate = pr_template.DEFAULT_ISSUE,
+) -> str:
+    """`template`'s sections, always all of them, always in order --
+    without a repository issue template, `## Why we need this` /
+    `## Changes` / `## Test` (`pr_template.DEFAULT_ISSUE`).
 
     Fed by the same parsed `summary` the PR body uses, so the issue and the PR
     never describe the change differently. Without one, the fallbacks say what
-    this pipeline knows without a model call.
-    """
-    if summary:
-        background, changes, test = summary["why"], summary["changes"], summary["test"]
-    else:
-        background = f"Implements {unit.title}."
-        changes = squash.scrub(unit.section.strip(), plan_name) or unit.title
-        test = (
-            "Verified by this pipeline's review/scan cycle and the plan's own "
-            "executable acceptance criteria (ship_gate)."
-        )
-    parts: list[str] = []
-    for heading, text in zip(ISSUE_SECTIONS, (background, changes, test)):
-        parts += [f"## {heading}", _demote_headings(text).strip() or "(none)"]
-    return "\n\n".join(parts)
+    this pipeline knows without a model call. An issue names no plan, so a
+    template's `## Plan reference` section, if it has one, says `(none)`."""
+    return pr_template.render(
+        template, written=_demoted_texts(summary), fallback=_unit_fallbacks(plan_name, unit), closes=None,
+    )
 
 
 def _demote_headings(text: str, *, floor: int = 3) -> str:
@@ -811,9 +907,10 @@ def _demote_headings(text: str, *, floor: int = 3) -> str:
 
     The fallback path drops a plan unit's prose in verbatim, and that prose
     opens with its own `## PR <n>:` heading -- which lands as a sibling of
-    the `ISSUE_SECTIONS` headings and splits the issue into sections the
-    skeleton never declared. Demoting keeps the injected text as content of the
-    section it was placed in, which is what it is.
+    the template's headings and splits the body into sections the
+    template never declared. A model's text can carry one just the same.
+    Demoting keeps the injected text as content of the section it was
+    placed in, which is what it is.
     """
     out: list[str] = []
     for line in text.splitlines():
@@ -823,8 +920,25 @@ def _demote_headings(text: str, *, floor: int = 3) -> str:
     return "\n".join(out)
 
 
-def validate_issue_meta(*, title: str, body: str) -> list[str]:
-    """Independent re-derivation of the I1-I4 issue checks --
+def _headings_in_order(body: str, template: BodyTemplate) -> bool:
+    """Whether every `template` heading stands on a line of its own in
+    `body`, spelled as the template spells it, in the template's order.
+    Other headings may sit between them."""
+    lines = body.splitlines()
+    pos = 0
+    for heading in template.headings():
+        pattern = re.compile(rf"^## {re.escape(heading)}\s*$")
+        found = next((i for i in range(pos, len(lines)) if pattern.match(lines[i])), None)
+        if found is None:
+            return False
+        pos = found + 1
+    return True
+
+
+def validate_issue_meta(
+    *, title: str, body: str, template: BodyTemplate = pr_template.DEFAULT_ISSUE,
+) -> list[str]:
+    """Independent re-derivation of the I1-I2 issue checks --
     never consults `build_issue_body()`'s own logic, the same
     `validate_pr_meta()` re-derives the PR body's rather than trusting it.
     Returns the violated check codes, `[]` if clean.
@@ -836,10 +950,10 @@ def validate_issue_meta(*, title: str, body: str) -> list[str]:
     (`run_gh_pr()`'s own `issue_title = title`), so there is one title
     here to fail, not four independent ones.
 
-    `_demote_headings()` guarantees an injected plan section's own heading
-    never collides with the skeleton's -- see its docstring -- so a match
-    here is always the real section header, not a false positive from
-    prose that happens to contain the same words."""
+    **I2: every `template` heading, in order** (`_headings_in_order()`).
+    `_demote_headings()` guarantees injected text never adds a heading of
+    the template's level, so a match here is always the real section
+    header, not prose that happens to contain the same words."""
     violations = []
     if (
         _TITLE_HASH_PREFIX_RE.match(title)
@@ -849,16 +963,12 @@ def validate_issue_meta(*, title: str, body: str) -> list[str]:
         or _display_width(title) > _TITLE_WIDTH_LIMIT
     ):
         violations.append("I1")
-    if not _BODY_WHY_RE.search(body):
+    if not _headings_in_order(body, template):
         violations.append("I2")
-    if not _BODY_CHANGES_RE.search(body):
-        violations.append("I3")
-    if not _BODY_TEST_RE.search(body):
-        violations.append("I4")
     return violations
 
 
-def _title_from_summary(summary: dict[str, str] | None) -> str | None:
+def _title_from_summary(summary: PrSummary | None) -> str | None:
     """Extract and sanitize an LLM-proposed `TITLE:` line, splitting `type:
     subject` the same way a caller building one by hand would, then reusing
     `build_pr_title()`'s own sanitization (strip a stray `#N` prefix, a
@@ -871,9 +981,9 @@ def _title_from_summary(summary: dict[str, str] | None) -> str | None:
     `fix: #12 ...`) -- checking only the raw period-run case would miss a
     subject that is empty once the hash prefix is gone too, and hand
     `build_pr_title()` a subject that still collapses to `""` there."""
-    if not summary or not summary.get("title"):
+    if not summary or not summary.title:
         return None
-    raw = summary["title"].strip()
+    raw = summary.title.strip()
     if ":" not in raw:
         return None
     cc_type, _, subject = raw.partition(":")
@@ -885,8 +995,10 @@ def _title_from_summary(summary: dict[str, str] | None) -> str | None:
     return build_pr_title(cc_type.strip().lower(), subject)
 
 
-def validate_pr_meta(*, title: str, body: str, issue_num: int | None) -> list[str]:
-    """Independent re-derivation of the P1-P10 PR checks --
+def validate_pr_meta(
+    *, title: str, body: str, issue_num: int | None, template: BodyTemplate = pr_template.DEFAULT_PR,
+) -> list[str]:
+    """Independent re-derivation of the PR checks -- P1-P5, P9, P10 --
     never consults `build_pr_title()`/`build_pr_body()`'s own logic, the
     same `squash.guard()` re-derives `squash.build()`'s output rather than
     trusting it. Returns the violated check codes, `[]` if clean.
@@ -895,15 +1007,14 @@ def validate_pr_meta(*, title: str, body: str, issue_num: int | None) -> list[st
     closes none (`pr.issue` off): P4 and P9 then do not apply, every other
     check does.
 
-    **P8 (`## Plan reference` header) exists so every PR body in the target
-    repository has the same four-section skeleton regardless of which tool
-    opened it** -- this pipeline and another PR tool both ship PRs into the
-    same repository, and the 60-most-recently-merged-PRs
-    measurement `build_pr_body()`'s own docstring cites is a fact about
-    THAT repository's history, not a preference either tool gets to make
-    on its own. Only the header's presence is required; its content is not
-    -- a PR with no plan behind it writes `none`, same as a real plan name
-    (`build_pr_body()`'s own fallback), so both pass.
+    **P5: every `template` heading, on a line of its own, in the template's
+    order** (`_headings_in_order()`). `template` is the repository's PR
+    template with `## Plan reference` in it (`pr_template.load_pr()`), the
+    built-in four sections without one. Only the headings are checked, never
+    what stands under them, so a PR with no plan behind it, writing `none`
+    under `## Plan reference`, passes like any other. P6-P8 were the four
+    fixed headings' own codes before the template decided them; their
+    numbers are not reused.
 
     **P9 (`Closes #N` is the LAST non-blank line) is independent of P4**
     (`Closes #N` present, with the right N, ANYWHERE in the body) --
@@ -913,10 +1024,8 @@ def validate_pr_meta(*, title: str, body: str, issue_num: int | None) -> list[st
     reading like a reference buried mid-description rather than the
     closing line.
 
-    **P10 (title within `_TITLE_WIDTH_LIMIT` display columns) continues the
-    numbering after P8/P9 rather than reusing either** -- both are already
-    the body/template-conflict checks above, and giving P10 either number
-    would make it mean two things."""
+    **P10 (title within `_TITLE_WIDTH_LIMIT` display columns)** has a
+    number of its own so no code means two things."""
     violations = []
     if _TITLE_HASH_PREFIX_RE.match(title):
         violations.append("P1")
@@ -927,14 +1036,8 @@ def validate_pr_meta(*, title: str, body: str, issue_num: int | None) -> list[st
     m = _BODY_CLOSES_RE.search(body)
     if issue_num is not None and (not m or int(m.group("n")) != issue_num):
         violations.append("P4")
-    if not _BODY_CHANGES_RE.search(body):
+    if not _headings_in_order(body, template):
         violations.append("P5")
-    if not _BODY_WHY_RE.search(body):
-        violations.append("P6")
-    if not _BODY_TEST_RE.search(body):
-        violations.append("P7")
-    if not _BODY_PLAN_REF_RE.search(body):
-        violations.append("P8")
     non_blank = [line.strip() for line in body.splitlines() if line.strip()]
     last_m = _BODY_CLOSES_LAST_LINE_RE.match(non_blank[-1]) if non_blank else None
     if issue_num is not None and (not last_m or int(last_m.group("n")) != issue_num):
@@ -949,8 +1052,8 @@ def validate_pr_meta(*, title: str, body: str, issue_num: int | None) -> list[st
 #: useless to a role being asked to satisfy the rule, which is the state a
 #: rejected `PR-DESCRIPTION-FIX` block leaves a dev fix cycle in. The
 #: sentences below are kept beside the checks that produce them so the two
-#: move together, and both the heading names and the width limit are
-#: interpolated from the constants that define them rather than copied.
+#: move together; the width limit is interpolated from its constant, and
+#: P5's headings come from the template (`describe_pr_meta()`).
 #: `P4` and `P9` come only from a PR that closes an issue (`pr.issue` on), so
 #: a role correcting a PR without one is never told to add a `Closes` line.
 _PR_META_CONDITIONS = {
@@ -958,26 +1061,26 @@ _PR_META_CONDITIONS = {
     "P2": "the title must read `<type>: <subject>` on a single line",
     "P3": "the title must not end in a period",
     "P4": "the body must carry a `Closes #<N>` line for this PR's own issue",
-    "P5": f"the body must keep its `{_CHANGES_HEADING}` heading",
-    "P6": f"the body must keep its `{_WHY_HEADING}` heading",
-    "P7": f"the body must keep its `{_TEST_HEADING}` heading",
-    "P8": f"the body must keep its `{_PLAN_REF_HEADING}` heading",
     "P9": "the body's last non-blank line must be `Closes #<N>` for this PR's own issue",
     "P10": f"the title must fit within {_TITLE_WIDTH_LIMIT} display columns",
 }
 
 
-def describe_pr_meta(codes: Collection[str]) -> str:
+def describe_pr_meta(codes: Collection[str], *, template: BodyTemplate = pr_template.DEFAULT_PR) -> str:
     """`validate_pr_meta()`'s codes as the conditions they stand for, joined
     for a sentence. A code with no entry is passed through as itself rather
     than dropped -- an unexplained code is still evidence, and silence is
-    not.
+    not. `template` names P5's headings.
 
     `run_final_audit()` renders a refused `PR-DESCRIPTION-FIX` block's
     reason through this, so the refusal and the block instruction
     `role_prompt.fix_task()` prints describe the same rules in the same
     words."""
-    return "; ".join(_PR_META_CONDITIONS.get(code, code) for code in codes)
+    return "; ".join(
+        f"the body must keep these headings, each on its own line and in this order: {template.heading_list()}"
+        if code == "P5" else _PR_META_CONDITIONS.get(code, code)
+        for code in codes
+    )
 
 
 def _body_identifies_unit(body: str, reference: str, unit_index: str, identity: TitleIdentity) -> bool:
@@ -1504,6 +1607,7 @@ def repair_pr(
     max_attempts: int = MAX_PR_REPAIR_ATTEMPTS,
     expected: tuple[str, str] | None = None,
     owned: list[tuple[str, str]] | None = None,
+    template: BodyTemplate = pr_template.DEFAULT_PR,
 ) -> tuple[bool | None, str]:
     """Push the correctly-built title/body via `gh pr edit` (never
     `gh pr create` again), re-validating after each attempt against the
@@ -1591,7 +1695,9 @@ def repair_pr(
                 # means an operator restored it between attempts, and it is
                 # exactly as third-party as any other pair we did not write.
                 if live in ours:
-                    violations = validate_pr_meta(title=live_title, body=live_body, issue_num=issue_num)
+                    violations = validate_pr_meta(
+                        title=live_title, body=live_body, issue_num=issue_num, template=template,
+                    )
                     if not violations:
                         return True, f"repaired after {attempt - 1} attempt(s)"
                 else:
@@ -1643,7 +1749,9 @@ def repair_pr(
         # call's doing, even where it differs from the requested pair.
         if (actual_title, actual_body) not in ours:
             ours.append((actual_title, actual_body))
-        violations = validate_pr_meta(title=actual_title, body=actual_body, issue_num=issue_num)
+        violations = validate_pr_meta(
+            title=actual_title, body=actual_body, issue_num=issue_num, template=template,
+        )
         if not violations:
             return True, f"repaired after {attempt} attempt(s)"
     if view_reason:
@@ -1747,6 +1855,7 @@ def restore_pr_meta(
 def repair_issue(
     workdir: Path, *, issue_num: int, title: str, body: str,
     max_attempts: int = MAX_PR_REPAIR_ATTEMPTS,
+    template: BodyTemplate = pr_template.DEFAULT_ISSUE,
 ) -> tuple[bool, str]:
     """Push the correctly-built title/body via `gh issue edit`, re-validating
     after each attempt against the issue's actual post-edit state
@@ -1768,7 +1877,7 @@ def repair_issue(
         actual_title, actual_body, view_reason = _view_meta(workdir, kind="issue", ref=str(issue_num))
         if view_reason:
             continue
-        violations = validate_issue_meta(title=actual_title, body=actual_body)
+        violations = validate_issue_meta(title=actual_title, body=actual_body, template=template)
         if not violations:
             return True, f"repaired after {attempt} attempt(s)"
     if view_reason:
@@ -1826,7 +1935,8 @@ def _base_failure_reason(
 
 def _unit_issue(
     *, workdir: Path, log_workdir: Path, stage_name: str, unit: PRUnit, plan_name: str | None,
-    title: str, summary: dict[str, str] | None, identity: TitleIdentity, repair_attempts: int,
+    title: str, summary: PrSummary | None, identity: TitleIdentity, repair_attempts: int,
+    template: BodyTemplate,
 ) -> tuple[int | None, str, str | None]:
     """The issue this unit's PR closes, with `pr.issue` on: the one the
     ledger recorded on an earlier run, an open one carrying this title, or
@@ -1847,7 +1957,7 @@ def _unit_issue(
         return known_issue, "issue known from an earlier run", None
 
     issue_title = title  # same title the PR itself will carry (LLM-generated when available)
-    issue_body = build_issue_body(plan_name=plan_name or "", unit=unit, summary=summary)
+    issue_body = build_issue_body(plan_name=plan_name or "", unit=unit, summary=summary, template=template)
     # Checked before creating, the same way `find_duplicate_pr()` is:
     # `--restart` wipes the ledger that recorded the issue, and without
     # this a restart opens a second one for work that already has it.
@@ -1869,18 +1979,19 @@ def _unit_issue(
     actual_title, actual_body, view_reason = _view_meta(workdir, kind="issue", ref=str(issue_num))
     if view_reason:
         actual_title, actual_body = issue_title, issue_body
-    issue_violations = validate_issue_meta(title=actual_title, body=actual_body)
+    issue_violations = validate_issue_meta(title=actual_title, body=actual_body, template=template)
     if not issue_violations:
         return issue_num, issue_reason, None
 
     issue_repaired, _issue_repair_reason = repair_issue(
         workdir, issue_num=issue_num, title=issue_title, body=issue_body, max_attempts=repair_attempts,
+        template=template,
     )
     if issue_repaired:
         return issue_num, issue_reason, None
     # Recorded, never blocked: the PR itself is still worth creating even
     # with an imperfect issue -- see module docstring's `repair_pr()`/
-    # `P1`-`P7` rationale for why a metadata violation is not a judgment
+    # `P1`-`P5` rationale for why a metadata violation is not a judgment
     # about the code.
     return issue_num, issue_reason, f"issue-meta violation persisted: {issue_violations}"
 
@@ -1906,7 +2017,8 @@ def run_gh_pr(
 
     `repo_workdir`, when given, is the top-level target repo -- the one
     every `.reasona/` read below resolves against (the `ci:` commands, the
-    caps, `pr.issue`, the ledger), same `workdir`-is-this-unit's-own-
+    caps, the `pr:` keys, the ledger) and the one the PR and issue
+    templates are read from (`pr_template.for_repo()`), same `workdir`-is-this-unit's-own-
     worktree / `repo_workdir`-is-the-source-of-truth split
     `pr_cycle.run_pr_cycle()` and `final_phase.run_sync_cycle()` already
     make. Defaults to `workdir` when not given.
@@ -1919,7 +2031,8 @@ def run_gh_pr(
     `mark_pr_created()`'s existing pattern for the PR itself.
 
     `resolved`/`rundir`, when both given, drive one `generate_pr_summary()`
-    dispatch -- reused for BOTH the issue body and the PR body, since by
+    dispatch, in `pr.language` -- reused for BOTH the issue body and the PR
+    body, since by
     the time this function runs (after review/scan/dev cycles already
     completed), the same actual-diff summary describes what a freshly
     created issue is documenting and what the PR that closes it changed.
@@ -1976,25 +2089,33 @@ def run_gh_pr(
                 pr_url=dup_url, pr_num=dup_num, duplicate=True,
             )
 
+    # Both read before the summary: one dispatch writes the PR's sections
+    # and, with `pr.issue` on, the issue's.
+    pr_format = pr_template.for_repo(log_workdir)
+    issue_link = config_file.resolve_pr_issue(config_file.load_project(log_workdir), config_file.load_global())
+    issue_template = (
+        pr_template.load_issue(log_workdir, unit_type) if issue_link is config_file.IssueLink.CREATE else None
+    )
+
     summary = None
     if resolved is not None and rundir is not None:
         summary = generate_pr_summary(
             workdir=workdir, unit=unit, plan_name=plan_name or "", model=resolved["dev"],
             rundir=rundir, run_role_fn=run_role_fn,
             stage_name=stage_name, log_workdir=log_workdir,
+            template=pr_format.pr, issue_template=issue_template, language=pr_format.language,
         )
         llm_title = _title_from_summary(summary)
         if llm_title:
             title = llm_title
 
-    issue_link = config_file.resolve_pr_issue(config_file.load_project(log_workdir), config_file.load_global())
     issue_num: int | None = None
     issue_meta_reason: str | None = None
     if issue_link is config_file.IssueLink.CREATE:
         issue_num, issue_reason, issue_meta_reason = _unit_issue(
             workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, unit=unit, plan_name=plan_name,
             title=title, summary=summary, identity=title_identity(unit_type, subject),
-            repair_attempts=dev_limits["pr_repair_attempts"],
+            repair_attempts=dev_limits["pr_repair_attempts"], template=issue_template,
         )
         if issue_num is None:
             return GhPrResult(passed=False, reason=issue_reason)
@@ -2008,7 +2129,9 @@ def run_gh_pr(
     if branch is None:
         return GhPrResult(passed=False, reason=branch_reason, issue_num=issue_num)
 
-    body = build_pr_body(issue_num=issue_num, plan_name=plan_name or "", unit=unit, summary=summary)
+    body = build_pr_body(
+        issue_num=issue_num, plan_name=plan_name or "", unit=unit, summary=summary, template=pr_format.pr,
+    )
 
     # B-5: the full CI gate -- once, right before
     # a PR is created, never per fix cycle (that is `ci.fast`'s job, inside
@@ -2150,17 +2273,19 @@ def run_gh_pr(
     pr_num_match = re.search(r"/pull/(\d+)\s*$", url)
     pr_num = int(pr_num_match.group(1)) if pr_num_match else None
 
-    # Same detection fix as the issue's own I2-I4 check above: validate the
+    # Same detection fix as the issue's own I1-I2 check above: validate the
     # PR's ACTUAL state (`gh pr view`), not the local `title`/`body` strings
     # just handed to `create_pr()` -- see `_view_meta()`'s docstring.
     actual_pr_title, actual_pr_body, pr_view_reason = _view_meta(workdir, kind="pr", ref=url)
     if pr_view_reason:
         actual_pr_title, actual_pr_body = title, body
-    violations = validate_pr_meta(title=actual_pr_title, body=actual_pr_body, issue_num=issue_num)
+    violations = validate_pr_meta(
+        title=actual_pr_title, body=actual_pr_body, issue_num=issue_num, template=pr_format.pr,
+    )
     if violations:
         repaired, repair_reason = repair_pr(
             workdir, pr_url=url, title=title, body=body, issue_num=issue_num,
-            max_attempts=dev_limits["pr_repair_attempts"],
+            max_attempts=dev_limits["pr_repair_attempts"], template=pr_format.pr,
         )
         if not repaired:
             return GhPrResult(
@@ -2172,5 +2297,13 @@ def run_gh_pr(
         passed=True,
         reason=f"{pr_reason}; {issue_meta_reason}" if issue_meta_reason else pr_reason,
         pr_url=url, pr_num=pr_num, issue_num=issue_num, branch=branch,
-        title=title, body_lines=summary["changes"].splitlines() if summary else None,
+        title=title, body_lines=_squash_body_lines(summary, pr_format.pr),
     )
+
+
+def _squash_body_lines(summary: PrSummary | None, template: BodyTemplate) -> list[str] | None:
+    """The model's text for the section describing the change -- the
+    squash commit body -- as lines, or `None` when the model wrote none."""
+    section = template.section_for(Fill.CHANGES)
+    text = summary.texts.get(section.key) if summary and section else None
+    return text.splitlines() if text else None

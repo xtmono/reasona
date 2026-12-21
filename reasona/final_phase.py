@@ -87,7 +87,7 @@ from pathlib import Path
 
 from reasona import (
     _shell, ci_fix, ci_gate, config_file, console, cycles_log, fix_account, ledger, plan_compile, plan_contract,
-    run_artifacts, squash,
+    pr_template, run_artifacts, squash,
 )
 from reasona import gh_review as gh_review_mod
 from reasona.agent import warmup, worktree_guard
@@ -1445,6 +1445,7 @@ def _widened_files_trailer(entries: list[dict]) -> str:
 def _apply_description_fix(
     workdir: Path, raw_output: str, *, pr_url: str, current: tuple[str, str] | None,
     findings: list[Finding], issue_link: config_file.IssueLink, plan_name: str | None = None,
+    template: pr_template.BodyTemplate = pr_template.DEFAULT_PR,
 ) -> tuple[str, str] | None:
     """Write the PR description correction `raw_output` carries, if it
     carries one: one of `_DESC_APPLIED`/`_DESC_REJECTED`/`_DESC_UNSAFE`/
@@ -1479,7 +1480,8 @@ def _apply_description_fix(
       the time this stage runs, and the number is what `Closes #N` has to
       agree with. With `NONE` the PR closes no issue and nothing is
       resolved, whatever the branch is named;
-    - `validate_pr_meta()` on the pair itself;
+    - `validate_pr_meta()` on the pair itself, against `template` -- the
+      repository's PR template, whose headings the block instruction named;
     - a baseline at all: `current` is `None` when this cycle could not read
       the PR, and a write with nothing to compare or restore to is one
       nothing can undo;
@@ -1530,14 +1532,14 @@ def _apply_description_fix(
         if issue_num is None:
             return _DESC_REJECTED, "no issue number resolved from this unit's checked-out branch"
 
-    violations = gh_pr.validate_pr_meta(title=title, body=body, issue_num=issue_num)
+    violations = gh_pr.validate_pr_meta(title=title, body=body, issue_num=issue_num, template=template)
     if violations:
         # Named as the conditions themselves, not as `P4, P9`: this reason
         # is read by the same role the block instruction is written for,
         # and `describe_pr_meta()` is where both get their wording.
         return _DESC_REJECTED, (
             "the corrected title/body does not satisfy the PR-format checks this orchestrator "
-            f"applies before writing -- {gh_pr.describe_pr_meta(violations)}"
+            f"applies before writing -- {gh_pr.describe_pr_meta(violations, template=template)}"
         )
 
     # No baseline, no write. `current` is `None` when this cycle's own
@@ -1576,7 +1578,7 @@ def _apply_description_fix(
     owned: list[tuple[str, str]] = []
     applied, reason = gh_pr.repair_pr(
         workdir, pr_url=pr_url, title=title, body=body, issue_num=issue_num, expected=current,
-        owned=owned,
+        owned=owned, template=template,
     )
     if applied:
         return _DESC_APPLIED, reason
@@ -3125,6 +3127,11 @@ def run_final_audit(
         # write. With `pr.issue` off the PR closes nothing and no number is
         # needed.
         issue_link = config_file.resolve_pr_issue(config_file.load_project(log_workdir), config_file.load_global())
+        # The template and language the PR was opened under, read again
+        # each cycle like `issue_link`: the block instruction names the
+        # headings, and the write is checked against the same ones. Without
+        # a PR there is no block to ask for.
+        pr_format = pr_template.for_repo(log_workdir) if pr_url else pr_template.DEFAULT_FORMAT
         issue_linked = pr_url is not None and issue_link is config_file.IssueLink.CREATE
         pr_issue_num = _live_issue_num(workdir) if issue_linked else None
         issue_unresolved = issue_linked and pr_issue_num is None
@@ -3225,7 +3232,7 @@ def run_final_audit(
             label_suffix=f"final-r{round_num}",
             phase="final", name_scope=f"r{round_num}",
             pr_url=pr_url, pr_current_title=pr_current_title, pr_current_body=pr_current_body,
-            pr_issue_num=pr_issue_num, issue_link=issue_link,
+            pr_issue_num=pr_issue_num, issue_link=issue_link, pr_format=pr_format,
             addendum=retry_addendum,
             budget=budget, limits=dev_limits,
             on_unfinished=ci_gate.OnUnfinished.RERUN,
@@ -3289,6 +3296,7 @@ def run_final_audit(
             outcome = _apply_description_fix(
                 workdir, raw_text, pr_url=pr_url, current=pre_fix_pair,
                 findings=result.review_result.must_fix, issue_link=issue_link, plan_name=plan_name,
+                template=pr_format.pr,
             )
             if outcome is not None and outcome[0] == _DESC_IGNORED:
                 console.report(
@@ -4494,8 +4502,8 @@ def run_final_stage(
             _t, _, _s = gh_pr_result.title.partition(":")
             if _s.strip():
                 squash_type, squash_subject = _t.strip(), _s.strip()
-        # `gh_pr_result.body_lines` is the same LLM-written `CHANGES` section
-        # the PR body carries. Without it `build_squash_message()`'s
+        # `gh_pr_result.body_lines` is the model-written section describing
+        # the change (`pr_template.Fill.CHANGES`) the PR body carries. Without it `build_squash_message()`'s
         # `body_lines` stays empty, `squash.build()` returns an empty body,
         # and the squash commit lands with its title alone.
         # The fallback must be bounded the same way the primary path is:

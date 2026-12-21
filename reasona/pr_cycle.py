@@ -46,7 +46,7 @@ from pathlib import Path
 
 from reasona import (
     _shell, ci_fix, ci_gate, config_file, console, cycles_log, file_kind, fix_account, ledger, memory,
-    plan_compile, recurrence_judge, role_preamble, run_artifacts, session_store,
+    plan_compile, pr_template, recurrence_judge, role_preamble, run_artifacts, session_store,
 )
 from reasona.plan import doc_move_check
 from reasona.agent import dispatch as agent_dispatch
@@ -1628,6 +1628,7 @@ def _build_fix_prompt(
     recurring_keys: set[str] | None = None, advisory=None, broaden_sweep: bool = False,
     pr_url: str | None = None, pr_current_title: str | None = None, pr_current_body: str | None = None,
     pr_issue_num: int | None = None, issue_link: config_file.IssueLink = config_file.IssueLink.NONE,
+    pr_format: pr_template.PrFormat = pr_template.DEFAULT_FORMAT,
     addendum: str = "",
 ) -> str:
     """Delegates to `reasona.agent.role_prompt.fix_task` (PR 3) -- every
@@ -1642,14 +1643,15 @@ def _build_fix_prompt(
 
     `recurring_keys` and `broaden_sweep` pass straight through to
     `role_prompt.fix_task()` -- see its own docstring for each. So do
-    `pr_current_title`/`pr_current_body`/`pr_issue_num`/`issue_link` -- see
-    that function's own docstring for what a `None` on any of them means.
+    `pr_current_title`/`pr_current_body`/`pr_issue_num`/`issue_link`/
+    `pr_format` -- see that function's own docstring for what a `None` on
+    any of them means.
     """
     return role_prompt.fix_task(
         pr_title=pr_title, findings=findings, ci_command=ci_command, prior_context=prior_context,
         recurring_keys=recurring_keys, advisory=advisory, broaden_sweep=broaden_sweep,
         pr_url=pr_url, pr_current_title=pr_current_title, pr_current_body=pr_current_body,
-        pr_issue_num=pr_issue_num, issue_link=issue_link,
+        pr_issue_num=pr_issue_num, issue_link=issue_link, pr_format=pr_format,
         addendum=addendum,
     )
 
@@ -2588,6 +2590,7 @@ def _run_dev_fix(
     pr_current_body: str | None = None,
     pr_issue_num: int | None = None,
     issue_link: config_file.IssueLink = config_file.IssueLink.NONE,
+    pr_format: pr_template.PrFormat = pr_template.DEFAULT_FORMAT,
     addendum: str = "",
     budget: FixBudget | None = None,
     limits: dict | None = None,
@@ -2695,7 +2698,8 @@ def _run_dev_fix(
     (`gh_pr.issue_num_from_branch()`) -- the same authority
     `_apply_description_fix()` re-resolves at write time to validate the
     `Closes #N` line the caller's own `gh_pr.validate_pr_meta()` requires.
-    `issue_link` says whether that line is required at all (`pr.issue`).
+    `issue_link` says whether that line is required at all (`pr.issue`),
+    and `pr_format` which headings the body keeps and its language.
     `None` with `IssueLink.CREATE` means the branch was never renamed onto
     `issue/<N>-<slug>`, in which case `role_prompt.fix_task()` tells dev not
     to emit a block at all -- a prompt that instead said "keep whatever
@@ -2722,7 +2726,7 @@ def _run_dev_fix(
         recurring_keys=recurring_keys,
         advisory=advisory, broaden_sweep=escalated_model is not None,
         pr_url=pr_url, pr_current_title=pr_current_title, pr_current_body=pr_current_body,
-        pr_issue_num=pr_issue_num, issue_link=issue_link,
+        pr_issue_num=pr_issue_num, issue_link=issue_link, pr_format=pr_format,
         addendum=addendum,
     )
 

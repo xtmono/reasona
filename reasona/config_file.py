@@ -522,6 +522,49 @@ def resolve_pr_issue(project_cfg: dict, global_cfg: dict) -> IssueLink:
     return IssueLink.CREATE if value else IssueLink.NONE
 
 
+#: The language PR and issue prose is written in without `pr.language`.
+PR_LANGUAGE_DEFAULT = "en"
+
+
+def resolve_pr_language(project_cfg: dict, global_cfg: dict) -> str:
+    """`pr.language`: the language the model writes a PR's title subject,
+    its body, its issue's body and the squash commit body in. Free text
+    (`ko`, `Korean`, `ja`), handed to the model as written; English when
+    unset. An empty or non-text value is an error."""
+    found = _pr_value(project_cfg, global_cfg, "language")
+    if found is None:
+        return PR_LANGUAGE_DEFAULT
+
+    value, source = found
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"{source}: pr.language must be a language name such as `en` or `ko`, got {value!r}")
+    return value.strip()
+
+
+@dataclass(frozen=True)
+class PrTemplateSetting:
+    """`pr.template` as written, and the file that set it -- the file a
+    missing template is reported against."""
+
+    path: str
+    source: str
+
+
+def resolve_pr_template(project_cfg: dict, global_cfg: dict) -> PrTemplateSetting | None:
+    """`pr.template`: a repository-relative path to the PR template to use
+    instead of the one GitHub's standard locations hold, or `None` when
+    unset. Whether the file exists is checked where the repository is known
+    (`pr_template.load_pr()`)."""
+    found = _pr_value(project_cfg, global_cfg, "template")
+    if found is None:
+        return None
+
+    value, source = found
+    if not isinstance(value, str) or not value.strip() or Path(value).is_absolute():
+        raise ConfigError(f"{source}: pr.template must be a path relative to the repository, got {value!r}")
+    return PrTemplateSetting(value.strip(), source)
+
+
 # --- caps and timeouts, per command -------------------------------------------
 #
 # Every stage cap, convergence window, retry ceiling and timeout the three

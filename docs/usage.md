@@ -12,7 +12,8 @@ reasona run-plan docs/plans/<plan>.md --workdir .
 way to a merged PR is run-plan's own point: it opens a real PR (structural
 title/body validation+repair, then CI/bot watching with an auto-fix loop --
 see `docs/ARCHITECTURE.md` §3.12/§3.13; an issue per PR only with
-`pr: issue: true`, see [configuration](configuration.md)) and
+`pr: issue: true`; the body follows the repository's own PR template, written
+in `pr.language`, see [configuration](configuration.md)) and
 squash-merges it once that settles
 -- both outward-facing, hard-to-undo actions on the target repo's real
 GitHub state, so opt OUT explicitly when that is not what you want:
@@ -352,8 +353,9 @@ reasona run-plan docs/plans/<plan>.md --workdir <repo> --no-ship    # stop at th
 Opening a real PR and squash-merging it are outward-facing, hard-to-undo
 actions on the target repo's real GitHub state, so opt OUT explicitly
 (`--no-ship`/`--no-merge`) when that is not what you want. `--ship` runs
-`gh_pr.py` (issue creation with `pr: issue: true`, structural title/body
-validation and repair) then `gh_review.py` (CI/compliance/bugbot watching
+`gh_pr.py` (issue creation with `pr: issue: true`, a body following the
+repository's own PR and issue templates, structural title/body validation
+and repair) then `gh_review.py` (CI/compliance/bugbot watching
 with an auto-fix loop), see docs/ARCHITECTURE.md §3.12/§3.13.
 `--gh-review-max-wait SECONDS` (default 1200) bounds how long
 the gh-review watch loop can go with NO progress --

@@ -410,3 +410,4 @@ Start with these:
 | 3.394 | [The half-named branch error suggests `--skip-pr`](3.394-the-half-named-branch-error-suggests-skip-pr.md) |
 | 3.395 | [An issue per PR is a setting, off by default](3.395-an-issue-per-pr-is-a-setting-off-by-default.md) |
 | 3.396 | [An issue body uses the PR body's headings](3.396-an-issue-body-uses-the-pr-body-s-headings.md) |
+| 3.397 | [PR and issue bodies follow the repository's templates](3.397-pr-and-issue-bodies-follow-the-repository-templates.md) |

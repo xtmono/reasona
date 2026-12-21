@@ -7,7 +7,7 @@ which PR, which findings.
 
 **The dev prompt deliberately does NOT say** "Your commit bodies ARE the
 squash message." That is false here
--- `gh_pr.generate_pr_summary()` builds the squash `CHANGES` section from a
+-- `gh_pr.generate_pr_summary()` builds the squash body section from a
 `_pr_summary_prompt` LLM call over `git log <base>..HEAD`, never from commit
 bodies directly. Saying it would hand the dev agent a wrong
 causal story. What IS true, and is what these generators say instead: dev's
@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from reasona.config_file import IssueLink
+from reasona.pr_template import DEFAULT_FORMAT, PrFormat
 from reasona.finding_adapter import DispositionBasis
 from reasona.plan_compile import is_source
 from reasona.squash import CC_TYPES
@@ -267,6 +268,7 @@ def fix_task(
     pr_current_body: str | None = None,
     pr_issue_num: int | None = None,
     issue_link: IssueLink = IssueLink.NONE,
+    pr_format: PrFormat = DEFAULT_FORMAT,
 ) -> str:
     """The fix-cycle task body, WITHOUT the invariant preamble -- same split
     as `dev_task()`, for the same reason (`pr_cycle._build_role_description`
@@ -407,6 +409,11 @@ def fix_task(
     none, since it reads as an attempt that silently never lands. With
     `issue_link` `NONE` the PR closes no issue: the block is asked for with
     no closing line among its conditions.
+
+    `pr_format` is the repository's PR template and `pr.language`
+    (`pr_template.for_repo()`): the block is asked to keep that template's
+    headings in its order and to write its text in that language -- the
+    same headings `gh_pr.validate_pr_meta()`'s P5 checks the block against.
     """
     sweep_scope = (
         "every file in this repository"
@@ -496,15 +503,15 @@ def fix_task(
             f"- the title stays one line of the form `<type>: <subject>` ({_CC_TYPE_LIST}), "
             "carries no `#<number>` prefix, does not end in a period, and is no wider than "
             f"{_PR_TITLE_COLUMNS} display columns;",
-            # The four headings are `gh_pr._BODY_CHANGES_RE`/`_BODY_WHY_RE`/
-            # `_BODY_TEST_RE`/`_BODY_PLAN_REF_RE`, and the width above is
-            # `gh_pr._TITLE_WIDTH_LIMIT`. Neither can be imported here --
-            # `gh_pr` imports `pr_cycle`, which imports this module, so the
-            # import would cycle and this module is deliberately a leaf.
-            # Named so an edit to either finds both.
-            "- the body keeps its `## Changes`, `## Why we need this`, `## Test` and "
-            "`## Plan reference` headings, spelled exactly that way, each on its own line"
-            + (";" if issue_link is IssueLink.CREATE else "."),
+            # The width above is `gh_pr._TITLE_WIDTH_LIMIT`, which cannot be
+            # imported here -- `gh_pr` imports `pr_cycle`, which imports this
+            # module, so the import would cycle and this module is
+            # deliberately a leaf. Named so an edit to either finds both.
+            # The headings come from `pr_template`, a leaf like this one.
+            f"- the body keeps these headings, spelled exactly that way, each on its own line and "
+            f"in this order: {pr_format.pr.heading_list()};",
+            "- the title's subject and the body's text are written in this language: "
+            f"{pr_format.language}" + (";" if issue_link is IssueLink.CREATE else "."),
             *([
                 f"- the body's LAST non-blank line is exactly `Closes #{pr_issue_num}` -- this PR's "
                 "own issue number, not whatever number the current body above happens to show.",

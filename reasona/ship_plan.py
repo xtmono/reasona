@@ -84,7 +84,7 @@ from pathlib import Path
 
 from reasona import (
     _shell, config_file, console, cycles_log, gh_review, ledger, open_decisions, plan_doc, plan_doc_body, plan_history,
-    role_preamble, run_artifacts, worktree,
+    pr_template, role_preamble, run_artifacts, worktree,
 )
 from reasona import final_phase as final_phase_mod
 from reasona import gh_pr as gh_pr_mod
@@ -1512,7 +1512,13 @@ def run_ship_plan(
     doc_state = result.state.value
     context = result.context
     unit_count, undecided_count = len(context.units), context.open_decision_undecided
-    body = plan_doc_body.build(context, issue_num=None)  # no issue yet; rebuilt below once one exists
+    # The repository's templates, read from the base checkout once: the
+    # bodies are rebuilt below, and the PR is validated against the same.
+    pr_format = pr_template.for_repo(repo_root)
+    issue_template = pr_template.load_issue(repo_root, "docs")
+    body = plan_doc_body.build(  # no issue yet; rebuilt below once one exists
+        context, issue_num=None, template=pr_format.pr, issue_template=issue_template,
+    )
 
     # Checked once the document is known shippable, so a malformed plan is
     # reported as that rather than as a base problem, and the fetch this
@@ -1900,7 +1906,9 @@ def run_ship_plan(
         ledger.mark_issue_created(repo_root, plan_name, STAGE_NAME, issue_num)
 
     if issue_num is not None:
-        body = plan_doc_body.build(context, issue_num=issue_num)  # `Closes #N` needs the real issue number
+        body = plan_doc_body.build(  # `Closes #N` needs the real issue number
+            context, issue_num=issue_num, template=pr_format.pr, issue_template=issue_template,
+        )
 
     # --- branch rename: the legal name, now that the number exists ---------------
     # Target repositories enforce the `issue/<N>-<slug>` shape in CI (a
@@ -2001,11 +2009,13 @@ def run_ship_plan(
     actual_title, actual_body, view_reason = gh_pr_mod._view_meta(worktree_dir, kind="pr", ref=pr_url)
     if view_reason:
         actual_title, actual_body = body.pr_title, body.pr_body
-    pr_violations = gh_pr_mod.validate_pr_meta(title=actual_title, body=actual_body, issue_num=issue_num)
+    pr_violations = gh_pr_mod.validate_pr_meta(
+        title=actual_title, body=actual_body, issue_num=issue_num, template=pr_format.pr,
+    )
     if pr_violations:
         repaired, repair_reason = gh_pr_mod.repair_pr(
             worktree_dir, pr_url=pr_url, title=body.pr_title, body=body.pr_body, issue_num=issue_num,
-            max_attempts=dev_limits["pr_repair_attempts"],
+            max_attempts=dev_limits["pr_repair_attempts"], template=pr_format.pr,
         )
         if not repaired:
             return _fail(

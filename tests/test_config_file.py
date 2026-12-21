@@ -1099,3 +1099,58 @@ def test_the_example_states_the_pr_issue_default():
     )
     assert "issue" in example["pr"]
     assert config_file.resolve_pr_issue(example, {}) is config_file.resolve_pr_issue({}, {})
+
+
+# --- pr.language: / pr.template: ---------------------------------------------------
+
+
+def test_pr_language_is_english_without_the_key():
+    assert config_file.resolve_pr_language({}, {}) == "en"
+    assert config_file.resolve_pr_language({"pr": {"issue": True}}, {}) == "en"
+
+
+@pytest.mark.parametrize("value", ["ko", "Korean", "ja", "Brazilian Portuguese"])
+def test_pr_language_takes_free_text(value):
+    """Passed to the model as written, so any name a model reads is fine."""
+    assert config_file.resolve_pr_language({}, {"pr": {"language": value}}) == value
+
+
+def test_pr_language_project_value_wins_over_the_global_one():
+    assert config_file.resolve_pr_language({"pr": {"language": "ko"}}, {"pr": {"language": "ja"}}) == "ko"
+    assert config_file.resolve_pr_language({"pr": {"issue": True}}, {"pr": {"language": "ja"}}) == "ja"
+
+
+@pytest.mark.parametrize("value", ["", "   ", None, 1, True, ["ko"]])
+def test_pr_language_rejects_an_empty_or_non_text_value(value):
+    with pytest.raises(config_file.ConfigError, match="pr.language"):
+        config_file.resolve_pr_language({"pr": {"language": value}}, {})
+
+
+def test_pr_template_is_unset_without_the_key():
+    assert config_file.resolve_pr_template({}, {}) is None
+
+
+def test_pr_template_project_value_wins_and_names_its_file():
+    setting = config_file.resolve_pr_template(
+        {"pr": {"template": "docs/pr.md"}}, {"pr": {"template": ".github/other.md"}},
+    )
+    assert setting == config_file.PrTemplateSetting("docs/pr.md", "project .reasona/reasona.yml")
+    setting = config_file.resolve_pr_template({}, {"pr": {"template": ".github/other.md"}})
+    assert setting == config_file.PrTemplateSetting(".github/other.md", "global reasona.yml")
+
+
+@pytest.mark.parametrize("value", ["", None, 3, ["a.md"], "/abs/template.md"])
+def test_pr_template_rejects_anything_but_a_repository_relative_path(value):
+    with pytest.raises(config_file.ConfigError, match="pr.template"):
+        config_file.resolve_pr_template({"pr": {"template": value}}, {})
+
+
+def test_the_example_states_the_pr_language_default():
+    import yaml
+
+    example = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "examples" / "reasona.yml.example").read_text(encoding="utf-8")
+    )
+    assert "language" in example["pr"]
+    assert config_file.resolve_pr_language(example, {}) == config_file.resolve_pr_language({}, {})
+    assert config_file.resolve_pr_template(example, {}) is None

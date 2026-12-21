@@ -75,8 +75,8 @@ def display_width(s: str) -> int:
 # the last 300 merged commits carry one (e.g. `- ...get-rayon-pool`, from the
 # branch `issue/1271-thread-budget-rayon-pool`).
 #
-# This project's own `body_lines` come from the LLM-written `CHANGES` section
-# (`gh_pr.generate_pr_summary()`), never from `gh pr view --json commits`, so the
+# This project's own `body_lines` come from the LLM-written section describing
+# the change (`gh_pr.generate_pr_summary()`), never from `gh pr view --json commits`, so the
 # fragment has no path in today -- the rule is carried anyway because the shape
 # is worthless in a squash body no matter which layer produced it.
 #

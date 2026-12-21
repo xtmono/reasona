@@ -620,8 +620,47 @@ def test_without_pr_issue_a_refused_block_names_no_closing_line(tmp_path, rust_d
 
     assert len(fix_prompts) >= 2
     assert "was NOT applied" in fix_prompts[1]
-    assert "`## Test` heading" in fix_prompts[1]
+    assert "in this order: `## Changes`, `## Why we need this`, `## Test`, `## Plan reference`" in fix_prompts[1]
     assert "Closes" not in fix_prompts[1]
+
+
+#: A PR template the repository keeps, and a body that follows it.
+_TEMPLATE = "# PR\n\n<!-- fill this in -->\n\n## Summary\n\n## Risk\n\n- [ ] reviewed\n"
+_TEMPLATED_BODY = "## Summary\nx\n\n## Risk\nlow\n\n- [ ] reviewed\n\n## Plan reference\nnone"
+
+
+def test_a_description_fix_block_is_held_to_the_repository_template(tmp_path, rust_dev_prompts, monkeypatch):
+    """The block instruction names the repository template's headings and
+    the configured language, and a block keeping only the default headings
+    is refused with the template's headings named."""
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "pull_request_template.md").write_text(_TEMPLATE, encoding="utf-8")
+    (tmp_path / ".reasona" / "reasona.yml").write_text("pr:\n  language: ko\n", encoding="utf-8")
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("repair_pr must not be called"))
+    fix_prompts, _dev = _failing_apply_run(
+        tmp_path, monkeypatch, issue_branch=False, block=_description_fix_block(tmp_path, body=_ISSUELESS_BODY),
+    )
+
+    assert "in this order: `## Summary`, `## Risk`, `## Plan reference`" in fix_prompts[0]
+    assert "written in this language: ko" in fix_prompts[0]
+    assert "was NOT applied" in fix_prompts[1]
+    assert "in this order: `## Summary`, `## Risk`, `## Plan reference`" in fix_prompts[1].split("was NOT applied", 1)[1]
+
+
+def test_a_description_fix_block_following_the_template_is_written(tmp_path, rust_dev_prompts, monkeypatch):
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "pull_request_template.md").write_text(_TEMPLATE, encoding="utf-8")
+    calls = []
+
+    def _repair_pr(workdir, *, pr_url, title, body, issue_num, template, **kw):
+        calls.append(template.headings())
+        return True, "repaired after 1 attempt(s)"
+
+    monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
+    _failing_apply_run(
+        tmp_path, monkeypatch, issue_branch=False, block=_description_fix_block(tmp_path, body=_TEMPLATED_BODY),
+    )
+    assert calls and calls[0] == ("Summary", "Risk", "Plan reference")
 
 
 _PLAN = "66-3-retired-history-comment-cleanup-plan"

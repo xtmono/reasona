@@ -541,6 +541,37 @@ def resolve_pr_language(project_cfg: dict, global_cfg: dict) -> str:
     return value.strip()
 
 
+class TitleStyle(Enum):
+    """`pr.title`: how a PR title -- and so the squash commit subject --
+    is shaped.
+
+        pr:
+          title: plain
+    """
+
+    #: The default. `<type>: <subject>`, the type from the plan unit's
+    #: `type:` (`feat: add rayon workspace dependency`).
+    CONVENTIONAL = "conventional"
+    #: The subject alone, its first letter upper-cased, no type prefix
+    #: (`Add rayon workspace dependency`) -- for a repository whose commit
+    #: subjects follow the classic seven rules instead.
+    PLAIN = "plain"
+
+
+def resolve_pr_title(project_cfg: dict, global_cfg: dict) -> TitleStyle:
+    """`pr.title` from the project file, else the global one, else
+    `conventional`. Any other value is an error naming its file."""
+    found = _pr_value(project_cfg, global_cfg, "title")
+    if found is None:
+        return TitleStyle.CONVENTIONAL
+
+    value, source = found
+    styles = {s.value: s for s in TitleStyle}
+    if not isinstance(value, str) or value not in styles:
+        raise ConfigError(f"{source}: pr.title must be one of {', '.join(styles)}, got {value!r}")
+    return styles[value]
+
+
 @dataclass(frozen=True)
 class PrTemplateSetting:
     """`pr.template` as written, and the file that set it -- the file a

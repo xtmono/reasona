@@ -207,25 +207,27 @@ DEFAULT_ISSUE = parse("## Why we need this\n\n## Changes\n\n## Test\n")
 
 @dataclass(frozen=True)
 class PrFormat:
-    """How a repository wants its PRs written: the body skeleton and the
-    language of the prose reasona generates for it."""
+    """How a repository wants its PRs written: the body skeleton, the
+    language of the prose reasona generates for it, and the title's shape."""
 
     pr: BodyTemplate
     language: str
+    title: config_file.TitleStyle = config_file.TitleStyle.CONVENTIONAL
 
 
 DEFAULT_FORMAT = PrFormat(DEFAULT_PR, config_file.PR_LANGUAGE_DEFAULT)
 
 
 def for_repo(repo_root: Path) -> PrFormat:
-    """The format `repo_root`'s files ask for: `pr.template` and
-    `pr.language` from `.reasona/reasona.yml` over the global file, and the
+    """The format `repo_root`'s files ask for: `pr.template`, `pr.language`
+    and `pr.title` from `.reasona/reasona.yml` over the global file, and the
     template read from `repo_root` itself -- the base checkout, never a
     unit's worktree."""
     project, global_ = config_file.load_project(repo_root), config_file.load_global()
     return PrFormat(
         load_pr(repo_root, config_file.resolve_pr_template(project, global_)),
         config_file.resolve_pr_language(project, global_),
+        config_file.resolve_pr_title(project, global_),
     )
 
 

@@ -77,6 +77,7 @@ from pathlib import Path
 from reasona import (
     _shell, base_ci, ci_fix, ci_gate, config_file, console, cycles_log, final_phase, ledger, pr_template, squash,
 )
+from reasona.config_file import TitleStyle
 from reasona.model_config import ResolvedModel
 from reasona.cycle_gate import FixBudget, name_paths
 from reasona.plan_compile import PRUnit
@@ -143,6 +144,9 @@ class GhPrResult:
     # commit describes what actually changed. `None` when the model wrote
     # none -- the squash body is then empty.
     body_lines: list[str] | None = None
+    # `pr.title`: how `title` is shaped, so the squash message keeps it --
+    # a `plain` title is the subject whole, colon and all.
+    title_style: TitleStyle = TitleStyle.CONVENTIONAL
 
 
 def _kebab(text: str) -> str:
@@ -228,7 +232,9 @@ def _sanitize_subject(subject: str) -> str:
     return _TITLE_TRAILING_PERIOD_RUN_RE.sub("", subject)
 
 
-def _title_prefix(unit_type: str) -> str:
+def _title_prefix(unit_type: str, style: TitleStyle) -> str:
+    if style is TitleStyle.PLAIN:
+        return ""
     return f"{unit_type if unit_type in _CC_TYPES else 'feat'}: "
 
 
@@ -246,21 +252,25 @@ class TitleIdentity(Enum):
     TRUNCATED = "truncated"
 
 
-def title_identity(unit_type: str, subject: str) -> TitleIdentity:
-    """Re-derives whether `build_pr_title(unit_type, subject)` had to
-    truncate, without the caller keeping the pre-truncation text around."""
+def title_identity(
+    unit_type: str, subject: str, style: TitleStyle = TitleStyle.CONVENTIONAL,
+) -> TitleIdentity:
+    """Re-derives whether `build_pr_title(unit_type, subject, style)` had
+    to truncate, without the caller keeping the pre-truncation text around."""
     sanitized = _sanitize_subject(subject)
-    if _truncate_subject(_title_prefix(unit_type), sanitized) == sanitized:
+    if _truncate_subject(_title_prefix(unit_type, style), sanitized) == sanitized:
         return TitleIdentity.UNIQUE
     return TitleIdentity.TRUNCATED
 
 
-def build_pr_title(unit_type: str, subject: str) -> str:
+def build_pr_title(unit_type: str, subject: str, style: TitleStyle = TitleStyle.CONVENTIONAL) -> str:
     """Deterministic construction, sanitized the same way `squash.build()`
-    sanitizes commit text -- never emits a leading `#N` or trailing period,
-    and only ever a recognized Conventional Commits type. `subject` is
-    truncated at a word boundary, if needed, so the whole title stays
-    within `_TITLE_WIDTH_LIMIT` display columns.
+    sanitizes commit text -- never emits a leading `#N` or trailing period.
+    `style` (`pr.title`) `CONVENTIONAL` opens with a recognized Conventional
+    Commits type; `PLAIN` is the subject alone, its first letter upper-cased
+    (`str.upper()` on that one character), `unit_type` unused. `subject` is truncated at
+    a word boundary, if needed, so the whole title stays within
+    `_TITLE_WIDTH_LIMIT` display columns.
 
     A subject that is nothing BUT trailing periods/whitespace (an LLM title
     line of `fix: ...`) has the period-run strip below erase it down to
@@ -273,7 +283,9 @@ def build_pr_title(unit_type: str, subject: str) -> str:
     `""` subject (`validate_pr_meta()`'s P2), a stable, honest failure
     instead of a silently restored P3 title."""
     subject = _sanitize_subject(subject)
-    prefix = _title_prefix(unit_type)
+    if style is TitleStyle.PLAIN:
+        subject = subject[:1].upper() + subject[1:]
+    prefix = _title_prefix(unit_type, style)
     truncated = _truncate_subject(prefix, subject)
     # Truncation can land right after a word that itself ends in a period
     # (an abbreviation, a mid-subject clause) even though the untruncated
@@ -385,6 +397,7 @@ _TITLE_LINE_RE = re.compile(r"(?im)^[ \t]*TITLE[ \t]*:[ \t]*(?P<title>.*)$")
 
 def _pr_summary_prompt(
     *, unit: PRUnit, plan_name: str, cc_types: frozenset[str], sections: list[_AskedSection], language: str,
+    title_style: TitleStyle = TitleStyle.CONVENTIONAL,
 ) -> str:
     """Asks the dispatched role to describe what this unit's diff ACTUALLY
     did, not what the plan originally intended -- the two can diverge (a
@@ -396,18 +409,30 @@ def _pr_summary_prompt(
     each is asked for by number, with the template's guidance (its
     checklist lines included), and the answer comes back as one numbered block per section
     (`_parse_pr_summary()`). `language` is `pr.language`, handed over as
-    written."""
-    types = ", ".join(sorted(cc_types))
+    written. `title_style` (`pr.title`) is the TITLE line's shape."""
     count = len(sections)
     briefs = "\n\n".join(_section_brief(i, s) for i, s in enumerate(sections, 1))
+    if title_style is TitleStyle.PLAIN:
+        title_shape = (
+            "the subject alone, no type prefix (no `feat:`/`fix:`) -- an imperative phrase opening "
+            "with a capital letter, naming what changed (`Add rayon workspace dependency`), never a "
+            "past-tense or declarative sentence (`Added rayon` / `This adds rayon`) -- the one line a "
+            "squash subject keeps forever since it cannot be amended after the merge"
+        )
+        kept = "Keep code identifiers"
+    else:
+        title_shape = (
+            "a single Conventional Commits line, `type: subject` -- type must be exactly one "
+            f"of: {', '.join(sorted(cc_types))}; the subject is a NOUN PHRASE naming what changed "
+            "(`add rayon workspace dependency`), never a sentence ending in a declarative verb "
+            "(`adds rayon` / `changed the workspace`) -- the same rule the commit bullets follow, and "
+            "the one a squash subject keeps forever since it cannot be amended after the merge"
+        )
+        kept = "Keep the `type:` prefix, code identifiers"
     shape = "\n".join([
-        f"TITLE: <a single Conventional Commits line, `type: subject` -- type must be exactly one "
-        f"of: {types}; the subject is a NOUN PHRASE naming what changed (`add rayon workspace "
-        "dependency`), never a sentence ending in a declarative verb (`adds rayon` / `changed the "
-        "workspace`) -- the same rule the commit bullets follow, and the one a squash subject keeps "
-        "forever since it cannot be amended after the merge; under 60 chars, no trailing period, no "
-        "leading `#N`, no `Closes #N` -- describing what this PR ACTUALLY did, based on the "
-        "diff/commits you just read, not the plan's original title if it diverged>",
+        f"TITLE: <{title_shape}; under 60 chars, no trailing period, no leading `#N`, no `Closes #N` -- "
+        "describing what this PR ACTUALLY did, based on the diff/commits you just read, not the plan's "
+        "original title if it diverged>",
         *(f"=== SECTION {i} ===\n<the text for SECTION {i}>" for i in range(1, count + 1)),
         "=== END SECTIONS ===",
     ])
@@ -427,9 +452,8 @@ def _pr_summary_prompt(
         f"The plan's own `## PR {unit.index}:` section for this unit "
         "(starting intent, for reference only):\n\n"
         f"{unit.section.strip() or '(no plan section)'}\n\n"
-        f"Write the TITLE subject and every section in this language: {language}. Keep the "
-        "`type:` prefix, code identifiers, file paths, commands and quoted text exactly as they "
-        "are.\n\n"
+        f"Write the TITLE subject and every section in this language: {language}. {kept}, "
+        "file paths, commands and quoted text exactly as they are.\n\n"
         "Never cite the plan by name or path, never a plan unit number (`PR 7`), never a local "
         "filesystem path (`/Users/...`, `~/...`), in the title or any section: the plan reference "
         "lives in the PR body's own section, and a line carrying one is dropped (an edit to the "
@@ -479,7 +503,7 @@ def generate_pr_summary(
     rundir: str | Path, run_role_fn=None,
     stage_name: str | None = None, log_workdir: Path | None = None,
     template: BodyTemplate = pr_template.DEFAULT_PR, issue_template: BodyTemplate | None = None,
-    language: str = config_file.PR_LANGUAGE_DEFAULT,
+    language: str = config_file.PR_LANGUAGE_DEFAULT, title_style: TitleStyle = TitleStyle.CONVENTIONAL,
 ) -> PrSummary | None:
     """Dispatch a role against THIS unit's own worktree to summarize what
     its diff/commits actually did, for the issue/PR bodies about to be
@@ -514,7 +538,8 @@ def generate_pr_summary(
 
     `template` is the PR body's skeleton and `issue_template` the issue's,
     `None` when no issue is filed: one dispatch writes the sections of
-    both (`_summary_sections()`), in `language` (`pr.language`).
+    both (`_summary_sections()`), in `language` (`pr.language`), its title
+    shaped by `title_style` (`pr.title`).
 
     `ModelUnavailableAbort` (PR 4's hard blocker) is the one exception this
     still lets through -- swallowing it here would turn "the configured
@@ -531,6 +556,7 @@ def generate_pr_summary(
             phase="pr",
             prompt=_pr_summary_prompt(
                 unit=unit, plan_name=plan_name, cc_types=_CC_TYPES, sections=sections, language=language,
+                title_style=title_style,
             ),
             model=model, rundir=Path(rundir), cycle=1,
         )
@@ -932,6 +958,7 @@ def _headings_in_order(body: str, template: BodyTemplate) -> bool:
 
 def validate_issue_meta(
     *, title: str, body: str, template: BodyTemplate = pr_template.DEFAULT_ISSUE,
+    title_style: TitleStyle = TitleStyle.CONVENTIONAL,
 ) -> list[str]:
     """Independent re-derivation of the I1-I2 issue checks --
     never consults `build_issue_body()`'s own logic, the same
@@ -952,8 +979,7 @@ def validate_issue_meta(
     violations = []
     if (
         _TITLE_HASH_PREFIX_RE.match(title)
-        or not _TITLE_CC_RE.match(title)
-        or _TITLE_MULTI_LINE_RE.search(title)
+        or not _title_shape_ok(title, title_style)
         or _TITLE_TRAILING_PERIOD_RE.search(title)
         or _display_width(title) > _TITLE_WIDTH_LIMIT
     ):
@@ -963,7 +989,15 @@ def validate_issue_meta(
     return violations
 
 
-def _title_from_summary(summary: PrSummary | None) -> str | None:
+def _title_shape_ok(title: str, style: TitleStyle) -> bool:
+    """`P2`/`I1`'s shape rule for `style`: one line of `<type>: <subject>`,
+    or a plain subject."""
+    if style is TitleStyle.PLAIN:
+        return squash.plain_title_ok(title)
+    return bool(_TITLE_CC_RE.match(title)) and not _TITLE_MULTI_LINE_RE.search(title)
+
+
+def _title_from_summary(summary: PrSummary | None, style: TitleStyle = TitleStyle.CONVENTIONAL) -> str | None:
     """Extract and sanitize an LLM-proposed `TITLE:` line, splitting `type:
     subject` the same way a caller building one by hand would, then reusing
     `build_pr_title()`'s own sanitization (strip a stray `#N` prefix, a
@@ -975,23 +1009,31 @@ def _title_from_summary(summary: PrSummary | None) -> str | None:
     whitespace the same way `build_pr_title()` strips it (`fix: ...`,
     `fix: #12 ...`) -- checking only the raw period-run case would miss a
     subject that is empty once the hash prefix is gone too, and hand
-    `build_pr_title()` a subject that still collapses to `""` there."""
+    `build_pr_title()` a subject that still collapses to `""` there.
+
+    Under `style` `PLAIN` the whole line is the subject -- a colon in it is
+    the subject's own (`Fix the parser: handle tabs`) -- and a Conventional
+    Commits type the model wrote anyway is dropped (`squash.drop_type_prefix()`)."""
     if not summary or not summary.title:
         return None
     raw = summary.title.strip()
-    if ":" not in raw:
+    if style is TitleStyle.PLAIN:
+        cc_type, subject = "", squash.drop_type_prefix(raw)
+    elif ":" not in raw:
         return None
-    cc_type, _, subject = raw.partition(":")
+    else:
+        cc_type, _, subject = raw.partition(":")
     subject = subject.strip()
     stripped = _TITLE_HASH_PREFIX_RE.sub("", subject)
     stripped = _TITLE_TRAILING_PERIOD_RUN_RE.sub("", stripped)
     if not subject or not stripped:
         return None
-    return build_pr_title(cc_type.strip().lower(), subject)
+    return build_pr_title(cc_type.strip().lower(), subject, style)
 
 
 def validate_pr_meta(
     *, title: str, body: str, issue_num: int | None, template: BodyTemplate = pr_template.DEFAULT_PR,
+    title_style: TitleStyle = TitleStyle.CONVENTIONAL,
 ) -> list[str]:
     """Independent re-derivation of the PR checks -- P1-P5, P9, P10 --
     never consults `build_pr_title()`/`build_pr_body()`'s own logic, the
@@ -1020,11 +1062,14 @@ def validate_pr_meta(
     closing line.
 
     **P10 (title within `_TITLE_WIDTH_LIMIT` display columns)** has a
-    number of its own so no code means two things."""
+    number of its own so no code means two things.
+
+    **P2 follows `title_style`** (`pr.title`): one line of `<type>: <subject>`,
+    or a plain subject (`squash.plain_title_ok()`)."""
     violations = []
     if _TITLE_HASH_PREFIX_RE.match(title):
         violations.append("P1")
-    if not _TITLE_CC_RE.match(title) or _TITLE_MULTI_LINE_RE.search(title):
+    if not _title_shape_ok(title, title_style):
         violations.append("P2")
     if _TITLE_TRAILING_PERIOD_RE.search(title):
         violations.append("P3")
@@ -1059,23 +1104,31 @@ _PR_META_CONDITIONS = {
     "P9": "the body's last non-blank line must be `Closes #<N>` for this PR's own issue",
     "P10": f"the title must fit within {_TITLE_WIDTH_LIMIT} display columns",
 }
+#: `P2` under `pr.title: plain`.
+_PLAIN_TITLE_CONDITION = (
+    "the title must be the subject alone on a single line -- no type prefix, opening with a capital letter"
+)
 
 
-def describe_pr_meta(codes: Collection[str], *, template: BodyTemplate = pr_template.DEFAULT_PR) -> str:
+def describe_pr_meta(
+    codes: Collection[str], *, template: BodyTemplate = pr_template.DEFAULT_PR,
+    title_style: TitleStyle = TitleStyle.CONVENTIONAL,
+) -> str:
     """`validate_pr_meta()`'s codes as the conditions they stand for, joined
     for a sentence. A code with no entry is passed through as itself rather
     than dropped -- an unexplained code is still evidence, and silence is
-    not. `template` names P5's headings.
+    not. `template` names P5's headings, `title_style` P2's shape.
 
     `run_final_audit()` renders a refused `PR-DESCRIPTION-FIX` block's
     reason through this, so the refusal and the block instruction
     `role_prompt.fix_task()` prints describe the same rules in the same
     words."""
-    return "; ".join(
-        f"the body must keep these headings, each on its own line and in this order: {template.heading_list()}"
-        if code == "P5" else _PR_META_CONDITIONS.get(code, code)
-        for code in codes
-    )
+    said = {
+        **_PR_META_CONDITIONS,
+        "P2": _PLAIN_TITLE_CONDITION if title_style is TitleStyle.PLAIN else _PR_META_CONDITIONS["P2"],
+        "P5": f"the body must keep these headings, each on its own line and in this order: {template.heading_list()}",
+    }
+    return "; ".join(said.get(code, code) for code in codes)
 
 
 def _body_identifies_unit(body: str, reference: str, unit_index: str, identity: TitleIdentity) -> bool:
@@ -1603,6 +1656,7 @@ def repair_pr(
     expected: tuple[str, str] | None = None,
     owned: list[tuple[str, str]] | None = None,
     template: BodyTemplate = pr_template.DEFAULT_PR,
+    title_style: TitleStyle = TitleStyle.CONVENTIONAL,
 ) -> tuple[bool | None, str]:
     """Push the correctly-built title/body via `gh pr edit` (never
     `gh pr create` again), re-validating after each attempt against the
@@ -1692,6 +1746,7 @@ def repair_pr(
                 if live in ours:
                     violations = validate_pr_meta(
                         title=live_title, body=live_body, issue_num=issue_num, template=template,
+                        title_style=title_style,
                     )
                     if not violations:
                         return True, f"repaired after {attempt - 1} attempt(s)"
@@ -1746,6 +1801,7 @@ def repair_pr(
             ours.append((actual_title, actual_body))
         violations = validate_pr_meta(
             title=actual_title, body=actual_body, issue_num=issue_num, template=template,
+            title_style=title_style,
         )
         if not violations:
             return True, f"repaired after {attempt} attempt(s)"
@@ -1851,6 +1907,7 @@ def repair_issue(
     workdir: Path, *, issue_num: int, title: str, body: str,
     max_attempts: int = MAX_PR_REPAIR_ATTEMPTS,
     template: BodyTemplate = pr_template.DEFAULT_ISSUE,
+    title_style: TitleStyle = TitleStyle.CONVENTIONAL,
 ) -> tuple[bool, str]:
     """Push the correctly-built title/body via `gh issue edit`, re-validating
     after each attempt against the issue's actual post-edit state
@@ -1872,7 +1929,9 @@ def repair_issue(
         actual_title, actual_body, view_reason = _view_meta(workdir, kind="issue", ref=str(issue_num))
         if view_reason:
             continue
-        violations = validate_issue_meta(title=actual_title, body=actual_body, template=template)
+        violations = validate_issue_meta(
+            title=actual_title, body=actual_body, template=template, title_style=title_style,
+        )
         if not violations:
             return True, f"repaired after {attempt} attempt(s)"
     if view_reason:
@@ -1931,7 +1990,7 @@ def _base_failure_reason(
 def _unit_issue(
     *, workdir: Path, log_workdir: Path, stage_name: str, unit: PRUnit, plan_name: str | None,
     title: str, summary: PrSummary | None, identity: TitleIdentity, repair_attempts: int,
-    template: BodyTemplate,
+    template: BodyTemplate, title_style: TitleStyle,
 ) -> tuple[int | None, str, str | None]:
     """The issue this unit's PR closes, with `pr.issue` on: the one the
     ledger recorded on an earlier run, an open one carrying this title, or
@@ -1974,13 +2033,15 @@ def _unit_issue(
     actual_title, actual_body, view_reason = _view_meta(workdir, kind="issue", ref=str(issue_num))
     if view_reason:
         actual_title, actual_body = issue_title, issue_body
-    issue_violations = validate_issue_meta(title=actual_title, body=actual_body, template=template)
+    issue_violations = validate_issue_meta(
+        title=actual_title, body=actual_body, template=template, title_style=title_style,
+    )
     if not issue_violations:
         return issue_num, issue_reason, None
 
     issue_repaired, _issue_repair_reason = repair_issue(
         workdir, issue_num=issue_num, title=issue_title, body=issue_body, max_attempts=repair_attempts,
-        template=template,
+        template=template, title_style=title_style,
     )
     if issue_repaired:
         return issue_num, issue_reason, None
@@ -2058,8 +2119,11 @@ def run_gh_pr(
     )
     unit_type, subject = resolve_type_subject(unit)
     base_branch = base.split("/", 1)[1] if "/" in base else base
+    # Read before the title: `pr.title` shapes it, and one dispatch below
+    # writes the PR's sections and, with `pr.issue` on, the issue's.
+    pr_format = pr_template.for_repo(log_workdir)
 
-    title = build_pr_title(unit_type, subject)
+    title = build_pr_title(unit_type, subject, pr_format.title)
     # Read the ledger's own record BEFORE the duplicate search below, and
     # skip that search entirely when it is already known. `find_duplicate_pr()`
     # (the duplicate-PR guard) exists to catch a DIFFERENT/stray PR
@@ -2075,7 +2139,7 @@ def run_gh_pr(
     if not known_pr_url:
         dup_num, dup_url = find_duplicate_pr(
             workdir, title=title, plan_name=plan_name, unit_index=unit.index,
-            identity=title_identity(unit_type, subject),
+            identity=title_identity(unit_type, subject, pr_format.title),
         )
         if dup_num is not None:
             return GhPrResult(
@@ -2084,9 +2148,6 @@ def run_gh_pr(
                 pr_url=dup_url, pr_num=dup_num, duplicate=True,
             )
 
-    # Both read before the summary: one dispatch writes the PR's sections
-    # and, with `pr.issue` on, the issue's.
-    pr_format = pr_template.for_repo(log_workdir)
     issue_link = config_file.resolve_pr_issue(config_file.load_project(log_workdir), config_file.load_global())
     issue_template = (
         pr_template.load_issue(log_workdir, unit_type) if issue_link is config_file.IssueLink.CREATE else None
@@ -2099,8 +2160,9 @@ def run_gh_pr(
             rundir=rundir, run_role_fn=run_role_fn,
             stage_name=stage_name, log_workdir=log_workdir,
             template=pr_format.pr, issue_template=issue_template, language=pr_format.language,
+            title_style=pr_format.title,
         )
-        llm_title = _title_from_summary(summary)
+        llm_title = _title_from_summary(summary, pr_format.title)
         if llm_title:
             title = llm_title
 
@@ -2109,8 +2171,8 @@ def run_gh_pr(
     if issue_link is config_file.IssueLink.CREATE:
         issue_num, issue_reason, issue_meta_reason = _unit_issue(
             workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, unit=unit, plan_name=plan_name,
-            title=title, summary=summary, identity=title_identity(unit_type, subject),
-            repair_attempts=dev_limits["pr_repair_attempts"], template=issue_template,
+            title=title, summary=summary, identity=title_identity(unit_type, subject, pr_format.title),
+            repair_attempts=dev_limits["pr_repair_attempts"], template=issue_template, title_style=pr_format.title,
         )
         if issue_num is None:
             return GhPrResult(passed=False, reason=issue_reason)
@@ -2276,11 +2338,12 @@ def run_gh_pr(
         actual_pr_title, actual_pr_body = title, body
     violations = validate_pr_meta(
         title=actual_pr_title, body=actual_pr_body, issue_num=issue_num, template=pr_format.pr,
+        title_style=pr_format.title,
     )
     if violations:
         repaired, repair_reason = repair_pr(
             workdir, pr_url=url, title=title, body=body, issue_num=issue_num,
-            max_attempts=dev_limits["pr_repair_attempts"], template=pr_format.pr,
+            max_attempts=dev_limits["pr_repair_attempts"], template=pr_format.pr, title_style=pr_format.title,
         )
         if not repaired:
             return GhPrResult(
@@ -2292,7 +2355,7 @@ def run_gh_pr(
         passed=True,
         reason=f"{pr_reason}; {issue_meta_reason}" if issue_meta_reason else pr_reason,
         pr_url=url, pr_num=pr_num, issue_num=issue_num, branch=branch,
-        title=title, body_lines=_squash_body_lines(summary, pr_format.pr),
+        title=title, body_lines=_squash_body_lines(summary, pr_format.pr), title_style=pr_format.title,
     )
 
 

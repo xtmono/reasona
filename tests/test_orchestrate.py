@@ -3623,6 +3623,41 @@ def test_a_sibling_tools_merged_pr_is_recognized_under_a_truncated_title():
     assert orchestrate._shipped_on_github(merged, unit, "testplan") == (5, "https://gh/pr/5")
 
 
+def test_a_merged_pr_is_matched_under_the_plain_title_style():
+    """Under `pr.title: plain` the unit's title is built without a type,
+    so a merged `Add caching` PR is this unit's, and a conventional lookup
+    of the same listing finds nothing."""
+    from reasona import config_file
+    from reasona.plan_compile import PRUnit
+
+    unit = PRUnit(index="1", title="add caching", files=[], depends_on=[])
+    merged = {"Add caching": [(5, "https://gh/pr/5", "## Plan reference\n\nplan `testplan` -- PR 1")]}
+
+    assert orchestrate._shipped_on_github(
+        merged, unit, "testplan", title_style=config_file.TitleStyle.PLAIN,
+    ) == (5, "https://gh/pr/5")
+    assert orchestrate._shipped_on_github(merged, unit, "testplan") == (None, None)
+
+
+def test_run_plan_reads_the_title_style_to_find_a_merged_pr(tmp_path, monkeypatch):
+    from reasona import gh_pr
+
+    repo = _repo(tmp_path)
+    with (repo / ".reasona" / "reasona.yml").open("a") as f:
+        f.write("pr:\n  title: plain\n")
+    reference = gh_pr.plan_unit_reference("testplan", "1")
+    monkeypatch.setattr(
+        gh_pr, "list_merged_pr_titles",
+        lambda workdir, **kw: {"Shared contract": [(5, "https://gh/pr/5", f"## Plan reference\n\n{reference}")]},
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=repo)
+
+    assert "pr-1" not in {c["stage_name"] for c in cycle_fn.calls}
+    assert {o.stage_name: o.status for o in result.outcomes}["pr-1"] == "shipped"
+
+
 def test_a_sibling_tools_merged_pr_for_another_unit_is_not_claimed():
     from reasona import gh_pr
     from reasona.plan_compile import PRUnit

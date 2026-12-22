@@ -436,6 +436,31 @@ def test_the_document_pr_and_issue_follow_the_repository_templates(repo, monkeyp
     assert [line[3:] for line in issues[0].splitlines() if line.startswith("## ")] == ["Background", "Proposal"]
 
 
+def test_the_document_pr_and_squash_title_follow_the_plain_title_style(repo, monkeypatch):
+    """Under `pr.title: plain` the document PR and its squash commit carry
+    the plan's subject alone, first letter upper-cased."""
+    cfg_dir = Path(repo) / ".reasona"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "reasona.yml").write_text("pr:\n  title: plain\n", encoding="utf-8")
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    real_build = final_phase.build_squash_message
+    opened: dict = {}
+    merged: list = []
+    _stub_gh(monkeypatch)
+    monkeypatch.setattr(final_phase, "build_squash_message", real_build)
+    monkeypatch.setattr(
+        final_phase, "create_pr", lambda *a, **k: opened.update(k) or ("https://github.com/o/r/pull/5", "PR created"),
+    )
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **kw: merged.append(m) or (True, "squash-merged"))
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True, result.reason
+    assert opened["title"] == "Sample plan title PRD author"
+    assert merged and merged[0].title == "Sample plan title PRD author"
+
+
 def test_the_merge_gets_the_pr_and_the_gh_review_wait(repo, monkeypatch):
     """A merge queue makes `squash_merge()` wait on GitHub CI for the
     merge group, so it asks the PR by number and waits as long as
@@ -4085,7 +4110,7 @@ def test_an_update_names_the_sections_it_revised_in_the_squash_body(repo, monkey
 
     bodies: list[str] = []
 
-    def _build_squash_message(*, unit_type, title, body_lines=None, fallback=None, plan_name=None):
+    def _build_squash_message(*, unit_type, title, body_lines=None, fallback=None, plan_name=None, style=None):
         bodies.append("\n".join(body_lines or []))
         return SquashMessage(title="docs: sample plan title PRD update", body=""), "ok"
 
@@ -4106,7 +4131,7 @@ def test_a_new_document_gets_no_revised_line(repo, monkeypatch):
     plan = _write_plan(repo)
     bodies: list[str] = []
 
-    def _build_squash_message(*, unit_type, title, body_lines=None, fallback=None, plan_name=None):
+    def _build_squash_message(*, unit_type, title, body_lines=None, fallback=None, plan_name=None, style=None):
         bodies.append("\n".join(body_lines or []))
         return SquashMessage(title="docs: sample plan title PRD author", body=""), "ok"
 

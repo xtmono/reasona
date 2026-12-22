@@ -1517,7 +1517,7 @@ def run_ship_plan(
     pr_format = pr_template.for_repo(repo_root)
     issue_template = pr_template.load_issue(repo_root, "docs")
     body = plan_doc_body.build(  # no issue yet; rebuilt below once one exists
-        context, issue_num=None, template=pr_format.pr, issue_template=issue_template,
+        context, issue_num=None, template=pr_format.pr, issue_template=issue_template, title_style=pr_format.title,
     )
 
     # Checked once the document is known shippable, so a malformed plan is
@@ -1895,7 +1895,7 @@ def run_ship_plan(
         # and the re-adopted PR's body is rewritten to close that new one.
         dup_issue, _dup_url = gh_pr_mod.find_duplicate_issue(
             worktree_dir, title=body.issue_title,
-            identity=gh_pr_mod.title_identity("docs", context.subject),
+            identity=gh_pr_mod.title_identity("docs", context.subject, pr_format.title),
         )
         if dup_issue is not None:
             issue_num, issue_reason = dup_issue, "issue already open"
@@ -1908,6 +1908,7 @@ def run_ship_plan(
     if issue_num is not None:
         body = plan_doc_body.build(  # `Closes #N` needs the real issue number
             context, issue_num=issue_num, template=pr_format.pr, issue_template=issue_template,
+            title_style=pr_format.title,
         )
 
     # --- branch rename: the legal name, now that the number exists ---------------
@@ -2011,11 +2012,12 @@ def run_ship_plan(
         actual_title, actual_body = body.pr_title, body.pr_body
     pr_violations = gh_pr_mod.validate_pr_meta(
         title=actual_title, body=actual_body, issue_num=issue_num, template=pr_format.pr,
+        title_style=pr_format.title,
     )
     if pr_violations:
         repaired, repair_reason = gh_pr_mod.repair_pr(
             worktree_dir, pr_url=pr_url, title=body.pr_title, body=body.pr_body, issue_num=issue_num,
-            max_attempts=dev_limits["pr_repair_attempts"], template=pr_format.pr,
+            max_attempts=dev_limits["pr_repair_attempts"], template=pr_format.pr, title_style=pr_format.title,
         )
         if not repaired:
             return _fail(
@@ -2195,8 +2197,11 @@ def run_ship_plan(
                 body_lines.append(
                     "Revised: " + ", ".join(plan_doc_body._neutralize_refs(t) for t in touched)
                 )
+        # A `plain` squash title is the PR's own, its first letter upper-cased.
+        plain = pr_format.title is config_file.TitleStyle.PLAIN
         msg, msg_reason = final_phase_mod.build_squash_message(
-            unit_type="docs", title=context.subject, body_lines=body_lines, plan_name=plan_name,
+            unit_type="docs", title=body.pr_title if plain else context.subject, body_lines=body_lines,
+            plan_name=plan_name, style=pr_format.title,
         )
         if msg is None:
             base_outcome.passed, base_outcome.reason = False, msg_reason

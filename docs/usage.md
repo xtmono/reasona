@@ -13,7 +13,7 @@ way to a merged PR is run-plan's own point: it opens a real PR (structural
 title/body validation+repair, then CI/bot watching with an auto-fix loop --
 see `docs/ARCHITECTURE.md` §3.12/§3.13; an issue per PR only with
 `pr: issue: true`; the body follows the repository's own PR template, written
-in `pr.language`, see [configuration](configuration.md)) and
+in `pr.language`, the title shaped by `pr.title`, see [configuration](configuration.md)) and
 squash-merges it once that settles
 -- both outward-facing, hard-to-undo actions on the target repo's real
 GitHub state, so opt OUT explicitly when that is not what you want:

@@ -12,6 +12,8 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from reasona.config_file import TitleStyle
+
 #: The Conventional Commits types this pipeline accepts, and the SINGLE
 #: authority for that set -- `reasona.gh_pr` imports it rather than keeping
 #: a second list.
@@ -31,6 +33,9 @@ _TITLE_RE = re.compile(
     r"^(?P<type>" + "|".join(sorted(CC_TYPES)) + r")"
     r"(?P<scope>\([\w./-]+\))?: (?P<subject>.+)$"
 )
+#: A Conventional Commits type opening a title -- what a `plain` title
+#: (`TitleStyle.PLAIN`) must not carry.
+_TYPE_PREFIX_RE = re.compile(r"^(" + "|".join(sorted(CC_TYPES)) + r")(\([^)]*\))?!?:")
 _FORBIDDEN_IN_TITLE = (
     re.compile(r"^#\d+"),           # no leading issue-number prefix
     re.compile(r"#\d+"),            # no closing-ref anywhere
@@ -276,14 +281,32 @@ def _wrap(text: str, first: str = "- ", cont: str = "  ") -> list[str]:
     return out
 
 
+def plain_title_ok(title: str) -> bool:
+    """Whether `title` has a `plain` title's shape: one non-empty line,
+    not opening with a lowercase letter or a Conventional Commits type."""
+    return bool(
+        title.strip() and "\n" not in title and not title[:1].islower() and not _TYPE_PREFIX_RE.match(title)
+    )
+
+
+def drop_type_prefix(title: str) -> str:
+    """`title` without a leading Conventional Commits type and the space
+    after it: `feat(parser): handle tabs` -> `handle tabs`."""
+    m = _TYPE_PREFIX_RE.match(title)
+    return title[m.end():].lstrip() if m else title
+
+
 def build(
     pr_type: str, subject: str, body_lines: list[str], plan_name: str | None = None,
+    style: TitleStyle = TitleStyle.CONVENTIONAL,
 ) -> SquashMessage:
     """The ONLY place a squash message is constructed.
 
-    Title MUST be `<type>: <subject>` with no `#NUM` prefix -- a PR-checking
-    bot in one target repository failed `#NUM type:` titles
-    non-deterministically.
+    Title is `<type>: <subject>` (`style` `CONVENTIONAL`), or the subject
+    alone (`PLAIN`, `pr_type` unused), taken as given: a subject that is no
+    plain title (`feat: x`, `add x`) is `guard()`'s `T1`, never rewritten.
+    Never a `#NUM` prefix -- a PR-checking bot in one target repository
+    failed `#NUM type:` titles non-deterministically.
 
     Body lines carrying a trailer (Co-Authored-By, Signed-off-by, ...) are
     dropped outright, and so is a line citing a unit number or `plan_name`'s
@@ -302,7 +325,7 @@ def build(
     deterministic fallback title takes over.
     """
     subject = mask_local_paths(subject.strip())
-    title = f"{pr_type}: {subject}"
+    title = subject if style is TitleStyle.PLAIN else f"{pr_type}: {subject}"
 
     wrapped: list[str] = []
     for raw in body_lines:
@@ -318,8 +341,13 @@ def build(
     return SquashMessage(title=title, body=body)
 
 
-def guard(msg: SquashMessage, plan_name: str | None = None) -> list[str]:
+def guard(
+    msg: SquashMessage, plan_name: str | None = None, style: TitleStyle = TitleStyle.CONVENTIONAL,
+) -> list[str]:
     """Re-derive validity independently of `build()`. Returns violation codes.
+
+    `style` is the title shape `T1` checks: `<type>(<scope>)?: <subject>`,
+    or a `plain` subject (`plain_title_ok()`).
 
     `plan_name`, when given, is this unit's own plan: naming it is `T4` in
     the title and `B5` in the body. Without it only a path is `B5`.
@@ -329,8 +357,9 @@ def guard(msg: SquashMessage, plan_name: str | None = None) -> list[str]:
     """
     violations: list[str] = []
 
-    m = _TITLE_RE.match(msg.title)
-    if not m:
+    if style is TitleStyle.PLAIN and not plain_title_ok(msg.title):
+        violations.append("T1: title is not a plain subject (one line, no type prefix, no lowercase start)")
+    if style is TitleStyle.CONVENTIONAL and not _TITLE_RE.match(msg.title):
         violations.append("T1: title does not match `<type>(<scope>)?: <subject>`")
     for pattern in _FORBIDDEN_IN_TITLE:
         if pattern.search(msg.title):

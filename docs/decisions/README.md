@@ -412,3 +412,4 @@ Start with these:
 | 3.396 | [An issue body uses the PR body's headings](3.396-an-issue-body-uses-the-pr-body-s-headings.md) |
 | 3.397 | [PR and issue bodies follow the repository's templates](3.397-pr-and-issue-bodies-follow-the-repository-templates.md) |
 | 3.398 | [No PR or issue body carries a task-list box](3.398-no-pr-or-issue-body-carries-a-task-list-box.md) |
+| 3.399 | [The PR title style is a setting](3.399-the-pr-title-style-is-a-setting.md) |

@@ -145,6 +145,10 @@ pr:
   # bodies and the squash commit body in: free text handed to the model
   # (`en`, `ko`, `Korean`, `ja`). Headings come from the template.
   language: en
+  # The PR title, which becomes the squash commit subject. conventional:
+  # `<type>: <subject>`, the type from the plan unit's `type:`. plain: the
+  # subject alone, first letter upper-cased (`Add rayon workspace dependency`).
+  title: conventional
   # The PR template, as a repository-relative path. Unset: the repository's
   # own pull_request_template.md (.github/, root, docs/), else the built-in
   # Changes / Why we need this / Test / Plan reference skeleton. A path that

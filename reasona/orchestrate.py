@@ -443,6 +443,7 @@ def _at_source_cap(
 def _match_unit_pr(
     pr_titles: dict[str, list[tuple[int, str, str]]], unit: PRUnit, plan_name: str,
     *, workdir: Path | None = None, pr_changed_files_fn=gh_pr.pr_changed_files,
+    title_style: config_file.TitleStyle = config_file.TitleStyle.CONVENTIONAL,
 ) -> tuple[int | None, str | None]:
     """Shared identity-matching core for `_shipped_on_github()` (against a
     MERGED listing) and `_open_pr_for_unit()` (against an OPEN one) --
@@ -504,12 +505,14 @@ def _match_unit_pr(
     threading it, or a test) skips this pass entirely -- returning the
     same `(None, None)` this function has always returned when nothing
     else matched, never a reason to fail differently.
+
+    `title_style` is `pr.title`: the title this unit's PR was built under.
     """
     unit_type, subject = gh_pr.resolve_type_subject(unit)
-    title = gh_pr.build_pr_title(unit_type, subject)
+    title = gh_pr.build_pr_title(unit_type, subject, title_style)
     reference = gh_pr.plan_unit_reference(plan_name, unit.index)
     none_reference = gh_pr.plan_unit_reference("none", unit.index)
-    identity = gh_pr.title_identity(unit_type, subject)
+    identity = gh_pr.title_identity(unit_type, subject, title_style)
     norm_title = " ".join(title.split())
     # Track which candidates came from the exact-key branch and which from
     # the TRUNCATED prefix branch (contract: widening the title key must
@@ -557,7 +560,7 @@ def _match_unit_pr(
 
 def _shipped_on_github(
     merged_pr_titles: dict[str, list[tuple[int, str, str]]], unit: PRUnit, plan_name: str,
-    *, workdir: Path | None = None,
+    *, workdir: Path | None = None, title_style: config_file.TitleStyle = config_file.TitleStyle.CONVENTIONAL,
 ) -> tuple[int | None, str | None]:
     """B-4: a lightweight fallback for `ledger.unit_status()` -- when the
     local ledger does not know a unit shipped (lost, cleared by
@@ -572,11 +575,12 @@ def _shipped_on_github(
     reference-only pass (its own `pr_changed_files()` corroboration call);
     omitted (a caller not yet threading it, or a test), this degrades to
     exactly the title-gated behavior this function has always had."""
-    return _match_unit_pr(merged_pr_titles, unit, plan_name, workdir=workdir)
+    return _match_unit_pr(merged_pr_titles, unit, plan_name, workdir=workdir, title_style=title_style)
 
 
 def _open_pr_for_unit(
     open_pr_titles: dict[str, list[tuple[int, str, str]]], unit: PRUnit, plan_name: str,
+    *, title_style: config_file.TitleStyle = config_file.TitleStyle.CONVENTIONAL,
 ) -> tuple[int | None, str | None]:
     """Same identity match as `_shipped_on_github()`, against an OPEN-PR
     listing (`gh_pr.list_open_pr_titles()`) instead of a merged one.
@@ -590,12 +594,13 @@ def _open_pr_for_unit(
     push/merge into" from "someone is looking at this" purely from a
     title/body identity match, so it never fetches or checks the branch
     out; it reports the match and lets a person decide."""
-    return _match_unit_pr(open_pr_titles, unit, plan_name)
+    return _match_unit_pr(open_pr_titles, unit, plan_name, title_style=title_style)
 
 
 def _open_pr_blocker(
     open_pr_titles: dict[str, list[tuple[int, str, str]]],
     workdir: Path, plan_name: str, up: UnitPlan,
+    *, title_style: config_file.TitleStyle = config_file.TitleStyle.CONVENTIONAL,
 ) -> UnitOutcome | None:
     """`UnitOutcome` for `run_plan()`'s per-unit scheduler to settle on
     when this unit has no local worktree (nothing on this machine to
@@ -605,7 +610,7 @@ def _open_pr_blocker(
     docstring for why this stops rather than resuming."""
     if worktree.unit_worktree_path(workdir, plan_name, up.stage_name).is_dir():
         return None
-    pr_num, pr_url = _open_pr_for_unit(open_pr_titles, up.unit, plan_name)
+    pr_num, pr_url = _open_pr_for_unit(open_pr_titles, up.unit, plan_name, title_style=title_style)
     if pr_num is None:
         return None
     return UnitOutcome(
@@ -693,9 +698,10 @@ def restart_units(
     # ONE `gh pr list` for the whole restart, the same batch discipline
     # `run_plan()` uses -- never one search per unit.
     open_pr_titles = open_pr_titles_fn(workdir)
+    title_style = config_file.resolve_pr_title(config_file.load_project(workdir), config_file.load_global())
     reset: list[str] = []
     for up in pending:
-        pr_num, pr_url = _open_pr_for_unit(open_pr_titles, up.unit, plan_name)
+        pr_num, pr_url = _open_pr_for_unit(open_pr_titles, up.unit, plan_name, title_style=title_style)
         if pr_num is not None:
             closed, detail = close_pr_fn(workdir, pr_num, comment=_RESTART_PR_COMMENT)
             console.report(up.stage_name, f"restart: PR #{pr_num} ({pr_url}) -- {detail}")
@@ -2206,6 +2212,8 @@ def _run_units_concurrently(
         config_file.RUN_PLAN, "shared_source_job", project_cfg=project_cfg, global_cfg=global_cfg,
     ))
     shared_source_exempt = config_file.shared_source_exempt(project_cfg, global_cfg)
+    # The title shape this repository's unit PRs carry, for finding them again.
+    title_style = config_file.resolve_pr_title(project_cfg, global_cfg)
 
     def _settle(up: UnitPlan, outcome: UnitOutcome) -> None:
         with lock:
@@ -2246,7 +2254,9 @@ def _run_units_concurrently(
         if (
             resolution_scope is not None and up.index not in resolution_scope
             and ledger.unit_status(workdir, plan_name, up.stage_name) != "shipped"
-            and _shipped_on_github(merged_pr_titles, up.unit, plan_name, workdir=workdir)[0] is None
+            and _shipped_on_github(
+                merged_pr_titles, up.unit, plan_name, workdir=workdir, title_style=title_style,
+            )[0] is None
         ):
             _settle(up, UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="stopped",
@@ -2318,14 +2328,16 @@ def _run_units_concurrently(
                 reason="resumed: already shipped in an earlier run of this plan",
             ))
             return True
-        gh_pr_num, gh_pr_url = _shipped_on_github(merged_pr_titles, up.unit, plan_name, workdir=workdir)
+        gh_pr_num, gh_pr_url = _shipped_on_github(
+            merged_pr_titles, up.unit, plan_name, workdir=workdir, title_style=title_style,
+        )
         if gh_pr_num is not None:
             _settle(up, UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="shipped",
                 reason=f"GitHub already shows PR #{gh_pr_num} merged for this unit ({gh_pr_url}) -- the ledger did not know",
             ))
             return True
-        blocker = _open_pr_blocker(open_pr_titles, workdir, plan_name, up)
+        blocker = _open_pr_blocker(open_pr_titles, workdir, plan_name, up, title_style=title_style)
         if blocker is not None:
             _settle(up, blocker)
             return True

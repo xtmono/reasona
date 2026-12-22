@@ -838,6 +838,7 @@ def sync_head_to_remote(workdir: Path) -> tuple[bool, str]:
 def build_squash_message(
     *, unit_type: str | None, title: str, body_lines: list[str] | None = None,
     fallback: tuple[str | None, str] | None = None, plan_name: str | None = None,
+    style: config_file.TitleStyle = config_file.TitleStyle.CONVENTIONAL,
 ) -> tuple[SquashMessage | None, str]:
     """Construct and independently re-check the squash message.
 
@@ -854,14 +855,17 @@ def build_squash_message(
     `plan_name` is the plan this message ships for: neither the title nor the
     body may name it (`squash.cites_plan()`).
 
+    `style` is `pr.title`: a `PLAIN` message's title is `title` alone, and
+    `unit_type` is unused.
+
     `PASS_WITH_NOTES` is the third body outcome: every violation is in
     `squash.RECORD_ONLY`, so the body merges as built and the codes are carried
     out in the returned reason instead. `B8` (a bullet ending in a declarative
     verb) is the code that needs it -- `squash.classify` has the argument for
     why a verb ending must not cost the whole body.
     """
-    msg = squash.build(unit_type or "feat", title, body_lines or [], plan_name=plan_name)
-    violations = squash.guard(msg, plan_name=plan_name)
+    msg = squash.build(unit_type or "feat", title, body_lines or [], plan_name=plan_name, style=style)
+    violations = squash.guard(msg, plan_name=plan_name, style=style)
     verdict = squash.classify(violations)
     if verdict == "FAIL" and fallback is not None:
         # A `T#` here is the ONE violation with nothing downstream to repair it:
@@ -878,8 +882,8 @@ def build_squash_message(
         # loop; if it fails too, the block stands and says so.
         fb_type, fb_title = fallback
         if (fb_type, fb_title) != (unit_type, title):
-            fb_msg = squash.build(fb_type or "feat", fb_title, body_lines or [], plan_name=plan_name)
-            fb_violations = squash.guard(fb_msg, plan_name=plan_name)
+            fb_msg = squash.build(fb_type or "feat", fb_title, body_lines or [], plan_name=plan_name, style=style)
+            fb_violations = squash.guard(fb_msg, plan_name=plan_name, style=style)
             if squash.classify(fb_violations) != "FAIL":
                 msg, violations = fb_msg, fb_violations
                 verdict = squash.classify(fb_violations)
@@ -1446,6 +1450,7 @@ def _apply_description_fix(
     workdir: Path, raw_output: str, *, pr_url: str, current: tuple[str, str] | None,
     findings: list[Finding], issue_link: config_file.IssueLink, plan_name: str | None = None,
     template: pr_template.BodyTemplate = pr_template.DEFAULT_PR,
+    title_style: config_file.TitleStyle = config_file.TitleStyle.CONVENTIONAL,
 ) -> tuple[str, str] | None:
     """Write the PR description correction `raw_output` carries, if it
     carries one: one of `_DESC_APPLIED`/`_DESC_REJECTED`/`_DESC_UNSAFE`/
@@ -1481,7 +1486,8 @@ def _apply_description_fix(
       agree with. With `NONE` the PR closes no issue and nothing is
       resolved, whatever the branch is named;
     - `validate_pr_meta()` on the pair itself, against `template` -- the
-      repository's PR template, whose headings the block instruction named;
+      repository's PR template, whose headings the block instruction named
+      -- and `title_style` (`pr.title`), the title shape it named;
     - a baseline at all: `current` is `None` when this cycle could not read
       the PR, and a write with nothing to compare or restore to is one
       nothing can undo;
@@ -1532,14 +1538,17 @@ def _apply_description_fix(
         if issue_num is None:
             return _DESC_REJECTED, "no issue number resolved from this unit's checked-out branch"
 
-    violations = gh_pr.validate_pr_meta(title=title, body=body, issue_num=issue_num, template=template)
+    violations = gh_pr.validate_pr_meta(
+        title=title, body=body, issue_num=issue_num, template=template, title_style=title_style,
+    )
     if violations:
         # Named as the conditions themselves, not as `P4, P9`: this reason
         # is read by the same role the block instruction is written for,
         # and `describe_pr_meta()` is where both get their wording.
         return _DESC_REJECTED, (
             "the corrected title/body does not satisfy the PR-format checks this orchestrator "
-            f"applies before writing -- {gh_pr.describe_pr_meta(violations, template=template)}"
+            f"applies before writing -- "
+            f"{gh_pr.describe_pr_meta(violations, template=template, title_style=title_style)}"
         )
 
     # No baseline, no write. `current` is `None` when this cycle's own
@@ -1578,7 +1587,7 @@ def _apply_description_fix(
     owned: list[tuple[str, str]] = []
     applied, reason = gh_pr.repair_pr(
         workdir, pr_url=pr_url, title=title, body=body, issue_num=issue_num, expected=current,
-        owned=owned, template=template,
+        owned=owned, template=template, title_style=title_style,
     )
     if applied:
         return _DESC_APPLIED, reason
@@ -3127,7 +3136,7 @@ def run_final_audit(
         # write. With `pr.issue` off the PR closes nothing and no number is
         # needed.
         issue_link = config_file.resolve_pr_issue(config_file.load_project(log_workdir), config_file.load_global())
-        # The template and language the PR was opened under, read again
+        # The template, language and title style the PR was opened under, read again
         # each cycle like `issue_link`: the block instruction names the
         # headings, and the write is checked against the same ones. Without
         # a PR there is no block to ask for.
@@ -3296,7 +3305,7 @@ def run_final_audit(
             outcome = _apply_description_fix(
                 workdir, raw_text, pr_url=pr_url, current=pre_fix_pair,
                 findings=result.review_result.must_fix, issue_link=issue_link, plan_name=plan_name,
-                template=pr_format.pr,
+                template=pr_format.pr, title_style=pr_format.title,
             )
             if outcome is not None and outcome[0] == _DESC_IGNORED:
                 console.report(
@@ -4496,9 +4505,13 @@ def run_final_stage(
         # re-prepends a type prefix itself) -- split it back apart here so
         # the squash-merge commit that lands on the default branch carries
         # the exact same type+subject the PR does, not the plan's own
-        # possibly-stale `unit_type`/`pr_title` pair.
+        # possibly-stale `unit_type`/`pr_title` pair. A `plain` title
+        # (`pr.title`) is the subject whole -- a colon in it is its own.
+        title_style = gh_pr_result.title_style
         squash_type, squash_subject = unit_type, pr_title
-        if gh_pr_result.title and ":" in gh_pr_result.title:
+        if title_style is config_file.TitleStyle.PLAIN:
+            squash_subject = gh_pr_result.title or pr_title
+        elif gh_pr_result.title and ":" in gh_pr_result.title:
             _t, _, _s = gh_pr_result.title.partition(":")
             if _s.strip():
                 squash_type, squash_subject = _t.strip(), _s.strip()
@@ -4510,12 +4523,15 @@ def run_final_stage(
         # raw `pr_title` (UnitPlan.title) can be > _TITLE_WIDTH_LIMIT, so
         # ship it through `gh_pr.build_pr_title()` which truncates at a
         # word boundary before it ever reaches `squash.build()`.
-        _fallback_title = gh_pr.build_pr_title(unit_type, pr_title)
+        _fallback_title = gh_pr.build_pr_title(unit_type, pr_title, title_style)
         _ft, _, _fs = _fallback_title.partition(":")
-        _fallback: tuple[str | None, str] = (_ft.strip(), _fs.strip()) if _fs.strip() else (unit_type, pr_title)
+        _fallback: tuple[str | None, str] = (
+            (unit_type, _fallback_title) if title_style is config_file.TitleStyle.PLAIN
+            else (_ft.strip(), _fs.strip()) if _fs.strip() else (unit_type, pr_title)
+        )
         msg, msg_reason = build_squash_message(
             unit_type=squash_type, title=squash_subject, body_lines=gh_pr_result.body_lines,
-            fallback=_fallback, plan_name=plan_name,
+            fallback=_fallback, plan_name=plan_name, style=title_style,
         )
         if msg is None:
             return _blocked(msg_reason, pr_url=url, final_audit=audit,

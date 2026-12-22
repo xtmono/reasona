@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from reasona.config_file import IssueLink
+from reasona.config_file import IssueLink, TitleStyle
 from reasona.pr_template import DEFAULT_FORMAT, PrFormat
 from reasona.finding_adapter import DispositionBasis
 from reasona.plan_compile import is_source
@@ -27,15 +27,23 @@ from reasona.squash import CC_TYPES
 #: The conventional-commit types a PR title may open with, rendered for the
 #: `PR-DESCRIPTION-FIX` block instruction. `squash.CC_TYPES` is the one
 #: definition (`gh_pr._TITLE_CC_RE` builds its own pattern from the same
-#: set), and `reasona.squash` imports no `reasona` module of its own, so a
-#: leaf prompt module can read it without a cycle -- which a copy of the
-#: twelve spellings here could not have stayed in step with.
+#: set), and `reasona.squash` imports only `reasona.config_file`, which this
+#: module imports too, so a leaf prompt module can read it without a cycle
+#: -- which a copy of the twelve spellings here could not have stayed in
+#: step with.
 _CC_TYPE_LIST = ", ".join(f"`{t}`" for t in sorted(CC_TYPES))
 
 #: `gh_pr._TITLE_WIDTH_LIMIT`, which `validate_pr_meta()`'s own P10 tests
 #: with `>`, so exactly this many columns passes. Repeated rather than
 #: imported for the cycle reason given at its use below.
 _PR_TITLE_COLUMNS = 100
+
+
+def _title_shape(style: TitleStyle) -> str:
+    """The `PR-DESCRIPTION-FIX` title line's shape for `pr.title`."""
+    if style is TitleStyle.PLAIN:
+        return "holding the subject alone with no type prefix, opening with a capital letter"
+    return f"of the form `<type>: <subject>` ({_CC_TYPE_LIST})"
 
 
 def _ci_line(ci_command: str | None) -> str:
@@ -500,7 +508,7 @@ def fix_task(
             "finding stays open and you are told why on the next cycle. Return the WHOLE "
             "title and the WHOLE body, edited only where the finding asked, so that:",
             "",
-            f"- the title stays one line of the form `<type>: <subject>` ({_CC_TYPE_LIST}), "
+            f"- the title stays one line {_title_shape(pr_format.title)}, "
             "carries no `#<number>` prefix, does not end in a period, and is no wider than "
             f"{_PR_TITLE_COLUMNS} display columns;",
             # The width above is `gh_pr._TITLE_WIDTH_LIMIT`, which cannot be

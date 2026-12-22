@@ -34,6 +34,17 @@ def test_issue_title_identical_to_pr_title():
     assert body.issue_title == body.pr_title
 
 
+def test_the_titles_follow_the_title_style():
+    from reasona.config_file import TitleStyle
+
+    plain = build(_context(subject="sample plan title"), issue_num=42, title_style=TitleStyle.PLAIN)
+    assert plain.pr_title == plain.issue_title == "Sample plan title"
+    assert gh_pr.validate_pr_meta(
+        title=plain.pr_title, body=plain.pr_body, issue_num=42, title_style=TitleStyle.PLAIN,
+    ) == []
+    assert build(_context(subject="sample plan title"), issue_num=42).pr_title == "docs: sample plan title"
+
+
 def test_output_passes_validate_pr_meta_with_zero_violations():
     body = build(_context(), issue_num=42)
     assert gh_pr.validate_pr_meta(title=body.pr_title, body=body.pr_body, issue_num=42) == []

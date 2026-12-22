@@ -211,11 +211,39 @@ def test_build_pr_title_strips_a_period_run_subject_to_empty():
     assert gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1) == ["P2"]
 
 
+PLAIN = config_file.TitleStyle.PLAIN
+
+
+def test_build_pr_title_plain_is_the_subject_alone_upper_cased():
+    assert gh_pr.build_pr_title("fix", "handle tabs in the parser.", PLAIN) == "Handle tabs in the parser"
+    assert gh_pr.build_pr_title("feat", "#12 파서의 탭 처리", PLAIN) == "파서의 탭 처리"
+    # The default is unchanged.
+    assert gh_pr.build_pr_title("fix", "handle tabs in the parser.") == "fix: handle tabs in the parser"
+
+
+def test_build_pr_title_plain_spends_the_whole_width_on_the_subject():
+    subject = " ".join(["word"] * 30)
+    title = gh_pr.build_pr_title("feat", subject, PLAIN)
+    assert len(title) == 99 and title.startswith("Word word")
+    assert gh_pr.title_identity("feat", subject, PLAIN) is gh_pr.TitleIdentity.TRUNCATED
+    assert gh_pr.title_identity("feat", "short one", PLAIN) is gh_pr.TitleIdentity.UNIQUE
+
+
 # --- _title_from_summary (LLM-proposed title, sanitized via build_pr_title) ---
 
 def test_title_from_summary_splits_and_sanitizes_the_llm_title():
     summary = gh_pr.PrSummary(title="fix: correct the thing.", texts={})
     assert gh_pr._title_from_summary(summary) == "fix: correct the thing"  # trailing period stripped
+
+
+def test_title_from_summary_plain_keeps_the_line_and_drops_a_type_prefix():
+    plain = lambda t: gh_pr._title_from_summary(gh_pr.PrSummary(title=t, texts={}), PLAIN)  # noqa: E731
+    assert plain("Fix the parser: handle tabs.") == "Fix the parser: handle tabs"
+    assert plain("feat(parser): handle tabs") == "Handle tabs"
+    assert plain("feat: ...") is None
+    assert plain("  ") is None
+    # Conventional still splits at the first colon.
+    assert gh_pr._title_from_summary(gh_pr.PrSummary(title="fix: x", texts={})) == "fix: x"
 
 
 def test_title_from_summary_normalizes_a_multi_line_llm_title():
@@ -3449,6 +3477,29 @@ def test_issue_body_fallback_cites_no_plan_or_unit_number():
 
 # --- validate_issue_meta (I1-I2) / repair_issue --------------------------------
 
+@pytest.mark.parametrize("title, plain_ok, conventional_ok", [
+    ("Handle tabs in the parser", True, False),
+    ("파서의 탭 처리", True, False),
+    ("feat: handle tabs", False, True),
+    ("handle tabs", False, False),
+    ("Handle tabs\nin the parser", False, False),
+])
+def test_the_title_shape_check_follows_the_title_style(title, plain_ok, conventional_ok):
+    body, issue_body = _valid_body(), _valid_issue_body()
+    pr_plain = gh_pr.validate_pr_meta(title=title, body=body, issue_num=1, title_style=PLAIN)
+    assert ("P2" not in pr_plain) is plain_ok
+    assert ("P2" not in gh_pr.validate_pr_meta(title=title, body=body, issue_num=1)) is conventional_ok
+    issue_plain = gh_pr.validate_issue_meta(title=title, body=issue_body, title_style=PLAIN)
+    assert ("I1" not in issue_plain) is plain_ok
+    assert ("I1" not in gh_pr.validate_issue_meta(title=title, body=issue_body)) is conventional_ok
+
+
+def test_describe_pr_meta_names_the_title_style():
+    assert "`<type>: <subject>`" in gh_pr.describe_pr_meta(["P2"])
+    plain = gh_pr.describe_pr_meta(["P2"], title_style=PLAIN)
+    assert "`<type>: <subject>`" not in plain and "no type prefix" in plain
+
+
 def test_validate_issue_meta_clean_body():
     from reasona.gh_pr import build_issue_body
     body = build_issue_body(plan_name="p", unit=_unit(), summary=None)
@@ -3767,7 +3818,7 @@ def test_the_pr_summary_dispatch_reads_the_top_level_repo_s_limits(tmp_path, mon
         write_result_log(log_path, "TITLE: x\n")
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
-    def stop(_summary):
+    def stop(_summary, _style):
         raise _StopAfterSummary
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake)
@@ -3898,6 +3949,20 @@ def test_pr_summary_prompt_carries_the_template_sections_and_the_language():
     assert "- [ ] `make check` 통과" in prompt
     assert "<!--" not in prompt
     assert "in this language: Korean" in prompt
+
+
+def test_pr_summary_prompt_asks_for_the_title_style():
+    sections = gh_pr._summary_sections(pr_template.DEFAULT_PR, None)
+    conventional = gh_pr._pr_summary_prompt(
+        unit=UNIT, plan_name="p", cc_types=frozenset({"feat", "fix"}), sections=sections, language="en",
+    )
+    plain = gh_pr._pr_summary_prompt(
+        unit=UNIT, plan_name="p", cc_types=frozenset({"feat", "fix"}), sections=sections, language="en",
+        title_style=PLAIN,
+    )
+    assert "Conventional Commits" in conventional and "Keep the `type:` prefix" in conventional
+    assert "Conventional Commits" not in plain and "`type:`" not in plain
+    assert "no type prefix" in plain and "imperative" in plain
 
 
 def test_pr_summary_prompt_names_each_issue_only_section_once():

@@ -20,6 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from reasona import gh_pr
+from reasona.config_file import TitleStyle
 from reasona.plan_doc import PlanDocContext
 from reasona.pr_template import DEFAULT_ISSUE, DEFAULT_PR, BodyTemplate, Fill, render
 
@@ -556,6 +557,7 @@ def revised_sections(doc_text: str, changed_lines: set[int]) -> list[str]:
 def build(
     context: PlanDocContext, *, issue_num: int | None,
     template: BodyTemplate = DEFAULT_PR, issue_template: BodyTemplate = DEFAULT_ISSUE,
+    title_style: TitleStyle = TitleStyle.CONVENTIONAL,
 ) -> PlanDocBody:
     """`context` in, four strings out. Title assembly reuses
     `gh_pr.build_pr_title()` so the PR title, the issue title and the
@@ -564,13 +566,14 @@ def build(
     subject, so this call only re-sanitizes and re-derives width, never
     picks a different subject. `issue_num` `None` -- no issue yet, or none
     at all with `pr.issue` off -- ends the PR body at its last section.
+    `title_style` is `pr.title`: `docs: <subject>`, or the subject alone.
 
     The bodies follow the repository's templates (`pr_template.load_pr()`,
     `load_issue()`), the built-in skeletons without them. The document's
     unit titles, background and gate results fill the sections named like
     the default ones (`pr_template.Fill`); without a model, any other
     section says `(none)`."""
-    pr_title = gh_pr.build_pr_title("docs", context.subject)
+    pr_title = gh_pr.build_pr_title("docs", context.subject, title_style)
     issue_title = pr_title
 
     fallback = {

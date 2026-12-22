@@ -1,5 +1,6 @@
 import pytest
 
+from reasona.config_file import TitleStyle
 from reasona.squash import SquashMessage, build, classify, guard, scrub
 
 
@@ -7,6 +8,25 @@ def test_clean_title_passes():
     msg = build("feat", "add JWT rotation", ["body line one"])
     assert msg.title == "feat: add JWT rotation"
     assert classify(guard(msg)) == "PASS"
+
+
+def test_a_plain_title_is_the_subject_alone():
+    msg = build("feat", "Add JWT rotation", ["body line one"], style=TitleStyle.PLAIN)
+    assert msg.title == "Add JWT rotation"
+    assert build("feat", "add JWT rotation", [], style=TitleStyle.PLAIN).title == "add JWT rotation"
+    assert classify(guard(msg, style=TitleStyle.PLAIN)) == "PASS"
+    assert classify(guard(SquashMessage("JWT 회전 추가", ""), style=TitleStyle.PLAIN)) == "PASS"
+
+
+@pytest.mark.parametrize("title", ["feat: add JWT rotation", "fix(auth): add JWT rotation", "add JWT rotation", ""])
+def test_a_plain_title_with_a_type_or_a_lowercase_start_fails_t1(title):
+    v = guard(SquashMessage(title, ""), style=TitleStyle.PLAIN)
+    assert any(c.startswith("T1") for c in v)
+
+
+def test_a_conventional_guard_fails_a_plain_title():
+    v = guard(SquashMessage("Add JWT rotation", ""))
+    assert any(c.startswith("T1") for c in v)
 
 
 def test_issue_number_prefix_is_title_violation():

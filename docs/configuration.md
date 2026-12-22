@@ -291,7 +291,7 @@ the same for the plan document's PR.
 
 See docs/ARCHITECTURE.md §3.395.
 
-### PR and issue format (`pr: template:`, `pr: language:`)
+### PR and issue format (`pr: template:`, `pr: language:`, `pr: title:`)
 
 A PR that `run-plan` or `ship-plan` opens follows the target repository's own PR template. Without
 one, the body has four sections: `## Changes`, `## Why we need this`, `## Test`, `## Plan reference`.
@@ -301,6 +301,7 @@ one, the body has four sections: `## Changes`, `## Why we need this`, `## Test`,
 pr:
   language: ko                                    # default: en
   template: .github/PULL_REQUEST_TEMPLATE/reasona.md   # default: discovered, see below
+  title: plain                                    # default: conventional
 ```
 
 The PR template is read from the repository's base checkout, in this order:
@@ -357,9 +358,23 @@ the dev roles write are not covered: the target repository's own guide governs t
 dispatches no model for its document PR, so its text is the deterministic fallback in any language
 setting.
 
-Both keys are read from the files only. The project file wins over the global one.
+`pr.title` is the shape of the PR title, which is also the squash commit subject and the issue title:
 
-See docs/ARCHITECTURE.md §3.397.
+| Value | Title | Example |
+|---|---|---|
+| `conventional` (default) | `<type>: <subject>`, the type from the plan unit's `type:` | `feat: add rayon workspace dependency` |
+| `plain` | The subject alone, its first letter upper-cased, in the imperative | `Add rayon workspace dependency` |
+
+Both shapes carry no `#N` prefix, end in no period and fit in 100 display columns. `validate_pr_meta()`
+checks the shape as `P2`, `validate_issue_meta()` as `I1`, and the squash guard as `T1`. Under `plain`,
+a title opening with a lowercase letter or a type prefix (`feat:`) fails those checks; a `type:` the
+model writes anyway is dropped before the PR opens. The document PR of `ship-plan` follows the same
+setting (`docs: <subject>`, or the subject alone). Any other value stops the command with an error
+naming the file.
+
+All three keys are read from the files only. The project file wins over the global one.
+
+See docs/ARCHITECTURE.md §3.397 and §3.399.
 
 ## Run options
 

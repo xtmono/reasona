@@ -1145,6 +1145,24 @@ def test_pr_template_rejects_anything_but_a_repository_relative_path(value):
         config_file.resolve_pr_template({"pr": {"template": value}}, {})
 
 
+def test_pr_title_is_conventional_without_the_key():
+    assert config_file.resolve_pr_title({}, {}) is config_file.TitleStyle.CONVENTIONAL
+    assert config_file.resolve_pr_title({"pr": {"issue": True}}, {}) is config_file.TitleStyle.CONVENTIONAL
+
+
+def test_pr_title_project_value_wins_over_the_global_one():
+    assert config_file.resolve_pr_title(
+        {"pr": {"title": "plain"}}, {"pr": {"title": "conventional"}},
+    ) is config_file.TitleStyle.PLAIN
+    assert config_file.resolve_pr_title({}, {"pr": {"title": "plain"}}) is config_file.TitleStyle.PLAIN
+
+
+@pytest.mark.parametrize("value", ["", "Plain", "cc", None, True, ["plain"]])
+def test_pr_title_rejects_anything_but_its_two_values(value):
+    with pytest.raises(config_file.ConfigError, match=r"global reasona\.yml: pr\.title"):
+        config_file.resolve_pr_title({}, {"pr": {"title": value}})
+
+
 def test_the_example_states_the_pr_language_default():
     import yaml
 
@@ -1154,3 +1172,4 @@ def test_the_example_states_the_pr_language_default():
     assert "language" in example["pr"]
     assert config_file.resolve_pr_language(example, {}) == config_file.resolve_pr_language({}, {})
     assert config_file.resolve_pr_template(example, {}) is None
+    assert config_file.resolve_pr_title(example, {}) is config_file.resolve_pr_title({}, {})

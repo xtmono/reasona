@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from reasona import ci_gate  # noqa: F401
-from reasona import final_phase, gh_pr, gh_review, recurrence_judge
+from reasona import config_file, final_phase, gh_pr, gh_review, recurrence_judge
 from reasona.cycle_gate import (
     FINAL_CONVERGENCE_WINDOW,
     MAX_ESCALATIONS,
@@ -105,6 +105,22 @@ def test_message_is_built_and_independently_guarded():
     msg, reason = build_squash_message(unit_type="feat", title="add subtract()")
     assert msg.title == "feat: add subtract()"
     assert reason == "ok"
+
+
+def test_a_plain_message_is_the_subject_alone():
+    msg, reason = build_squash_message(
+        unit_type="feat", title="Fix the parser: handle tabs", style=config_file.TitleStyle.PLAIN,
+    )
+    assert msg.title == "Fix the parser: handle tabs"
+    assert reason == "ok"
+
+
+def test_a_plain_title_the_guard_refuses_falls_back_to_the_built_one():
+    msg, reason = build_squash_message(
+        unit_type="feat", title="feat: handle tabs", fallback=("feat", "Handle tabs"),
+        style=config_file.TitleStyle.PLAIN,
+    )
+    assert msg.title == "Handle tabs"
 
 
 def test_a_title_violation_blocks_rather_than_being_repaired():
@@ -661,6 +677,38 @@ def test_a_description_fix_block_following_the_template_is_written(tmp_path, rus
         tmp_path, monkeypatch, issue_branch=False, block=_description_fix_block(tmp_path, body=_TEMPLATED_BODY),
     )
     assert calls and calls[0] == ("Summary", "Risk", "Plan reference")
+
+
+def test_a_description_fix_block_is_held_to_the_plain_title_style(tmp_path, rust_dev_prompts, monkeypatch):
+    """Under `pr.title: plain` the block instruction asks for the subject
+    alone, a `type:` title is refused naming that rule, and a plain one is
+    written with the style handed to `repair_pr()`."""
+    (tmp_path / ".reasona" / "reasona.yml").write_text("pr:\n  title: plain\n", encoding="utf-8")
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("repair_pr must not be called"))
+    fix_prompts, _dev = _failing_apply_run(
+        tmp_path, monkeypatch, issue_branch=False,
+        block=_description_fix_block(tmp_path, title="fix: corrected title", body=_ISSUELESS_BODY),
+    )
+    assert "the subject alone with no type prefix" in fix_prompts[0]
+    assert "`<type>: <subject>`" not in fix_prompts[0]
+    assert "no type prefix, opening with a capital letter" in fix_prompts[1].split("was NOT applied", 1)[1]
+
+
+
+def test_a_plain_description_fix_block_is_written_under_the_plain_title_style(tmp_path, rust_dev_prompts, monkeypatch):
+    (tmp_path / ".reasona" / "reasona.yml").write_text("pr:\n  title: plain\n", encoding="utf-8")
+    calls = []
+
+    def _repair_pr(workdir, *, pr_url, title, body, issue_num, title_style, **kw):
+        calls.append((title, title_style))
+        return True, "repaired after 1 attempt(s)"
+
+    monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
+    _failing_apply_run(
+        tmp_path, monkeypatch, issue_branch=False,
+        block=_description_fix_block(tmp_path, title="Correct the title", body=_ISSUELESS_BODY),
+    )
+    assert calls and calls[0] == ("Correct the title", config_file.TitleStyle.PLAIN)
 
 
 _PLAN = "66-3-retired-history-comment-cleanup-plan"
@@ -3253,7 +3301,7 @@ def _stub(monkeypatch, *, gh=None, sync=(True, "ok"), up=(True, "ok"),
           pr=("https://gh/pr/1", "PR created"), merged=(True, "squash-merged"),
           gh_pr_passed=True, gh_pr_reason="ok", gh_review_passed=True, gh_review_reason="ok",
           gh_pr_title=None, gh_pr_body_lines=None, merge_state="CLEAN", head_sync=(True, "ok"),
-          real_audit=False):
+          real_audit=False, gh_pr_title_style=config_file.TitleStyle.CONVENTIONAL):
     monkeypatch.setattr(final_phase, "gh_available", lambda w: gh)
     # Every unit now gets its whole-PR audits; a test about something else
     # gets them clean, and only one that exercises the audit asks for it.
@@ -3288,7 +3336,7 @@ def _stub(monkeypatch, *, gh=None, sync=(True, "ok"), up=(True, "ok"),
         lambda **kw: gh_pr.GhPrResult(
             passed=gh_pr_passed, reason=gh_pr_reason,
             pr_url=pr[0] if gh_pr_passed else None, pr_num=1, issue_num=1, branch="issue/1-x",
-            title=gh_pr_title, body_lines=gh_pr_body_lines,
+            title=gh_pr_title, body_lines=gh_pr_body_lines, title_style=gh_pr_title_style,
         ),
     )
     monkeypatch.setattr(
@@ -3878,6 +3926,22 @@ def test_squash_message_uses_the_llm_generated_pr_title_when_available(tmp_path,
     r = _tail(tmp_path, merge=True)
     assert r.status == MERGED
     assert r.squash_message.title == "fix: correct the actual bug"
+
+
+def test_a_plain_pr_title_reaches_the_squash_message_whole(tmp_path, monkeypatch):
+    """Under `pr.title: plain` the PR's title is the squash subject as it
+    stands: its colon is part of the subject, not a type separator."""
+    _stub(monkeypatch, gh_pr_title="Fix the parser: handle tabs", gh_pr_title_style=config_file.TitleStyle.PLAIN)
+    r = _tail(tmp_path, merge=True)
+    assert r.status == MERGED
+    assert r.squash_message.title == "Fix the parser: handle tabs"
+
+
+def test_a_plain_unit_without_a_pr_title_squashes_under_the_built_plain_title(tmp_path, monkeypatch):
+    _stub(monkeypatch, gh_pr_title_style=config_file.TitleStyle.PLAIN)
+    r = _tail(tmp_path, merge=True)
+    assert r.status == MERGED
+    assert r.squash_message.title == "Add subtract()"
 
 
 def test_squash_message_uses_the_llm_generated_pr_body_when_available(tmp_path, monkeypatch):

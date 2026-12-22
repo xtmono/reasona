@@ -81,7 +81,6 @@ def test_parse_keeps_html_comments_as_guidance_and_never_as_output():
     assert "무엇을 변경하였는가" in changes.guidance
     for section in template.sections:
         assert "<!--" not in section.guidance and "-->" not in section.guidance
-        assert not any("<!--" in line for line in section.checklist)
 
 
 def test_parse_drops_what_stands_above_the_first_section():
@@ -93,25 +92,24 @@ def test_parse_drops_what_stands_above_the_first_section():
     assert "형식을 같게 유지한다" not in every
 
 
-def test_parse_keeps_checklists_unticked_with_their_continuation_lines():
+def test_parse_reads_checklists_as_guidance_with_their_continuation_lines():
+    """A checklist item asks a person to confirm something: the model reads
+    it like any guidance, and no body carries it."""
     template = pr_template.parse(KOREAN_PR_TEMPLATE)
-    assert _section(template, "Test").checklist == (
+    assert _section(template, "Test").guidance.splitlines()[-2:] == [
         "- [ ] `make check` 통과",
-        "- [ ] 양성·음성 시험을 함께 추가하거나 갱신하였다",
-    )
-    assert _section(template, "Checklist").checklist == (
-        "- [ ] PR 제목이 Conventional Commits 형식이다",
-        "- [ ] 로컬 경로를 남기지 않았고, 플랜 이름은",
-        "  `## Plan reference` 에만 기재하였다",
-    )
-    assert _section(template, "Changes").checklist == ()
+        "- [x] 양성·음성 시험을 함께 추가하거나 갱신하였다",
+    ]
+    checklist = _section(template, "Checklist").guidance
+    assert "- [ ] PR 제목이 Conventional Commits 형식이다" in checklist
+    assert "`## Plan reference` 에만 기재하였다" in checklist
+    assert "[ ]" not in _section(template, "Changes").guidance
 
 
 def test_parse_drops_the_closing_reference_placeholder():
     template = pr_template.parse(KOREAN_PR_TEMPLATE)
     for section in template.sections:
         assert "Closes" not in section.guidance
-        assert not any("Closes" in line for line in section.checklist)
 
 
 def test_parse_reads_no_heading_inside_a_comment_or_a_fence():
@@ -162,10 +160,30 @@ def test_the_default_pr_template_is_the_four_fixed_sections():
 # --- render ----------------------------------------------------------------------
 
 
-def test_render_puts_the_checklist_under_the_written_text_unticked():
-    template = pr_template.parse("## Test\n\n- [x] ran it\n")
+def test_render_carries_no_template_checklist():
+    """A box reasona leaves unticked reads as a check nobody ran: GitHub
+    counted 13 open tasks on PRs whose CI had passed."""
+    template = pr_template.parse("## Test\n\n- [x] ran it\n\n## Checklist\n\n- [ ] done\n")
     body = pr_template.render(template, written={"test": "ran pytest"}, fallback={}, closes=None)
-    assert body == "## Test\n\nran pytest\n\n- [ ] ran it"
+    assert body == "## Test\n\nran pytest\n\n## Checklist\n\n(none)"
+
+
+def test_render_turns_every_task_list_box_into_a_plain_bullet():
+    template = pr_template.parse("## Summary\n\n## Test\n")
+    body = pr_template.render(
+        template, written={"test": "- [x] `make ci` passed\n  on 3.12\n* [ ] lint"},
+        fallback={Fill.CHANGES: "**Items**:\n- [ ] add `x()`"}, closes=None,
+    )
+    assert body == (
+        "## Summary\n\n**Items**:\n- add `x()`\n\n## Test\n\n- `make ci` passed\n  on 3.12\n* lint"
+    )
+
+
+def test_render_leaves_brackets_that_are_no_task_list_box():
+    template = pr_template.parse("## Test\n")
+    text = "a [x] mark mid-line\n[ ] not a list item\n- [link](x) and `- [ ]` quoted"
+    body = pr_template.render(template, written={"test": text}, fallback={}, closes=None)
+    assert body == f"## Test\n\n{text}"
 
 
 def test_render_falls_back_by_fill_and_to_none():
@@ -175,7 +193,7 @@ def test_render_falls_back_by_fill_and_to_none():
         fallback={Fill.CHANGES: "the plan's section", Fill.REFERENCE: "plan `p` -- PR 1"}, closes=4,
     )
     assert body == (
-        "## Summary\n\nthe plan's section\n\n## Risk\n\n(none)\n\n## Checklist\n\n- [ ] done\n\n"
+        "## Summary\n\nthe plan's section\n\n## Risk\n\n(none)\n\n## Checklist\n\n(none)\n\n"
         "## Plan reference\n\nplan `p` -- PR 1\n\nCloses #4"
     )
 

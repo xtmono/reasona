@@ -375,12 +375,6 @@ def _section_brief(number: int, asked: _AskedSection) -> str:
     lines = [f"SECTION {number} -- `## {asked.heading}` ({asked.target.value}): {ask}."]
     if asked.section.guidance:
         lines += ["The template's guidance for this section (read it, do not copy it):", asked.section.guidance]
-    if asked.section.checklist:
-        lines += [
-            "reasona adds this checklist under your text as it is, every box unticked -- do not "
-            "repeat it and do not tick it:",
-            *asked.section.checklist,
-        ]
     return "\n".join(lines)
 
 
@@ -399,8 +393,8 @@ def _pr_summary_prompt(
     change. See `generate_pr_summary()`'s docstring for why this exists.
 
     `sections` (`_summary_sections()`) come from the repository's templates:
-    each is asked for by number, with the template's guidance and
-    checklist, and the answer comes back as one numbered block per section
+    each is asked for by number, with the template's guidance (its
+    checklist lines included), and the answer comes back as one numbered block per section
     (`_parse_pr_summary()`). `language` is `pr.language`, handed over as
     written."""
     types = ", ".join(sorted(cc_types))
@@ -586,9 +580,10 @@ def _scrub_summary(summary: PrSummary | None, plan_name: str) -> PrSummary | Non
 
 
 def scrub_pr_body(body: str, plan_name: str | None) -> str:
-    """A whole PR body as `_scrub_summary()` leaves its sections: every
-    section but `## Plan reference` goes through `squash.scrub()`. That one
-    names the plan on purpose -- it is the unit's identity line
+    """A whole PR body as `_scrub_summary()` and `pr_template.render()`
+    leave its sections: every section but `## Plan reference` goes through
+    `squash.scrub()` and loses its task-list boxes (`pr_template.unbox()`).
+    That one names the plan on purpose -- it is the unit's identity line
     (`plan_unit_reference()`) -- so it loses only local paths. Whatever
     template the body follows, that section carries this heading
     (`pr_template.with_reference()`), compared case-insensitively."""
@@ -599,7 +594,7 @@ def scrub_pr_body(body: str, plan_name: str | None) -> str:
             out.append(squash.mask_local_paths(section))
             continue
         text = section.rstrip("\n")
-        out.append(squash.scrub(text, plan_name) + section[len(text):])
+        out.append(pr_template.unbox(squash.scrub(text, plan_name)) + section[len(text):])
     return "".join(out)
 
 

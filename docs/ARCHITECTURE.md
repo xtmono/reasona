@@ -58,7 +58,7 @@ worktree ─▶ cycle-0 (dev) ─▶ review ─▶ scan (bugbot + compliance)
 | Review and scan cycles | `pr_cycle.py`, `cycle_gate.py` | §3.5.4, §3.14 |
 | Pre-merge verdict | `ship_gate.py`, `acceptance.py` | §3.7.3, §3.7.8 |
 | Final phase | `final_phase.py` | §3.9 |
-| PR creation, CI and bot watch | `gh_pr.py`, `pr_template.py`, `gh_review.py`, `gh_review_watch.py` | §3.12, §3.13, §3.397 |
+| PR creation, CI and bot watch | `gh_pr.py`, `pr_template.py`, `gh_review.py`, `gh_review_watch.py` | §3.12, §3.13, §3.397, §3.398 |
 | Role dispatch | `agent/` | §3.37 |
 | Plan authoring | `plan/` | Appendix A |
 

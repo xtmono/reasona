@@ -14,13 +14,15 @@ reach the body:
     <!-- one bullet each --> ─────▶  guidance for the model, never output
     -                       ──────▶  guidance (a placeholder to fill in)
     ## Test                 ──────▶  heading
-    - [x] tests pass        ──────▶  checklist, kept and output unticked
+    - [x] tests pass        ──────▶  guidance: a box is a person's check
     Closes #                ──────▶  dropped: reasona writes its own line
 
 The PR body always carries `## Plan reference`, the unit's identity line
 (`gh_pr.plan_unit_reference()`): a template without the section gets it
 appended last. `render()` fills each section from the text the model wrote
-for it, else from what the caller knows without a model (`Fill`).
+for it, else from what the caller knows without a model (`Fill`). No body
+carries a task-list box: reasona ticks nothing on a reader's behalf, and an
+unticked box reads as a check nobody ran.
 """
 
 from __future__ import annotations
@@ -51,7 +53,7 @@ class Fill(Enum):
     VERIFICATION = "verification"
     #: The unit's identity line. Never model-written.
     REFERENCE = "reference"
-    #: The template's own checklist, else `(none)`.
+    #: A section only the template names: the model's text, else `(none)`.
     TEMPLATE = "template"
 
 
@@ -73,11 +75,9 @@ _DEFAULT_FILLS = {
 @dataclass(frozen=True)
 class Section:
     heading: str
-    #: The template's own text for this section -- HTML comment contents
-    #: and placeholder lines -- for the model to read, never output.
+    #: The template's own text for this section -- HTML comment contents,
+    #: placeholder and checklist lines -- for the model to read, never output.
     guidance: str = ""
-    #: Checklist lines, each box unticked, continuation lines kept.
-    checklist: tuple[str, ...] = ()
     fill: Fill = Fill.TEMPLATE
 
     @property
@@ -109,7 +109,8 @@ _HEADING_RE = re.compile(r"^ {0,3}##[ \t]+(?P<text>.*?)(?:[ \t]+#+)?[ \t]*$")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 _COMMENT_RE = re.compile(r"<!--(?P<text>.*?)(?:-->|\Z)", re.DOTALL)
 _COMMENT_TOKEN_RE = re.compile(r"\x00(\d+)\x00")
-_CHECKLIST_RE = re.compile(r"^(?P<lead>\s*[-*+]\s+)\[[ xX]\](?P<rest>.*)$")
+#: A task-list item's box (`- [ ] `, `* [x] `): `unbox()` drops it.
+_TASK_BOX_RE = re.compile(r"(?m)^(?P<lead>[ \t]*[-*+][ \t]+)\[[ xX]\][ \t]?")
 #: A closing-keyword line with or without its number (`Closes #`): GitHub's
 #: link to an issue, which reasona writes itself when `pr.issue` is on.
 _CLOSING_LINE_RE = re.compile(
@@ -124,10 +125,10 @@ def parse(text: str, *, source: str | None = None) -> BodyTemplate | None:
     - An HTML comment is guidance: its text goes to the section's
       `guidance`, never to the body. A heading inside one is no heading.
     - A `## ` line inside a fenced code block is no heading either.
-    - A checklist item (`- [ ] ...`) is kept with its indented continuation
-      lines, its box unticked: reasona ticks nothing it has not verified.
     - A closing-reference line (`Closes #`) is dropped.
-    - Every other line is guidance.
+    - Every other line is guidance, a checklist item (`- [ ] ...`)
+      included: a box asks a person to confirm something, and no body
+      reasona writes carries one (`render()`).
     """
     comments: list[str] = []
 
@@ -159,27 +160,14 @@ def parse(text: str, *, source: str | None = None) -> BodyTemplate | None:
 
 def _section(heading: str, lines: list[str], comments: list[str]) -> Section:
     guidance: list[str] = []
-    checklist: list[str] = []
-    in_item = False
     for line in lines:
         for n in _COMMENT_TOKEN_RE.findall(line):
             guidance.append(_dedent(comments[int(n)]))
-        line = _COMMENT_TOKEN_RE.sub("", line).rstrip()
-
-        if in_item and line[:1].isspace() and line.strip() and not _CHECKLIST_RE.match(line):
-            checklist.append(line)
+        line = _COMMENT_TOKEN_RE.sub("", line).strip()
+        if not line or _CLOSING_LINE_RE.match(line):
             continue
-        in_item = False
-        if not line.strip() or _CLOSING_LINE_RE.match(line):
-            continue
-
-        m = _CHECKLIST_RE.match(line)
-        if m:
-            checklist.append(f"{m.group('lead')}[ ]{m.group('rest')}")
-            in_item = True
-            continue
-        guidance.append(line.strip())
-    return Section(heading, "\n".join(g for g in guidance if g), tuple(checklist))
+        guidance.append(line)
+    return Section(heading, "\n".join(g for g in guidance if g))
 
 
 def _dedent(comment: str) -> str:
@@ -188,14 +176,14 @@ def _dedent(comment: str) -> str:
 
 def _assign_fills(sections: list[Section]) -> list[Section]:
     filled = [
-        Section(s.heading, s.guidance, s.checklist, _DEFAULT_FILLS.get(s.key, Fill.TEMPLATE))
+        Section(s.heading, s.guidance, _DEFAULT_FILLS.get(s.key, Fill.TEMPLATE))
         for s in sections
     ]
     if any(s.fill is Fill.CHANGES for s in filled):
         return filled
     for i, s in enumerate(filled):
         if s.fill is Fill.TEMPLATE:
-            filled[i] = Section(s.heading, s.guidance, s.checklist, Fill.CHANGES)
+            filled[i] = Section(s.heading, s.guidance, Fill.CHANGES)
             break
     return filled
 
@@ -366,9 +354,10 @@ def render(
 
     A section's text is what the model wrote for it (`written`, by
     `Section.key`), else `fallback` for its fill; `(none)` written by the
-    model counts as nothing written. The template's checklist follows that
-    text. A section with neither says `(none)`. `REFERENCE` takes only its
-    fallback: the identity line is never the model's to write."""
+    model counts as nothing written. A section with neither says `(none)`.
+    Every task-list box in that text is dropped (`unbox()`). `REFERENCE`
+    takes only its fallback: the identity line is never the model's to
+    write."""
     parts: list[str] = []
     for section in template.sections:
         if section.fill is Fill.REFERENCE:
@@ -379,8 +368,15 @@ def render(
                 prose = ""
             if not prose and section.fill is not Fill.TEMPLATE:
                 prose = fallback.get(section.fill, "").strip()
-            content = "\n\n".join(p for p in (prose, "\n".join(section.checklist)) if p) or EMPTY_TEXT
+            content = unbox(prose) or EMPTY_TEXT
         parts += [f"## {section.heading}", content]
     if closes is not None:
         parts.append(f"Closes #{closes}")
     return "\n\n".join(parts)
+
+
+def unbox(text: str) -> str:
+    """`text` with each task-list item's box dropped, the item kept as a
+    plain bullet: `- [x] make ci passed` -> `- make ci passed`. A bracket
+    anywhere else stays."""
+    return _TASK_BOX_RE.sub(lambda m: m.group("lead"), text)

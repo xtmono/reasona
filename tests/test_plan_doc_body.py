@@ -77,7 +77,8 @@ def test_the_bodies_follow_the_repository_templates():
     headings = [line[3:] for line in body.pr_body.splitlines() if line.startswith("## ")]
     assert headings == list(KOREAN_HEADINGS)
     assert "<!--" not in body.pr_body
-    assert "- [ ] PR 제목이 Conventional Commits 형식이다" in body.pr_body
+    assert "PR 제목이 Conventional Commits 형식이다" not in body.pr_body
+    assert "## Checklist\n\n(none)" in body.pr_body
     assert body.pr_body.rstrip().splitlines()[-1] == "Closes #12"
     assert gh_pr.validate_pr_meta(title=body.pr_title, body=body.pr_body, issue_num=12, template=template) == []
 

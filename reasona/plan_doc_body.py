@@ -569,7 +569,7 @@ def build(
     `load_issue()`), the built-in skeletons without them. The document's
     unit titles, background and gate results fill the sections named like
     the default ones (`pr_template.Fill`); without a model, any other
-    section carries the template's checklist or `(none)`."""
+    section says `(none)`."""
     pr_title = gh_pr.build_pr_title("docs", context.subject)
     issue_title = pr_title
 

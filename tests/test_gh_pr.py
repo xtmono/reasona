@@ -3444,7 +3444,7 @@ def test_issue_body_fallback_cites_no_plan_or_unit_number():
     assert "PR 2" not in body
     assert "49-plan-compile-scaling" not in body
     assert "rayon 워크스페이스 의존성을 추가" in body
-    assert "- [ ] x" in body
+    assert "- x" in body and "[ ]" not in body
 
 
 # --- validate_issue_meta (I1-I2) / repair_issue --------------------------------
@@ -3804,8 +3804,8 @@ def test_build_pr_body_follows_a_korean_commented_template():
 
     assert _headings(body) == list(KOREAN_HEADINGS)
     assert "<!--" not in body and "-->" not in body
-    assert "- [ ] 양성·음성 시험을 함께 추가하거나 갱신하였다" in body
-    assert "[x]" not in body
+    assert "양성·음성 시험을 함께 추가하거나 갱신하였다" not in body
+    assert "[ ]" not in body and "[x]" not in body
     assert body.rstrip().splitlines()[-1] == "Closes #7"
     assert body.count("Closes") == 1
     assert gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=7, template=KOREAN) == []
@@ -3833,16 +3833,29 @@ def test_build_pr_body_appends_the_plan_reference_to_a_template_without_one():
 
 def test_build_pr_body_falls_back_section_by_section():
     """A section the model left out falls back alone: the change description
-    for the first section, the template's checklist or `(none)` for the
-    rest."""
+    for the first section, the gates for `Test`, `(none)` for a section only
+    the template names."""
     summary = _summary(why_we_need_this="the bound was off by one")
     body = gh_pr.build_pr_body(issue_num=None, plan_name="myplan", unit=UNIT, summary=summary, template=KOREAN)
 
     sections = {h: t for h, t in zip(_headings(body), re.split(r"(?m)^## .*\n", body)[1:])}
     assert "implement it" in sections["Changes"]
     assert sections["Why we need this"].strip() == "the bound was off by one"
-    assert "Verified by this pipeline" in sections["Test"] and "- [ ] `make check` 통과" in sections["Test"]
-    assert sections["Checklist"].strip().startswith("- [ ] PR 제목이")
+    assert "Verified by this pipeline" in sections["Test"] and "make check" not in sections["Test"]
+    assert sections["Checklist"].strip() == pr_template.EMPTY_TEXT
+
+
+def test_scrub_pr_body_drops_task_list_boxes_outside_the_plan_reference():
+    """A dev-written body is held to the rule `build_pr_body()` follows: no
+    task-list box, ticked or not."""
+    body = (
+        "## Test\n\n- [x] `make ci` passed\n- ran [ ] nothing else\n\n"
+        "## Checklist\n\n- [ ] titles checked\n\n## Plan reference\n\nplan `p` -- PR 1\n"
+    )
+    assert gh_pr.scrub_pr_body(body, "p") == (
+        "## Test\n\n- `make ci` passed\n- ran [ ] nothing else\n\n"
+        "## Checklist\n\n- titles checked\n\n## Plan reference\n\nplan `p` -- PR 1\n"
+    )
 
 
 def test_validate_pr_meta_checks_the_template_headings_in_order():
@@ -4022,7 +4035,7 @@ def test_run_gh_pr_writes_the_repository_templates_in_its_language(tmp_path, mon
     assert "SECTION 5 -- `## Background`" in prompts[0]
     assert _headings(seen["body"]) == list(KOREAN_HEADINGS)
     assert seen["body"].rstrip().splitlines()[-1] == "Closes #42"
-    assert "- [ ] `make check` 통과" in seen["body"]
+    assert "make check" in prompts[0] and "make check" not in seen["body"]
     assert _headings(issue_bodies[0]) == ["Background", "Proposal"]
     assert "두 수의 차이가 필요하다" in issue_bodies[0]
     assert result.title == "feat: 뺄셈 함수 추가"

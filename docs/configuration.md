@@ -319,8 +319,9 @@ reasona reads a template as its `## ` sections:
   `validate_pr_meta()` checks that as `P5`.
 - Text above the first `## ` heading (a `# Pull Request` title, an intro) is dropped.
 - An HTML comment is guidance. The model that writes the body reads it; the body never carries it.
-- A checklist line (`- [ ] …`) is kept as it is, with its indented continuation lines. A ticked box
-  is unticked: reasona ticks nothing it has not verified.
+- A checklist line (`- [ ] …`) is guidance too. No body reasona writes carries a task-list box: an
+  unticked box reads as a check nobody ran, and reasona ticks nothing on a reader's behalf. A box in
+  the model's text or in a dev-corrected body is dropped, and the item stays as a plain bullet.
 - A `Closes #` placeholder is dropped. With `pr.issue` on, reasona writes its own `Closes #N` last.
 - Without a `## Plan reference` section, reasona appends one at the end, before `Closes #N`. It holds
   the unit's identity line, ``plan `<stem>` -- PR <n>``, which reasona uses to find the PR again.
@@ -335,8 +336,7 @@ issue body has `## Why we need this`, `## Changes` and `## Test`.
 
 One model dispatch writes every section of the PR and its issue from the actual diff. Example: with a
 template of `## Summary`, `## Risk` and `## Checklist`, the model writes text for the three sections.
-reasona puts the template's checklist under the `## Checklist` text and appends
-`## Plan reference`. A section the model leaves out falls back on its own:
+reasona appends `## Plan reference`. A section the model leaves out falls back on its own:
 
 | Section | Text without the model's |
 |---|---|
@@ -344,7 +344,7 @@ reasona puts the template's checklist under the `## Checklist` text and appends
 | Named `Why we need this` | `Implements <unit title>.` |
 | Named `Test` | The gates the unit passed |
 | `Plan reference` | The identity line (never the model's) |
-| Any other | The template's checklist, else `(none)` |
+| Any other | `(none)` |
 
 Headings are matched to these names case-insensitively. The section describing the change is also the
 squash commit body.

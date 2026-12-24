@@ -49,12 +49,16 @@ is the design overview; read the parts your change touches.
 ## Commit messages
 
 1. Separate the subject from the body with a blank line.
-2. Keep the subject to 50 characters (72 at most).
-3. Capitalize the subject.
-4. Do not end the subject with a period.
-5. Use the imperative mood: the subject completes "If applied, this commit will …".
-6. Wrap the body at 72 characters.
-7. Explain what and why in the body, not how.
+2. Keep the subject to 50 characters (72 at most), the type included.
+3. Write the subject as `<type>: <subject>`, as in `feat: add rayon workspace dependency`. The type
+   is one of the Conventional Commits types reasona accepts (`CC_TYPES` in `reasona/squash.py`):
+   `feat`, `fix`, `docs`, `refactor`, `test` and the rest.
+4. Start the text after the colon in lower case, unless it opens with a name that is spelled with
+   capitals (`README`, `GitHub`).
+5. Do not end the subject with a period.
+6. Use the imperative mood: the text after the colon completes "If applied, this commit will …".
+7. Wrap the body at 72 characters.
+8. Explain what and why in the body, not how.
 
 Add no tooling trailers (`Co-Authored-By`, `Generated-by`, and the like). State every deletion in
 the body.
@@ -63,7 +67,8 @@ the body.
 
 - One pull request, one purpose. Two unrelated changes are two pull requests.
 - The title follows the commit subject rules: pull requests are squash-merged, and the title becomes
-  the commit subject on `main`.
+  the commit subject on `main`. A pull request reasona opens uses the same `<type>: <subject>` form
+  (`pr.title: conventional`).
 - Fill in the template: what changed, why it is needed, and how you verified it.
 - Put `Closes #<issue>` on the last line of the body when an issue exists, never in a commit message.
 - Run the whole suite before opening the pull request.

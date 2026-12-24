@@ -1,7 +1,8 @@
 <!--
 Pull requests are squash-merged: the title becomes the commit subject on main.
-Write it as CONTRIBUTING.md "Commit messages" describes (imperative, capitalized,
-50 characters, no trailing period).
+Write it as CONTRIBUTING.md "Commit messages" describes: `<type>: <subject>`,
+imperative, lower case after the colon, 50 characters, no trailing period
+(`feat: add rayon workspace dependency`).
 -->
 
 ## Changes
